@@ -78,6 +78,7 @@ export * from "./guardRules.ts";
 export * from "./agentProfiles.ts";
 export * from "./skillInstalls.ts";
 export * from "./projectMemory.ts";
+export * from "./turnCritic.ts";
 export * from "./yourMachines.ts";
 export * from "./serverBuild.ts";
 export * from "./worktreeMcp.ts";

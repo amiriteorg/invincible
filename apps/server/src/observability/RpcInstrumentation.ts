@@ -315,6 +315,9 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectMemoryList]: "projectMemory",
   [WS_METHODS.projectMemorySave]: "projectMemory",
   [WS_METHODS.projectMemoryDelete]: "projectMemory",
+  [WS_METHODS.turnCriticGet]: "turnCritic",
+  [WS_METHODS.turnCriticSet]: "turnCritic",
+  [WS_METHODS.turnCriticClear]: "turnCritic",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

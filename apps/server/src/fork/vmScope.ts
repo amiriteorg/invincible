@@ -678,6 +678,7 @@ export function refusingTextGeneration(service: ProviderTextGeneration): Provide
       "generateTranscriptionPostProcessing",
       service.generateTranscriptionPostProcessing,
     ),
+    generateTurnReview: refusing("generateTurnReview", service.generateTurnReview),
   };
 }
 

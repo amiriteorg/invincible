@@ -195,6 +195,17 @@ With Codex, Claude, and OpenCode 2.2.5+, send `/goal <criteria>` (for example, `
 - On Claude, stopping ends the current turn but keeps the goal active for your next message.
 - Sending a new goal or `/goal resume` while working interrupts the current turn unless queued; `/goal clear` and `/goal pause` interrupt only when the agent is actively working on the goal.
 
+## Critic
+
+A second model can check each finished turn and send the agent back when the work falls short. Unlike `/goal`, it works with every agent.
+
+- Turn it on from the thread's menu: click the thread title, right-click the thread in the sidebar, or use the command palette, then choose **Critic…**. On the phone, it's in the thread title's menu.
+- Optionally say what done means. Without it, the critic judges your request.
+- By default, a model from another vendor reviews the turn, such as Claude for a Codex thread. On the web you can pick the model instead.
+- The critic reads your request, the agent's final reply and the turn's changes. Its verdict appears in the thread. When it asks for changes, it sends its feedback to the agent, up to 3 times per message you send (you can choose 1 to 5 on the web).
+- A newer message of yours always goes first: feedback that arrives after it is shown, not sent.
+- Each review uses the reviewing model's provider, like commit messages and thread titles do.
+
 ## Context in your message
 
 Attached context—files, terminal excerpts, diff/file review comments, preview annotations, pull requests, and threads—appears as inline chips at your cursor. Click a chip to inspect or open its source; copy/paste and [Prompt stash](#prompt-stash) preserve chips across drafts.

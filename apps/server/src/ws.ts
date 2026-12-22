@@ -4,6 +4,7 @@ import {
   OrchestrationDispatchCommandError,
   SkillInstallError,
   ProjectMemoryError,
+  TurnCriticError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -262,6 +263,7 @@ import * as ServerSettings from "./serverSettings.ts";
 import * as AgentProfiles from "./fork/agentProfiles.ts";
 import * as BotTools from "./fork/botTools.ts";
 import * as ProjectMemory from "./fork/projectMemory.ts";
+import * as TurnCritic from "./fork/turnCritic.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -3420,6 +3422,16 @@ const layerWsRpc = (
                 }),
               )
             : use(projectMemory.value);
+        // Fork: a thread's critic (fork/turnCritic.ts); optional, as servers built without it (tests) have none.
+        const turnCritic = yield* Effect.serviceOption(TurnCritic.TurnCritic);
+        const withTurnCritic = <A>(
+          use: (critic: TurnCritic.TurnCritic["Service"]) => Effect.Effect<A, TurnCriticError>,
+        ) =>
+          Option.isNone(turnCritic)
+            ? Effect.fail(
+                new TurnCriticError({ message: "The critic isn't available on this server." }),
+              )
+            : use(turnCritic.value);
         // For yourMachines.list: upstream's handlers now build in a scope of their own.
         const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4092,6 +4104,20 @@ const layerWsRpc = (
             withProjectMemory((memory) => memory.save({ ...input, threadId: null })),
           [WS_METHODS.projectMemoryDelete]: (input) =>
             withProjectMemory((memory) => memory.remove(input.projectId, input.id)),
+          [WS_METHODS.turnCriticGet]: (input) =>
+            withTurnCritic((critic) =>
+              critic.get(input.threadId).pipe(Effect.map((state) => ({ critic: state }))),
+            ),
+          [WS_METHODS.turnCriticSet]: (input) =>
+            withTurnCritic((critic) =>
+              critic
+                .set(input.threadId, input.config)
+                .pipe(Effect.map((state) => ({ critic: state }))),
+            ),
+          [WS_METHODS.turnCriticClear]: (input) =>
+            withTurnCritic((critic) =>
+              critic.clear(input.threadId).pipe(Effect.map((cleared) => ({ cleared }))),
+            ),
           [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
             scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
           [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

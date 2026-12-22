@@ -13,6 +13,7 @@ import {
   buildPrContentPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
+  buildTurnReviewPrompt,
 } from "./textGenerationPrompts.ts";
 import {
   sanitizeCommitSubject,
@@ -244,7 +245,21 @@ export function fromRunner(
     });
   });
 
+  // Fork: a second model's review of a finished turn (apps/server/src/fork/turnCritic.ts).
+  const generateTurnReview: ProviderTextGeneration["generateTurnReview"] = Effect.fn(
+    `${name}.generateTurnReview`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "generateTurnReview",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...buildTurnReviewPrompt(input),
+    });
+    return { verdict: generated.verdict, feedback: generated.feedback.trim() };
+  });
+
   return {
+    generateTurnReview,
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

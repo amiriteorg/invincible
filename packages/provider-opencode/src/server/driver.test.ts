@@ -85,11 +85,14 @@ const layer = Layer.mergeAll(
   ),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
+// Without it the usage probe reads the developer's own OpenCode sign-in and calls OpenCode over HTTP.
+const emptyDataHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-opencode-data-"));
+
 const create = (config: Partial<OpenCodeSettings>, http: HttpClient.HttpClient, enabled = true) =>
   OpenCodeDriver.create({
     instanceId: ProviderInstanceId.make("opencode-test"),
     displayName: undefined,
-    environment: [],
+    environment: [{ name: "XDG_DATA_HOME", value: emptyDataHome, sensitive: false }],
     enabled,
     usageAccess: Effect.succeed(true),
     config: { ...OpenCodeDriver.defaultConfig(), ...config },

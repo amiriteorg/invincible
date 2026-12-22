@@ -1,0 +1,227 @@
+// A thread's critic (fork/turnCritic.ts): a "revise" verdict sends the agent back, at most the rounds set per message
+// of the person's; a pass or the limit only leaves a notice; with no model set, another vendor's reviews.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  MessageId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  ProviderInstanceId,
+  RunId,
+  type ServerProvider,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import type { TurnReviewGenerationInput } from "@t3tools/provider-core/server/textGeneration";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+
+import { makeMessage, makeRun, makeThread, runEvent } from "../../testkit/PersistenceFixtures.ts";
+import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TurnCritic from "./turnCritic.ts";
+
+const threadId = ThreadId.make("thread-critic");
+const now = DateTime.makeUnsafe(Date.parse("2026-12-20T09:00:00.000Z"));
+const thread = makeThread(threadId, now);
+
+const snapshot = (instanceId: string, driver: string) =>
+  ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    driver,
+    enabled: true,
+    installed: true,
+    auth: { status: "authenticated" },
+    status: "ready",
+    models: [],
+  }) as unknown as ServerProvider;
+
+interface World {
+  readonly runs: Array<OrchestrationV2Run>;
+  readonly messages: Map<string, ReturnType<typeof makeMessage>>;
+  readonly verdicts: Array<"pass" | "revise">;
+}
+
+const harness = Effect.gen(function* () {
+  const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+  const notices = yield* Queue.unbounded<{ readonly title: string; readonly message: string }>();
+  const sent = yield* Queue.unbounded<{ readonly messageId: string; readonly text: string }>();
+  const reviewed = yield* Queue.unbounded<TurnReviewGenerationInput>();
+  const world: World = { runs: [], messages: new Map(), verdicts: [] };
+
+  const fakes = Layer.mergeAll(
+    Layer.succeed(Orchestrator.OrchestratorV2, {
+      streamDomainEvents: Stream.fromQueue(events),
+      hasUnsettledCheckpointCapture: () => Effect.succeed(false),
+      dispatch: (command: { readonly messageId: string; readonly text: string }) =>
+        Queue.offer(sent, { messageId: command.messageId, text: command.text }).pipe(
+          Effect.as({ sequence: 1 }),
+        ),
+    } as unknown as Orchestrator.OrchestratorV2["Service"]),
+    Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+      getThread: () => Effect.succeed(thread),
+      getThreadRecords: (
+        _threadId: ThreadId,
+        _fields: unknown,
+        filter: { messageRunIds: [RunId] },
+      ) =>
+        Effect.succeed({
+          thread,
+          runs: world.runs,
+          messages: [...world.messages.values()].filter(
+            (message) => message.runId === filter.messageRunIds[0],
+          ),
+        }),
+      getMessagesById: (_threadId: ThreadId, ids: ReadonlyArray<MessageId>) =>
+        Effect.succeed(
+          new Map(
+            ids.flatMap((id) => {
+              const message = world.messages.get(id);
+              return message === undefined ? [] : [[id, message] as const];
+            }),
+          ),
+        ),
+    } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+    Layer.succeed(ProjectStore.ProjectStoreV2, {
+      get: () => Effect.succeedSome({ workspaceRoot: "/tmp", title: "acme/app" }),
+    } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+    Layer.succeed(EventSink.EventSinkV2, {
+      write: (input: {
+        readonly events: ReadonlyArray<{ readonly payload: { title: string; message: string } }>;
+      }) =>
+        Effect.forEach(input.events, (event) =>
+          Queue.offer(notices, { title: event.payload.title, message: event.payload.message }),
+        ).pipe(Effect.as([])),
+    } as unknown as EventSink.EventSinkV2["Service"]),
+    Layer.succeed(CheckpointDiffQuery.CheckpointDiffQuery, {
+      getTurnDiff: () => Effect.succeed({ diff: "+ a change\n" }),
+    } as unknown as CheckpointDiffQuery.CheckpointDiffQuery["Service"]),
+    Layer.succeed(TextGeneration.TextGeneration, {
+      generateTurnReview: (input: TurnReviewGenerationInput) =>
+        Queue.offer(reviewed, input).pipe(
+          Effect.as({
+            verdict: world.verdicts.shift() ?? "pass",
+            feedback: "Add the missing test.",
+          }),
+        ),
+    } as unknown as TextGeneration.TextGeneration["Service"]),
+    Layer.succeed(ProviderRegistry.ProviderRegistry, {
+      getProviders: Effect.succeed([
+        snapshot("codex", "codex"),
+        snapshot("claudeAgent", "claudeAgent"),
+      ]),
+    } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+    ServerSettings.layerTest(),
+    IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+    NodeServices.layer,
+  );
+  const database = yield* Layer.build(NodeSqliteClient.layer({ filename: ":memory:" }));
+  yield* Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE workflow_store (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`;
+  }).pipe(Effect.provideContext(database));
+  // Built in the test's scope, so the critic keeps watching finished turns until the test ends.
+  const services = yield* Layer.build(
+    TurnCritic.layer.pipe(Layer.provide(fakes), Layer.provide(Layer.succeedContext(database))),
+  );
+  const critic = Context.get(services, TurnCritic.TurnCritic);
+
+  let ordinal = 0;
+  /** A finished turn: the person's message, or the critic's when `messageId` is given. */
+  const finish = (messageId?: string) => {
+    ordinal += 1;
+    const runId = RunId.make(`run-${ordinal}`);
+    const userMessageId = MessageId.make(messageId ?? `person-${ordinal}`);
+    const run = makeRun(threadId, runId, now, { ordinal, userMessageId, status: "completed" });
+    world.runs.push(run);
+    world.messages.set(
+      userMessageId,
+      makeMessage(threadId, userMessageId, now, {
+        role: "user",
+        runId,
+        text: `Request ${ordinal}`,
+      }),
+    );
+    world.messages.set(
+      `reply-${ordinal}`,
+      makeMessage(threadId, MessageId.make(`reply-${ordinal}`), now, { runId, text: "Done." }),
+    );
+    return Queue.offer(events, runEvent(`event-${ordinal}`, "run.updated", run));
+  };
+  return { critic, world, finish, events, notices, sent, reviewed };
+});
+
+it.layer(NodeServices.layer)("TurnCritic", (it) => {
+  it.effect(
+    "sends the agent back until the rounds run out, and counts again from the person's next message",
+    () =>
+      Effect.gen(function* () {
+        const { critic, world, finish, notices, sent, reviewed } = yield* harness;
+        yield* critic.set(threadId, { goal: "", maxRounds: 1, model: null });
+
+        world.verdicts.push("revise");
+        yield* finish();
+        assert.strictEqual(
+          (yield* Queue.take(notices)).title,
+          "Critic sent this back (round 1 of 1)",
+        );
+        const back = yield* Queue.take(sent);
+        assert.ok(back.messageId.startsWith("turn-critic:"));
+        assert.include(back.text, "Add the missing test.");
+        // Another vendor than the thread's Codex, with no model set.
+        assert.strictEqual((yield* Queue.take(reviewed)).modelSelection.instanceId, "claudeAgent");
+
+        // The agent's answer to the critic: judged against the person's request, and the limit holds.
+        world.verdicts.push("revise");
+        yield* finish(back.messageId);
+        assert.strictEqual(
+          (yield* Queue.take(notices)).title,
+          "Critic: still not done after 1 round",
+        );
+        assert.strictEqual((yield* Queue.take(reviewed)).request, "Request 1");
+        assert.strictEqual(yield* Queue.size(sent), 0);
+
+        world.verdicts.push("revise");
+        yield* finish();
+        assert.strictEqual(
+          (yield* Queue.take(notices)).title,
+          "Critic sent this back (round 1 of 1)",
+        );
+        assert.ok((yield* Queue.take(sent)).messageId.startsWith("turn-critic:"));
+        assert.deepStrictEqual(yield* critic.get(threadId), {
+          config: { goal: "", maxRounds: 1, model: null },
+          rounds: 1,
+        });
+      }),
+  );
+
+  it.effect("a pass only leaves a notice, and clearing removes the critic", () =>
+    Effect.gen(function* () {
+      const { critic, finish, notices, sent, reviewed } = yield* harness;
+      yield* critic.set(threadId, { goal: "tests pass", maxRounds: 3, model: null });
+      yield* finish();
+      const passed = yield* Queue.take(notices);
+      assert.strictEqual(passed.title, "Critic: done");
+      assert.ok(passed.message.startsWith("Critic: done\n\n"));
+      assert.strictEqual((yield* Queue.take(reviewed)).goal, "tests pass");
+      assert.strictEqual(yield* Queue.size(sent), 0);
+
+      assert.isTrue(yield* critic.clear(threadId));
+      assert.isNull(yield* critic.get(threadId));
+      assert.isFalse(yield* critic.clear(threadId));
+    }),
+  );
+});

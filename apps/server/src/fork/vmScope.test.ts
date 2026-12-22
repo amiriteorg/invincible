@@ -805,6 +805,7 @@ const textGeneration = (ran: Array<string>) => {
       generateReviewGuide: () => Effect.die("not asked for here"),
       generateTranscriptionPostProcessing: () =>
         noted("generateTranscriptionPostProcessing", { transcription: "x" }),
+      generateTurnReview: () => noted("generateTurnReview", { verdict: "pass", feedback: "" }),
     }),
   };
   const model: ModelSelection = { instanceId, model: "m" };

@@ -26,6 +26,7 @@ import { ThreadGroupDialogHost } from "../components/ThreadGroupDialog";
 import { CompareThreadsDialogHost } from "../components/sidebar/CompareThreadsDialog";
 import { ThreadPopoutHost } from "../components/ThreadPopoutHost";
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
+import { TurnCriticDialogHost } from "../components/chat/TurnCriticDialog";
 import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
@@ -218,6 +219,7 @@ function RootRouteBranch() {
       <ThreadGroupDialogHost />
       <CompareThreadsDialogHost />
       <GuestShareDialogHost />
+      <TurnCriticDialogHost />
       <ThreadHandoffDialogHost />
       <ThreadWorkspaceDialogHost />
       <ProjectCloneToastCoordinator />

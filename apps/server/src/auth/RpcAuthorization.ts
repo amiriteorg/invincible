@@ -158,6 +158,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.botsList]: AuthOrchestrationReadScope,
   // Fork: a project's memory reads as its threads do (fork/projectMemory.ts).
   [WS_METHODS.projectMemoryList]: AuthOrchestrationReadScope,
+  // Fork: a thread's critic reads as the thread does (fork/turnCritic.ts).
+  [WS_METHODS.turnCriticGet]: AuthOrchestrationReadScope,
   [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,

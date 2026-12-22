@@ -121,7 +121,27 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+// Fork: a second model's review of an agent's finished turn (apps/server/src/fork/turnCritic.ts).
+export interface TurnReviewGenerationInput {
+  cwd: string;
+  request: string;
+  goal?: string | undefined;
+  reply: string;
+  diff: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface TurnReviewGenerationResult {
+  verdict: "pass" | "revise";
+  feedback: string;
+}
+
 export interface ProviderTextGeneration {
+  readonly generateTurnReview: (
+    input: TurnReviewGenerationInput,
+  ) => Effect.Effect<TurnReviewGenerationResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

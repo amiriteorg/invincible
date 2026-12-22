@@ -27,6 +27,7 @@ export type ThreadActionMenuId =
   | "organize"
   | "hand-off"
   | "share-guest"
+  | "critic"
   | "move-workspace"
   | "continue-elsewhere"
   | "copy"
@@ -481,6 +482,9 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      // Fork: a second model reviews each finished turn (fork/turnCritic.ts); the fork's copy is plain English.
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's own copy (fork/AGENTS.md)
+      { id: "critic" as const, label: "Critic…" },
       ...submenuOrSingle(
         {
           id: "organize",
@@ -628,6 +632,9 @@ export function buildThreadActionMenuItems(
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
       : []),
+    // Fork: a second model reviews each finished turn (fork/turnCritic.ts); the fork's copy is plain English.
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's own copy (fork/AGENTS.md)
+    { id: "critic" as const, label: "Critic", icon: "text-search" },
     ...(state.canMoveWorkspace
       ? [
           {
