@@ -67,7 +67,9 @@ COLUMNS = {
 ASK_NAMES = (
     (re.compile(r"(?:.*/)?after/\d+"), "checks"),
     (re.compile(r"(?:.*/)?conflict/\d+"), "conflict"),
+    (re.compile(r"fix-it"), "fix"),
     (re.compile(r"(?:.*/)?ready"), "merge"),
+    (re.compile(r"approve/\d+"), "plan"),
     (re.compile(r"(?:.*/)?stall(?:/\d+)?/ask"), "stall"),
     (re.compile(r"ask/\d+"), "question"),
     (re.compile(r"spend|(?:.*/)?spend/ask|split/\d+/ask|parts/[^/]+/\d+/ask"), "spend"),

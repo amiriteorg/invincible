@@ -668,6 +668,7 @@ const ASKS: ReadonlyArray<{
   },
   { file: "lib/spend.mjs", kind: "spend", names: ["parts/ceiling/1/ask", "parts/budget/3/ask"] },
   { file: "pr-loop.ts", kind: "stall", names: ["t4/stall/ask"] },
+  { file: "spec.ts", kind: "plan", names: ["approve/1", "approve/12"] },
   { file: "team.ts", kind: "stall", names: ["t4/stall/ask", "parts/stall/2/ask"] },
   { file: "team.ts", kind: "checks", names: ["checks/after/2"] },
   {
@@ -675,6 +676,7 @@ const ASKS: ReadonlyArray<{
     kind: "conflict",
     names: ["merge/p1/conflict/2", "merge/p2/3/again/1/conflict/1"],
   },
+  { file: "triage.ts", kind: "fix", names: ["fix-it"] },
 ];
 
 NodeTest.test(
