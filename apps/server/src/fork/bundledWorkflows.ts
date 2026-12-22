@@ -1,6 +1,6 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- installs bundled workflow files into the workflows directory via Node fs */
 /**
- * Installs the release's bundled workflows (`bot.ts`, `chain.ts`, `lib/`, and upgrades present `pr-loop.ts`/`team.ts`) into the
+ * Installs the release's bundled workflows (`FRESH`, `lib/`, and upgrades present `pr-loop.ts`/`team.ts`) into the
  * workflows folder, tracking installed hashes in `.bundled-workflows.json` so user edits and deletions are preserved.
  */
 import * as NodeCrypto from "node:crypto";
@@ -15,8 +15,8 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 const RECORD = ".bundled-workflows.json";
-/** Workflows the release puts in, as bot.ts: neither pushes nor opens a pull request (fork/workflows/CHAIN.md). */
-const FRESH = ["bot.ts", "chain.ts"] as const;
+/** Workflows the release puts in: none pushes or opens a pull request unless the person who starts it asks for that. */
+const FRESH = ["bot.ts", "chain.ts", "spec.ts", "triage.ts", "debate.ts"] as const;
 /** The release's other workflows on the same lib/: upgraded with it when present, never installed fresh. */
 const SHARERS = ["pr-loop.ts", "team.ts"] as const;
 /** As the loader tells a definitions file (WorkflowRuntime.ts, DEFINITION_FILE). */
@@ -41,12 +41,15 @@ export interface InstallReport {
   readonly stillDeleted: ReadonlyArray<string>;
   /** The PR loop's or team's files someone edited, which hold back the set's upgrades (lib/, bot.ts, the others). */
   readonly heldBackBy: ReadonlyArray<string>;
+  /** Files new in this release that wait for lib/ to be the release's. */
+  readonly waiting: ReadonlyArray<string>;
 }
 
 /** What happened to each file, one line apiece, for the zone's log. */
 export function installLogLines(report: InstallReport): ReadonlyArray<string> {
   return [
     ...report.installed.map((file) => `${file}: installed`),
+    ...report.waiting.map((file) => `${file}: waits, as lib/ isn't this release's yet`),
     ...report.adopted.map(
       (file) => `${file}: adopted (it matched this release's), upgraded from now on`,
     ),
@@ -76,7 +79,7 @@ export function bundledWorkflowsNear(file: string): Option.Option<string> {
   return Option.none();
 }
 
-/** Puts the release's bot.ts, chain.ts and lib/ from `from` into the workflows folder `into`, by the rules above. */
+/** Puts the release's workflows and lib/ from `from` into the workflows folder `into`, by the rules above. */
 export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(function* (
   from: string,
   into: string,
@@ -108,7 +111,9 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
   const kept: Array<string> = [];
   const adopted: Array<string> = [];
   const stillDeleted: Array<string> = [];
-  // A sharer someone edited holds the set back: its upgrades wait until the edit is undone.
+  const waiting: Array<string> = [];
+  // A sharer someone edited holds the set back: its upgrades wait until the edit is undone. Files new in this release may
+  // need its lib/, so they wait while a file there stays older: held back with a sharer, or edited or deleted itself.
   const heldBackBy: Array<string> = [];
   for (const file of sharers) {
     const target = path.join(into, file);
@@ -116,6 +121,19 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
     const present = hash(yield* fs.readFile(target));
     const wanted = hash(yield* fs.readFile(path.join(from, file)));
     if (present !== wanted && recorded[file] !== present) heldBackBy.push(file);
+  }
+  let behind = false;
+  for (const file of libFiles) {
+    const source = path.join(from, ...file.split("/"));
+    const target = path.join(into, ...file.split("/"));
+    if ((yield* fs.stat(source)).type !== "File") continue;
+    if (!(yield* fs.exists(target))) {
+      if (recorded[file] !== undefined) behind = true;
+      continue;
+    }
+    const present = hash(yield* fs.readFile(target));
+    if (present === hash(yield* fs.readFile(source))) continue;
+    if (heldBackBy.length > 0 || recorded[file] !== present) behind = true;
   }
   // Read-only copies left from a read-only release tree (0444 files or 0555 folders owned by this user) must be
   // opened for owner writes before upgrading or adding new helpers beside them. Ignore EPERM on paths owned by another
@@ -176,6 +194,10 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
       }
       // The PR loop and team are the owner's to put in; the release only keeps them in step.
       if (sharer) continue;
+      if (behind) {
+        waiting.push(file);
+        continue;
+      }
       yield* writeManagedFile(target, bytes);
       next[file] = wanted;
       installed.push(file);
@@ -198,7 +220,15 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
     recordPath,
     new TextEncoder().encode(yield* encodeRecord({ files: next })),
   );
-  return { installed, upgraded, kept, adopted, stillDeleted, heldBackBy } satisfies InstallReport;
+  return {
+    installed,
+    upgraded,
+    kept,
+    adopted,
+    stillDeleted,
+    heldBackBy,
+    waiting,
+  } satisfies InstallReport;
 });
 
 /**

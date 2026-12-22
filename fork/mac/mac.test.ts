@@ -249,7 +249,17 @@ NodeTest.test(
       NodeAssert.deepEqual(names(at).shown, [DISPLAY_NAME, DISPLAY_NAME]);
       const bundled = NodePath.join(at, "Contents/Resources/fork/workflows");
       const source = NodePath.join(HERE, "../workflows");
-      for (const file of ["bot.ts", "pr-loop.ts", "team.ts", "lib/bot.mjs"]) {
+      for (const file of [
+        "bot.ts",
+        "chain.ts",
+        "debate.ts",
+        "pr-loop.ts",
+        "spec.ts",
+        "team.ts",
+        "triage.ts",
+        "lib/bot.mjs",
+        "lib/crew.ts",
+      ]) {
         NodeAssert.equal(
           NodeFS.readFileSync(NodePath.join(bundled, file), "utf8"),
           NodeFS.readFileSync(NodePath.join(source, file), "utf8"),

@@ -361,11 +361,8 @@ export async function removeWorktree({ project, path }) {
   await git(project, ["worktree", "remove", "--force", path]);
 }
 
-/**
- * `branch` deleted when it holds no commit of its own: none that origin's branches, as last fetched, don't hold. For a
- * task that only answered (BOTS.md), once its worktree has gone. Whether it went.
- */
-export async function removeEmptyBranch({ project, branch }) {
+/** Whether `branch` is there and holds no commit of its own: none that origin's branches, as last fetched, don't hold. */
+export async function isEmptyBranch({ project, branch }) {
   const ref = `refs/heads/${branch}`;
   if (!(await yes(project, ["rev-parse", "--verify", "--quiet", ref]))) return false;
   const holders = await git(project, [
@@ -375,7 +372,19 @@ export async function removeEmptyBranch({ project, branch }) {
     "--format=%(refname)",
     "refs/remotes/origin/",
   ]);
-  if (holders === "") return false;
+  return holders !== "";
+}
+
+/** Whether origin has a branch of the same name, as last fetched or pushed. */
+export const isOnOrigin = ({ project, branch }) =>
+  yes(project, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`]);
+
+/**
+ * `branch` deleted when it holds no commit of its own (`isEmptyBranch`). For a task that only answered (BOTS.md), once
+ * its worktree has gone. Whether it went.
+ */
+export async function removeEmptyBranch({ project, branch }) {
+  if (!(await isEmptyBranch({ project, branch }))) return false;
   await git(project, ["branch", "--quiet", "-D", branch]);
   return true;
 }

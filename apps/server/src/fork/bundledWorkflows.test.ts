@@ -58,9 +58,14 @@ it.live("a fresh server's empty workflows folder gets the release's bots, and th
     assert.include(installLogLines(report), "bot.ts: installed");
     const names = (yield* loadDefinitions(NodePath.join(into, "bot.ts"))).map((one) => one.name);
     assert.deepStrictEqual([...names].sort(), ["bot", "room", "room-open"]);
-    assert.include(report.installed, "chain.ts");
-    const chain = (yield* loadDefinitions(NodePath.join(into, "chain.ts"))).map((one) => one.name);
-    assert.deepStrictEqual(chain, ["chain"]);
+    for (const name of ["chain", "spec", "triage", "debate"]) {
+      assert.include(report.installed, `${name}.ts`);
+      const defined = yield* loadDefinitions(NodePath.join(into, `${name}.ts`));
+      assert.deepStrictEqual(
+        defined.map((one) => one.name),
+        [name],
+      );
+    }
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
@@ -304,7 +309,10 @@ it.live(
       yield* installBundledWorkflows(release, into);
       NodeFS.writeFileSync(NodePath.join(into, "pr-loop.ts"), "// my own loop\n");
       writeRelease(release, "v2");
+      // New in v2, and importing what v2's lib exports: it waits as well.
+      NodeFS.writeFileSync(NodePath.join(release, "spec.ts"), "// spec.ts v2\n");
       const report = yield* installBundledWorkflows(release, into);
+      assert.isFalse(NodeFS.existsSync(NodePath.join(into, "spec.ts")));
       assert.strictEqual(read(into, "lib/loop.mjs"), "// lib/loop.mjs v1\n");
       assert.strictEqual(read(into, "pr-loop.ts"), "// my own loop\n");
       // bot.ts imports the same lib: a new one on the old lib could fail to load, so it waits for the lib too.
@@ -318,7 +326,32 @@ it.live(
       assert.deepStrictEqual(after.heldBackBy, []);
       assert.strictEqual(read(into, "lib/loop.mjs"), "// lib/loop.mjs v2\n");
       assert.strictEqual(read(into, "bot.ts"), "// bot.ts v2\n");
+      assert.strictEqual(read(into, "spec.ts"), "// spec.ts v2\n");
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.live("a workflow new in the release waits while a lib file is the owner's own", () =>
+  Effect.gen(function* () {
+    const root = yield* tempFolder;
+    const release = NodePath.join(root, "release");
+    const into = NodePath.join(root, "workflows");
+    writeRelease(release, "v1");
+    yield* installBundledWorkflows(release, into);
+    NodeFS.writeFileSync(NodePath.join(into, "lib", "loop.mjs"), "// my own lib\n");
+    writeRelease(release, "v2");
+    NodeFS.writeFileSync(NodePath.join(release, "spec.ts"), "// spec.ts v2\n");
+    const report = yield* installBundledWorkflows(release, into);
+    assert.isFalse(NodeFS.existsSync(NodePath.join(into, "spec.ts")));
+    assert.strictEqual(read(into, "lib/loop.mjs"), "// my own lib\n");
+    assert.include(installLogLines(report), "spec.ts: waits, as lib/ isn't this release's yet");
+
+    NodeFS.copyFileSync(
+      NodePath.join(release, "lib", "loop.mjs"),
+      NodePath.join(into, "lib", "loop.mjs"),
+    );
+    yield* installBundledWorkflows(release, into);
+    assert.strictEqual(read(into, "spec.ts"), "// spec.ts v2\n");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.live("the PR loop and team are never put in fresh, and one taken out stays out", () =>
