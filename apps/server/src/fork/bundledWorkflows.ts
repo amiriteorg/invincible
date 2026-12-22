@@ -1,6 +1,6 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- installs bundled workflow files into the workflows directory via Node fs */
 /**
- * Installs the release's bundled workflows (`bot.ts`, `chain.ts`, `lib/`, and upgrades present `pr-loop.ts`/`team.ts`) into the
+ * Installs the release's bundled workflows (`FRESH`, `lib/`, and upgrades present `pr-loop.ts`/`team.ts`) into the
  * workflows folder, tracking installed hashes in `.bundled-workflows.json` so user edits and deletions are preserved.
  */
 import * as NodeCrypto from "node:crypto";
@@ -15,8 +15,8 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 const RECORD = ".bundled-workflows.json";
-/** Workflows the release puts in, as bot.ts: neither pushes nor opens a pull request (fork/workflows/CHAIN.md). */
-const FRESH = ["bot.ts", "chain.ts"] as const;
+/** Workflows the release puts in: none pushes or opens a pull request unless the person who starts it asks for that. */
+const FRESH = ["bot.ts", "chain.ts", "spec.ts", "triage.ts", "debate.ts"] as const;
 /** The release's other workflows on the same lib/: upgraded with it when present, never installed fresh. */
 const SHARERS = ["pr-loop.ts", "team.ts"] as const;
 /** As the loader tells a definitions file (WorkflowRuntime.ts, DEFINITION_FILE). */
@@ -76,7 +76,7 @@ export function bundledWorkflowsNear(file: string): Option.Option<string> {
   return Option.none();
 }
 
-/** Puts the release's bot.ts, chain.ts and lib/ from `from` into the workflows folder `into`, by the rules above. */
+/** Puts the release's workflows and lib/ from `from` into the workflows folder `into`, by the rules above. */
 export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(function* (
   from: string,
   into: string,
