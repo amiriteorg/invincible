@@ -46,10 +46,7 @@ const didNotRun = (why: string): StaticChecks => ({
 });
 
 /** Alchemi's exit is 2 both for a review with files it couldn't read, which has a report, and for no review at all. */
-export function readChecks(output: {
-  readonly stdout: string;
-  readonly stderr: string;
-}): StaticChecks {
+function readChecks(output: { readonly stdout: string; readonly stderr: string }): StaticChecks {
   const report = decodeReport(output.stdout);
   if (Option.isNone(report)) {
     if (output.stderr.includes("unexpected argument")) {
