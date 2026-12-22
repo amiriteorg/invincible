@@ -91,6 +91,12 @@ Without a supported hosting integration, the link is saved but its status cannot
   - Watched threads stay in the **Working** section while checks run (or until merge/close if the agent is waiting to act) and never auto-settle.
   - Watching stops automatically on merge/close, Stop, settle/archive, 10 comment-only wakes in a row, or 8 consecutive read failures. Subagents cannot watch PRs—the parent thread watches instead.
 
+## Ask why code exists
+
+Ask an agent why some lines of a file are there. It reads the commits that changed them, the pull request each one came from, and the threads on this server linked to those pull requests, so it can tell you what was decided and open the conversation where you decided it. It works for every provider, through moved files and reindented code.
+
+Pull requests need [a connected account](#connect-an-account). Without one, the agent sees the commits only.
+
 ## GitHub stacks
 
 The Pull requests page displays stack layer positions and navigation:
