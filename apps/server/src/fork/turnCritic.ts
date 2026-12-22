@@ -45,6 +45,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
+import * as ProjectMemory from "./projectMemory.ts";
 import { linkedIssues, staticChecks } from "./turnChecks.ts";
 import { hostWorkRefusal } from "./vmScope.ts";
 
@@ -58,12 +59,15 @@ const Stored = Schema.Struct({
     maxRounds: Schema.Int,
     model: Schema.NullOr(Schema.Unknown),
     skipPaths: Schema.optional(Schema.Array(Schema.String)),
+    learn: Schema.optional(Schema.Boolean),
   }),
   rounds: Schema.Int,
   /** The person's message the rounds count from, which the critic judges the agent against. */
   requestMessageId: Schema.NullOr(Schema.String),
   /** The turn that message started. A round's changes count from there, as the request covers them all. */
   requestOrdinal: Schema.optional(Schema.Int),
+  /** What the critic asked for since that message, oldest first. */
+  asked: Schema.optional(Schema.Array(Schema.String)),
 });
 type Stored = typeof Stored.Type & { readonly config: TurnCriticConfig };
 const StoredJson = Schema.fromJsonString(Stored);
@@ -157,6 +161,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const processes = yield* ProcessRunner.ProcessRunner;
   const digest = yield* Digest.Digest;
+  const projectMemory = yield* ProjectMemory.ProjectMemory;
   const issueService = yield* IssueService.IssueService;
 
   const withSql = <A, E>(use: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -288,6 +293,7 @@ const make = Effect.gen(function* () {
             rounds: 0,
             requestMessageId: run.userMessageId,
             requestOrdinal: run.ordinal,
+            asked: [],
           };
       const firstTurn = state.requestOrdinal ?? run.ordinal;
       if (!fromCritic && (stored.rounds !== 0 || stored.requestMessageId !== run.userMessageId)) {
@@ -350,6 +356,16 @@ const make = Effect.gen(function* () {
           ? worktree
           : project.value.workspaceRoot;
 
+      const asked = state.asked ?? [];
+      // Only a correction that was made teaches something, so the first review of a request never asks for a lesson.
+      const learn =
+        state.config.learn === true && asked.length > 0
+          ? yield* projectMemory.list(thread.projectId).pipe(
+              Effect.map(({ notes }) => ({ notes: notes.map((note) => note.text) })),
+              Effect.option,
+            )
+          : Option.none();
+
       const [checks, issues] = yield* Effect.all(
         [
           diff.trim() === ""
@@ -372,6 +388,8 @@ const make = Effect.gen(function* () {
           reply,
           diff,
           ...(issues === null ? {} : { issues }),
+          ...(asked.length === 0 ? {} : { earlier: asked }),
+          ...(Option.isNone(learn) ? {} : { learn: learn.value }),
           ...(checks === null || checks.evidence === null ? {} : { checks: checks.evidence }),
           modelSelection,
           projectId: thread.projectId,
@@ -388,9 +406,24 @@ const make = Effect.gen(function* () {
         );
         return;
       }
-      const { verdict, feedback } = reviewed.success;
+      const { verdict, feedback, lesson } = reviewed.success;
       if (verdict === "pass") {
-        yield* notice(run, "pass", "Critic: done", `${feedback}\n\n${by}`, "info");
+        const saved =
+          Option.isNone(learn) || lesson === ""
+            ? null
+            : yield* projectMemory
+                .save({
+                  projectId: thread.projectId,
+                  kind: "correction",
+                  text: lesson.slice(0, 1000),
+                  threadId,
+                })
+                .pipe(
+                  Effect.map((result) => result.note),
+                  Effect.orElseSucceed(() => null),
+                );
+        const learned = saved === null ? "" : `\n\nSaved to project memory: ${saved.text}`;
+        yield* notice(run, "pass", "Critic: done", `${feedback}${learned}\n\n${by}`, "info");
         return;
       }
       if (state.rounds >= state.config.maxRounds) {
@@ -420,7 +453,7 @@ const make = Effect.gen(function* () {
         return;
       }
       const round = state.rounds + 1;
-      yield* withSql(write(threadId, { ...state, rounds: round }));
+      yield* withSql(write(threadId, { ...state, rounds: round, asked: [...asked, feedback] }));
       yield* notice(
         run,
         "revise",

@@ -28,6 +28,7 @@ Use the **"Applying settings for …"** selector at the top of Settings (web/des
 A new thread, or a thread moved to another provider, doesn't know what earlier agents learned. Project memory keeps notes for a project that agents working in it share, on any provider.
 
 - **Agents save notes** with the `t3_project_memory` tool: facts, decisions, and corrections a later agent should know. You can ask an agent to remember or forget something.
+- **The [critic](./composer.md#critic) saves corrections**, if you turn that on for a thread: a lesson from work it sent back.
 - **You manage them** in **Settings → Projects → Memory** (web, desktop, and mobile): add a note or remove one that's wrong. A project's checkout on each machine has its own memory.
 - **What agents get**: The newest 40 notes, up to about 6,000 characters, given as context from past work: your request and the code come first. A project keeps 200 notes; past that, the oldest go.
 - **Secrets**: A secret in a note is taken out before it's saved, and a note that is mostly a secret isn't kept.

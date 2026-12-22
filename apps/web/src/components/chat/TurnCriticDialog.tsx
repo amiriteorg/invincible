@@ -20,6 +20,7 @@ import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DialogWindow } from "../DialogWindow";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -68,6 +69,7 @@ function TurnCriticDialog({
   const [model, setModel] = useState(AUTOMATIC);
   const [rounds, setRounds] = useState("3");
   const [skip, setSkip] = useState("");
+  const [learn, setLearn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -107,6 +109,7 @@ function TurnCriticDialog({
       setGoal(state.config.goal);
       setRounds(String(state.config.maxRounds));
       setSkip((state.config.skipPaths ?? []).join(", "));
+      setLearn(state.config.learn === true);
       setModel(
         state.config.model === null
           ? AUTOMATIC
@@ -137,6 +140,7 @@ function TurnCriticDialog({
           maxRounds: Number(rounds),
           model: selection,
           ...(skipPaths.length === 0 ? {} : { skipPaths }),
+          ...(learn ? { learn } : {}),
         },
       },
     }).then((result) => {
@@ -257,6 +261,17 @@ function TurnCriticDialog({
                 With Alchemi installed on the agent&apos;s machine, its static checks of each turn
                 go to the critic too.
               </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="turn-critic-learn"
+                checked={learn}
+                onCheckedChange={(checked) => setLearn(checked === true)}
+                disabled={critic === undefined || busy}
+              />
+              <Label htmlFor="turn-critic-learn">
+                Save lessons from corrected work to project memory
+              </Label>
             </div>
             {error !== null ? (
               <p role="alert" className="text-destructive text-xs">

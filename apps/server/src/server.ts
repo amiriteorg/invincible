@@ -147,6 +147,7 @@ import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as SkillInstaller from "./fork/skillInstaller.ts";
+import * as ProjectMemory from "./fork/projectMemory.ts";
 import * as TurnCritic from "./fork/turnCritic.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -748,6 +749,7 @@ const layerTurnCritic = TurnCritic.layer.pipe(
       IdAllocator.layer,
       ProcessRunner.layer,
       layerIssueService,
+      ProjectMemory.layer,
     ),
   ),
 );

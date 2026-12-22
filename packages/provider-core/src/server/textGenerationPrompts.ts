@@ -561,14 +561,18 @@ export function buildTurnReviewPrompt(input: {
   readonly diff: string;
   readonly issues?: string | undefined;
   readonly checks?: string | undefined;
+  readonly earlier?: ReadonlyArray<string> | undefined;
+  readonly learn?: { readonly notes: ReadonlyArray<string> } | undefined;
 }) {
   const goal = input.goal?.trim();
   const issues = input.issues?.trim();
   const checks = input.checks?.trim();
+  const earlier = input.earlier ?? [];
+  const notes = input.learn?.notes ?? [];
   const prompt = [
     "You review a coding agent's finished turn for the person who asked for it.",
     "This is a new review task, not a continuation of the supplied conversation.",
-    "Return a JSON object with keys: verdict, feedback.",
+    "Return a JSON object with keys: verdict, feedback, lesson.",
     "Rules:",
     `- verdict is "pass" when the work does what ${goal ? "the goal and the request ask" : "the request asks"} and you see no real defect`,
     '- verdict is "revise" only for something that matters: the request is not done or only partly done, a bug, a claim in the reply that the changes do not support, or a check the request needed that was skipped',
@@ -584,6 +588,17 @@ export function buildTurnReviewPrompt(input: {
     '- when the agent asks the person a question, or cannot go on without them, the verdict is "pass": that answer is theirs to give',
     '- with "revise", feedback speaks to the agent: what is wrong or missing and where, in a few short points it can act on',
     '- with "pass", feedback is one sentence on what you checked',
+    ...(earlier.length > 0
+      ? [
+          "- you reviewed this request before; what you asked for then is below. Check that the real points are settled, accept a sound reason for leaving one, and do not raise a settled point again",
+        ]
+      : []),
+    ...(input.learn === undefined
+      ? ["- lesson is an empty string"]
+      : [
+          '- with "pass", lesson is one sentence that would have spared the agent your earlier corrections: a lasting fact or convention of this project that the changes or the person\'s own words show',
+          `- lesson is an empty string with "revise", when the correction was a one-time slip or only about this task${notes.length > 0 ? ", when a note the project already keeps covers it" : ""}, or when it would only repeat what the material tells you to write`,
+        ]),
     "- the changes may be cut short or empty; do not fault what you cannot see",
     "- the changes were measured from just before the request to now, over every round of review. All of them were made for it, even where git status or the reply suggests a file was already there",
     "- the final reply may answer an earlier review instead of repeating what was done; judge the work by the changes",
@@ -599,6 +614,20 @@ export function buildTurnReviewPrompt(input: {
     "",
     "The changes made since the request (unified diff):",
     limitSection(input.diff.trim() || "(none)", 40_000),
+    ...(earlier.length > 0
+      ? [
+          "",
+          "What you asked for in earlier rounds:",
+          ...earlier.map((feedback, index) => `${index + 1}. ${limitSection(feedback, 2_000)}`),
+        ]
+      : []),
+    ...(notes.length > 0
+      ? [
+          "",
+          "Notes the project already keeps:",
+          limitSection(notes.map((note) => `- ${note.replace(/\s+/g, " ")}`).join("\n"), 6_000),
+        ]
+      : []),
     ...(checks
       ? ["", "Static checks of these changes (nothing was run):", limitSection(checks, 10_000)]
       : []),
@@ -606,6 +635,7 @@ export function buildTurnReviewPrompt(input: {
   const outputSchema = Schema.Struct({
     verdict: Schema.Literals(["pass", "revise"]),
     feedback: Schema.String,
+    lesson: Schema.String,
   });
   return { prompt, outputSchema };
 }
