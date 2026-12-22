@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedString } from "./baseSchemas.ts";
+import { ThreadId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
 // Fork: a second model reviews each finished turn of a thread and can send the agent back to it
@@ -12,6 +12,12 @@ export const TurnCriticConfig = Schema.Struct({
   maxRounds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(5)),
   /** Null: a model from another vendor than the thread's agent, picked when a turn is reviewed. */
   model: Schema.NullOr(ModelSelection),
+  /** Files or folders of the repository Alchemi's checks leave out, such as vendored code. */
+  skipPaths: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(500))).check(
+      Schema.isMaxLength(20),
+    ),
+  ),
 });
 export type TurnCriticConfig = typeof TurnCriticConfig.Type;
 
