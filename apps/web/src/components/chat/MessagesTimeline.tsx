@@ -94,6 +94,7 @@ import {
   CHAT_TIMELINE_ANCHOR_OFFSET,
   readTimelinePosition,
   type RememberedTimelinePosition,
+  rememberTimelineDisclosures,
   rememberTimelinePosition,
 } from "./timelineScrollAnchoring";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
@@ -1178,6 +1179,26 @@ const ConversationTimeline = memo(function ConversationTimeline({
     }
     return isAtEnd;
   };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a thread left before the list measures again must come back with the folds it showed
+  useLayoutEffect(() => {
+    const disclosures = {
+      runs: expandedRunIds,
+      workGroups: expandedWorkGroupIds,
+      attempts: expandedAttemptIds,
+      workGroupState: workGroupViewState,
+    };
+    const last = lastRememberedRef.current;
+    if (last?.threadKey === listIdentityKey) {
+      lastRememberedRef.current = { ...last, position: { ...last.position, disclosures } };
+    }
+    rememberTimelineDisclosures(listIdentityKey, disclosures);
+  }, [
+    expandedRunIds,
+    expandedWorkGroupIds,
+    expandedAttemptIds,
+    workGroupViewState,
+    listIdentityKey,
+  ]);
   // A follow release without a scroll after it would leave the position
   // remembered as following.
   const rememberReleasedPosition = () => {
