@@ -509,6 +509,18 @@ export async function forkPoint({ path, ref }) {
   return git(path, ["merge-base", ref, "HEAD"]);
 }
 
+/**
+ * The last commit of `ref` that `head` holds, when it is past `base`: where a branch started from `base` took its base
+ * branch in again. Null where it didn't, or there is no such ref.
+ */
+export async function sharedCommit({ path, ref, head, base }) {
+  if (!(await yes(path, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) return null;
+  if (!(await yes(path, ["merge-base", ref, head]))) return null;
+  const shared = await git(path, ["merge-base", ref, head]);
+  const past = shared !== base && (await yes(path, ["merge-base", "--is-ancestor", base, shared]));
+  return past ? shared : null;
+}
+
 /** The commit `branch` points at, or null when there is no such branch. */
 export async function branchHead({ path, branch }) {
   return (await yes(path, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]))

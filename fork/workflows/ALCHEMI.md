@@ -9,13 +9,14 @@ It is the same program CI runs, started as `alchemi gate`. Its own guide is `doc
 
 ## Turning it on
 
-`checks-gate` takes `alchemi`. Left out, a run has no step of it and goes as it always did.
+`checks-gate` and `pr-loop` take `alchemi`. Left out, a run has no step of it and goes as it always did.
 
 ```
+invapp workflow start pr-loop --key <key> --input '{"project":"/…","task":"…","command":"vp run check","alchemi":{}}'
 invapp workflow start checks-gate --key <key> --input '{"thread":{"threadId":"…"},"cwd":"/…","alchemi":{"base":"origin/main"}}'
 ```
 
-What it takes, each with a default:
+`{}` takes every default:
 
 | Value            | What it does                                                                                                  |
 | ---------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -30,7 +31,7 @@ What it takes, each with a default:
 These are the operator's, and no agent sets them. The rules are the ones committed at the base, so the work can't loosen
 them either.
 
-And three about the work:
+`checks-gate` takes three more:
 
 - `base`, which it needs: the branch or commit the work started from.
 - `owner`: the name its findings carry; `change` when left out.
@@ -54,6 +55,9 @@ It can leave `command` out. Alchemi alone is the gate then, and changes left unc
 
 An answer for other commits, or one that doesn't match its exit, is `broken` too. An answer that can't be read is never
 a pass.
+
+Before the first agent of a `pr-loop`, the step `alchemi/ready` has it review the base alone. A missing or older
+`alchemi`, a setting it refuses or a repository past its size ends the run there, before an agent is paid.
 
 ### What the agent is sent
 
@@ -79,12 +83,20 @@ The gate asks a person, as it does for a command that still fails, with the find
 nothing but findings failed, there is one more answer: **let them through**. The run goes on, and its record keeps them
 as let through by a person.
 
-The question's title holds counts alone, as it can go on to a push notification.
+The question's title holds counts alone, as it can go on to a push notification, and so does what a pull request says of
+the checks.
 
 ## Who is sent what
 
-The thread that did the work. Every review of a run is measured from the commit the work left `base` at and goes on from
-the decision before, so a finding keeps its id. Each carries `owner`.
+Every review of a run is measured from the commit the run started at and goes on from the decision before, so a finding
+keeps its id.
+
+| Work          | Who answers              |
+| ------------- | ------------------------ |
+| `checks-gate` | `owner`.                 |
+| `pr-loop`     | `change`: its one agent. |
+
+- **The base branch's own later commits** aren't the run's: what a delivery takes in from it fails nothing.
 
 ## What the run keeps
 
@@ -109,4 +121,4 @@ None of these holds a value from the source: a finding about a credential names 
   ([ADR 5](../adr/0005-vm-route.md)).
 - **It holds against what an agent commits, not against its account.** An agent runs as the server's user, so it could
   reach a binary or a record outside its worktree.
-- **Only `checks-gate` takes it.**
+- **Bots, `team`, `chain`, `spec`, `triage` and `debate` don't take it.**

@@ -26,6 +26,8 @@ export const ChecksResult = Schema.Struct({
   reason: Schema.String,
   head: Schema.NullOr(Schema.String),
   clean: Schema.Boolean,
+  /** Alchemi's open findings, when it has any: how many, and a mark that changes with which they are. */
+  findings: Schema.optional(Schema.String),
 });
 
 const Tree = Schema.Struct({ head: Schema.NullOr(Schema.String), clean: Schema.Boolean });
@@ -108,7 +110,7 @@ const broken = (attempts, reason) => ({
 
 /**
  * What Alchemi is asked beside the checks (alchemi-gate.mjs, `reviewOnce`), and `prior`, the decision it goes on from.
- * @typedef {{ readonly settings: typeof import("./alchemi-gate.mjs").AlchemiSettings.Type, readonly base: string, readonly owner: string, readonly origins?: ReadonlyArray<{ readonly owner: string, readonly commit: string }> | undefined, readonly since?: { readonly owner: string, readonly commit: string } | undefined, readonly prior?: typeof import("./alchemi-gate.mjs").Decision.Type | null | undefined }} GateReview
+ * @typedef {{ readonly settings: typeof import("./alchemi-gate.mjs").AlchemiSettings.Type, readonly base: string, readonly owner: string, readonly origins?: ReadonlyArray<{ readonly owner: string, readonly commit: string }> | undefined, readonly since?: { readonly owner: string, readonly commit: string } | undefined, readonly upstream?: string | undefined, readonly prior?: typeof import("./alchemi-gate.mjs").Decision.Type | null | undefined }} GateReview
  * @typedef {typeof import("./alchemi-gate.mjs").Reviewed.Type | null} GateReviewed
  */
 

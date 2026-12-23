@@ -14,6 +14,7 @@ import {
   evidenceOf,
   findingsAsk,
   findingsBrief,
+  findingsMark,
   gateArguments,
   joined,
   ledger,
@@ -24,6 +25,7 @@ import {
 } from "./lib/alchemi.mjs";
 import { routeOwnerForTests } from "./lib/host-git.mjs";
 import { runAlchemi } from "./lib/run-checks.mjs";
+import { failingOf } from "./lib/stall.mjs";
 
 const STAND_IN = NodePath.join(import.meta.dirname, "..", "alchemi-standin.mjs");
 const ALCHEMI = process.env.ALCHEMI_BIN ?? STAND_IN;
@@ -219,6 +221,18 @@ NodeTest.test("the gate passes only when the checks and Alchemi both do", () => 
     `exit 1; ${lost.reason}`,
   ]);
   NodeAssert.deepEqual(both(verdict("broken", "exit 127", null), fail), ["broken", "exit 127"]);
+
+  // The stall breaker sees which findings are open, not only that there are some.
+  const one = joined(verdict("passed"), fail);
+  NodeAssert.deepEqual(failingOf(one), [findingsMark([finding()])]);
+  NodeAssert.deepEqual(failingOf(joined(verdict("failed", "exit 1", 1), fail)), [
+    "exit 1",
+    findingsMark([finding()]),
+  ]);
+  NodeAssert.notEqual(findingsMark([finding()]), findingsMark([finding({ id: "5".repeat(64) })]));
+  const [x, y] = [finding(), finding({ id: "5".repeat(64) })];
+  NodeAssert.equal(findingsMark([x, y]), findingsMark([y, x]));
+  NodeAssert.match(findingsMark([x, y]), /^2 findings \([0-9a-f]{8}\)$/u);
 });
 
 NodeTest.test(

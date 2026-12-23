@@ -3,10 +3,14 @@
 // verdict, what the agent is told and what the run keeps. An answer holds rules' own words, paths and line numbers, no
 // value from the source. A verdict's reason goes further than the run, to a question, a title or a pull request, so it
 // has counts alone.
+import * as NodeCrypto from "node:crypto";
+
 import { fenced } from "./checks.mjs";
 
 /** Who answers for the work of a run that isn't split. */
 export const CHANGE = "change";
+/** What the base branch's own later commits go by once they're merged in. No part's id holds a slash. */
+export const UPSTREAM = "origin/base";
 /** A person's answer to findings on checks that passed: they stay in the record, and no longer fail the gate. */
 export const LET_THROUGH = "let them through";
 
@@ -117,6 +121,13 @@ export function readDecision(ran, { base, head }, decode = (value) => value) {
   return { status: decision.decision, reason: `Alchemi: ${reasonOf(decision)}`, decision };
 }
 
+/** Open findings as one entry for the stall breaker: how many, and a mark that changes with which they are. */
+export function findingsMark(tasks) {
+  const ids = tasks.map((task) => task.id).toSorted();
+  const mark = NodeCrypto.createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 8);
+  return `${count(tasks.length, "finding")} (${mark})`;
+}
+
 /**
  * The checks' verdict and Alchemi's as one: it passes when both do, and neither hides that the other failed. Checks that
  * couldn't run stay broken; a failure goes to be fixed even when Alchemi couldn't decide.
@@ -127,7 +138,7 @@ export function joined(verdict, review) {
   if (review.status === "broken") {
     return { ...verdict, status: verdict.status === "failed" ? "failed" : "broken", reason };
   }
-  return { ...verdict, status: "failed", reason };
+  return { ...verdict, status: "failed", reason, findings: findingsMark(review.decision.tasks) };
 }
 
 // A word as a shell takes it, so the check can be run as it is printed.

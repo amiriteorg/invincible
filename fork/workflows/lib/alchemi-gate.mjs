@@ -1,9 +1,16 @@
 // Alchemi's step in the checks gate (fork/workflows/ALCHEMI.md), shared by gate.mjs and the workflows on it. It uses the
 // globals a workflow file is handed (T3, Effect, Schema), so only a workflow imports it; alchemi.mjs holds the logic
 // node --test reaches.
-import { gateArguments, outcomeText, readDecision, reviewTimeoutMs, standing } from "./alchemi.mjs";
+import {
+  UPSTREAM,
+  gateArguments,
+  outcomeText,
+  readDecision,
+  reviewTimeoutMs,
+  standing,
+} from "./alchemi.mjs";
 import { runAlchemi } from "./run-checks.mjs";
-import { forkPoint } from "./worktree.mjs";
+import { forkPoint, sharedCommit } from "./worktree.mjs";
 
 const Texts = Schema.Array(Schema.String);
 const Path = Schema.String.check(Schema.isPattern(/\S/));
@@ -145,15 +152,26 @@ const decode = Schema.decodeUnknownSync(Decision);
 
 /**
  * Alchemi run once on the commit `head` in `cwd`, in the step `name`, in `pool`'s places if given. `review` says how:
- * `settings`, the `base` every run of the work is measured from, `owner`, `origins` and `since`. `prior` is the decision
- * before, whose findings it follows. It needs no lock on the worktree, as it reads commits alone.
+ * `settings`, the `base` every run of the work is measured from, `owner`, `origins`, `since`, and `upstream`, the base
+ * branch, whose own later commits don't count once they're merged in. `prior` is the decision before, whose findings it
+ * follows. It needs no lock on the worktree, as it reads commits alone.
  */
 export function reviewOnce(name, { cwd, head, review, prior, pool }) {
-  const { settings, base, owner, origins, since } = review;
+  const { settings, base, owner, origins, upstream } = review;
   const ran = T3.step.try(
     name,
     { returns: Said },
     Effect.promise(async (signal) => {
+      let since = review.since;
+      if (upstream !== undefined) {
+        const merged = await sharedCommit({
+          path: cwd,
+          ref: `refs/remotes/origin/${upstream}`,
+          head,
+          base,
+        });
+        if (merged !== null) since = { owner: UPSTREAM, commit: merged };
+      }
       const answered = await runAlchemi({
         binary: settings.binary ?? "alchemi",
         args: gateArguments({ settings, base, head, owner, origins, since, prior }),
@@ -191,5 +209,16 @@ export function startOf(name, { cwd, base }) {
       if (commit === null) throw new Error("it names no commit this work starts from");
       return commit;
     }),
+  );
+}
+
+/**
+ * Before any agent is paid: Alchemi run on the base alone, so a binary that isn't there, a setting it refuses or a
+ * repository past its size ends the run at once. Why it can't be used, or null.
+ */
+export function unusable(name, { cwd, base, settings }) {
+  return Effect.map(
+    reviewOnce(name, { cwd, head: base, review: { settings, base, owner: "change" } }),
+    (read) => (read.status === "passed" ? null : read.reason),
   );
 }
