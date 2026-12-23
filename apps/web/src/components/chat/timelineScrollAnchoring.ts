@@ -113,6 +113,15 @@ export function readTimelinePosition(threadKey: string) {
   return rememberedTimelinePositions.get(threadKey);
 }
 
+/** Folds change without a scroll, so they are kept apart from the measurement of a position. */
+export function rememberTimelineDisclosures(
+  threadKey: string,
+  disclosures: NonNullable<RememberedTimelinePosition["disclosures"]>,
+) {
+  const position = rememberedTimelinePositions.get(threadKey);
+  if (position) rememberedTimelinePositions.set(threadKey, { ...position, disclosures });
+}
+
 export function rememberTimelinePosition(
   threadKey: string,
   position: RememberedTimelinePosition,

@@ -28,7 +28,7 @@ import {
   type ComponentProps,
   type ReactElement,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import * as DateTime from "effect/DateTime";
 import { Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
@@ -754,6 +754,12 @@ describe("MessagesTimeline work rows", () => {
 
     await screen.rerender(timeline(parent));
     await expect.element(work).toHaveAttribute("aria-expanded", "false");
+
+    // Leaving in the frame of the click, before the list measures again, keeps the click too.
+    flushSync(() => (work.element() as HTMLElement).click());
+    await screen.rerender(timeline(fork));
+    await screen.rerender(timeline(parent));
+    await expect.element(work).toHaveAttribute("aria-expanded", "true");
   });
 
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {
