@@ -52,35 +52,35 @@ export function readTree(cwd) {
   }));
 }
 
-export function runChecks({ command, cwd, timeoutMs, signal }) {
-  // A routed project's checks run what its VM wrote: on the host, never, until they run in its VM (sandbox step 4).
-  let refused = null;
+// Why nothing runs in `cwd` on this host, or null. A routed project's checks run what its VM wrote: on the host, never,
+// until they run in its VM (sandbox step 4).
+const refusedHere = (cwd, why) => {
   try {
     const project = routedProject(cwd);
-    if (project !== null) {
-      refused = `${cwd} is ${project}'s, whose agents run in its microVM: its checks would run on the host, so they're refused until they run in the VM`;
-    }
+    return project === null
+      ? null
+      : `invz-vm: ${cwd} is ${project}'s, whose agents run in its microVM: ${why}`;
   } catch (error) {
-    refused = error.message;
+    return `invz-vm: ${error.message}`;
   }
-  if (refused !== null) {
-    return Promise.resolve({
-      exitCode: null,
-      signal: null,
-      timedOut: false,
-      error: `invz-vm: ${refused}`,
-      output: "",
-      durationMs: 0,
-    });
-  }
+};
+const notRun = (error) => ({
+  exitCode: null,
+  signal: null,
+  timedOut: false,
+  error,
+  durationMs: 0,
+});
+
+// `argv` at nice 10 in `cwd`. `keep(chunk)` takes what it says.
+function launch(argv, { cwd, timeoutMs, signal, keep }) {
   return new Promise((resolve) => {
     const started = Date.now();
-    let output = Buffer.alloc(0);
     let timedOut = false;
     let done = false;
     let exited;
     let grace;
-    const child = NodeChildProcess.spawn("nice", ["-n", "10", "sh", "-c", command], {
+    const child = NodeChildProcess.spawn("nice", ["-n", "10", ...argv], {
       cwd,
       env: environment(),
       detached: true,
@@ -102,11 +102,7 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
       clearTimeout(timer);
       clearTimeout(grace);
       signal?.removeEventListener("abort", stop);
-      resolve({ ...result, output: output.toString("utf8"), durationMs: Date.now() - started });
-    };
-    const keep = (chunk) => {
-      output = Buffer.concat([output, chunk]);
-      if (output.length > KEEP_BYTES) output = output.subarray(output.length - KEEP_BYTES);
+      resolve({ ...result, durationMs: Date.now() - started });
     };
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
@@ -131,4 +127,19 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
     });
     if (signal?.aborted) stop();
   });
+}
+
+export async function runChecks({ command, cwd, timeoutMs, signal }) {
+  const refused = refusedHere(
+    cwd,
+    "its checks would run on the host, so they're refused until they run in the VM",
+  );
+  if (refused !== null) return { ...notRun(refused), output: "" };
+  let output = Buffer.alloc(0);
+  const keep = (chunk) => {
+    output = Buffer.concat([output, chunk]);
+    if (output.length > KEEP_BYTES) output = output.subarray(output.length - KEEP_BYTES);
+  };
+  const ran = await launch(["sh", "-c", command], { cwd, timeoutMs, signal, keep });
+  return { ...ran, output: output.toString("utf8") };
 }
