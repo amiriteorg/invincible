@@ -1,6 +1,7 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- workflow engine test sets up real git repos and temp folders on disk */
 // Alchemi in the checks gate (fork/workflows/ALCHEMI.md) in the real engine: team.ts, chain.ts and checks-gate.ts with
-// real git, stand-in agents, and a stand-in for Alchemi's binary. ALCHEMI_BIN=/path/to/alchemi runs it on the real one.
+// real git, stand-in agents, and a stand-in for Alchemi's binary. ALCHEMI_BIN=/path/to/alchemi runs it on the real one,
+// and ALCHEMI_SERVER=/path/to/socket has that one ask its `alchemi serve`.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -36,6 +37,10 @@ import * as Workflows from "./Workflows.ts";
 const WORKFLOWS_SRC = NodePath.resolve(import.meta.dirname, "../../../../fork/workflows");
 const ALCHEMI =
   process.env.ALCHEMI_BIN ?? NodePath.resolve(WORKFLOWS_SRC, "../alchemi-standin.mjs");
+
+const SERVER = process.env.ALCHEMI_SERVER;
+/** What a run is started with. */
+const USED_HERE = { binary: ALCHEMI, ...(SERVER === undefined ? {} : { server: SERVER }) };
 
 const EVAL = "alchemi.security.dynamic-code";
 const FOCUSED = "alchemi.quality.focused-test";
@@ -475,7 +480,7 @@ describe("Alchemi in the checks gate", () => {
             task: "Add search",
             command: "test -f src/api/api.ts && test -f src/ui/ui.ts",
             deliver: "branch",
-            alchemi: { binary: ALCHEMI },
+            alchemi: USED_HERE,
           });
           assert.equal(result.status, "tested", result.reason);
           assert.equal(result.asks, 0);
@@ -554,7 +559,7 @@ describe("Alchemi in the checks gate", () => {
             task: "Add search",
             command: "true",
             deliver: "branch",
-            alchemi: { binary: ALCHEMI },
+            alchemi: USED_HERE,
           });
           assert.equal(result.status, "tested", result.reason);
           assert.equal(result.asks, 0);
@@ -607,7 +612,7 @@ describe("Alchemi in the checks gate", () => {
             task: "Add search",
             command: "true",
             deliver: "branch",
-            alchemi: { binary: ALCHEMI, advisory: [FOCUSED] },
+            alchemi: { ...USED_HERE, advisory: [FOCUSED] },
           });
           assert.equal(result.status, "tested", result.reason);
 
@@ -722,7 +727,7 @@ describe("Alchemi in the checks gate", () => {
             task: "Add search",
             command: "true",
             deliver: "branch",
-            alchemi: { binary: ALCHEMI },
+            alchemi: USED_HERE,
           });
           assert.equal(result.status, "tested", result.reason);
           assert.deepStrictEqual(
@@ -811,7 +816,7 @@ describe("Alchemi in the checks gate", () => {
         const { runId, result } = yield* run("chain", "attributed", {
           project,
           cards: [{ task: "One" }, { task: "Two" }, { task: "Three" }],
-          alchemi: { binary: ALCHEMI, advisory: [FOCUSED] },
+          alchemi: { ...USED_HERE, advisory: [FOCUSED] },
         });
         const decisionAt = (step: string) =>
           Effect.map(reviewAt(runId, step), ({ decision }) => ({
@@ -860,7 +865,7 @@ describe("Alchemi in the checks gate", () => {
         const { result } = yield* run("checks-gate", "both", {
           ...threadOn({ ...module("src/ui", BAD), "broken.txt": "broken\n" }).on,
           command: "test ! -e broken.txt",
-          alchemi: { binary: ALCHEMI, base: "origin/main" },
+          alchemi: { ...USED_HERE, base: "origin/main" },
         });
         assert.equal(result.status, "passed", result.reason);
         assert.lengthOf(briefs, 1);
@@ -889,7 +894,7 @@ describe("Alchemi in the checks gate", () => {
               "src/ui.ts": `const apiKey = "${secret}";\n${files["src/ui.ts"]}`,
             }).on,
             attempts: 1,
-            alchemi: { binary: ALCHEMI, base: "origin/main" },
+            alchemi: { binary: ALCHEMI, server: "/nowhere/s", base: "origin/main" },
           },
           "after/1",
         );
@@ -907,8 +912,11 @@ describe("Alchemi in the checks gate", () => {
           `Let through by a person:\n- ${SECRET} at src/ui.ts:1, from change`,
         );
         assert.lengthOf(briefs, 0);
-        const { decision } = yield* reviewAt(runId, "alchemi/1.1");
+        const { decision, said } = yield* reviewAt(runId, "alchemi/1.1");
         assertKept(home, briefs, secret, decision!.tasks[0]!);
+        // No server is there. The review's card says so, and what leaves the run doesn't.
+        assert.match(said, /^Alchemi: 1 new finding, at [0-9a-f]{10}, without its server \(.+\)$/);
+        assert.notInclude(asked.title, "server");
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
@@ -931,7 +939,7 @@ describe("Alchemi in the checks gate", () => {
           git(project, "push", "-q", "origin", "HEAD:main");
           const { on, commit } = threadOn(module("src/ui", BAD));
           const found = git(on.cwd, "rev-parse", "HEAD");
-          const alchemi = { binary: ALCHEMI, base: "origin/main" };
+          const alchemi = { ...USED_HERE, base: "origin/main" };
           const { runId, asked } = yield* askedAt(
             "checks-gate",
             "half",
@@ -973,7 +981,7 @@ describe("Alchemi in the checks gate", () => {
         const { runId, asked } = yield* askedAt(
           "chain",
           "left open",
-          { project, cards: [{ task: "One" }, { task: "Two" }], alchemi: { binary: ALCHEMI } },
+          { project, cards: [{ task: "One" }, { task: "Two" }], alchemi: USED_HERE },
           "card/1/gate/after/1",
         );
         assert.include(asked.data!.body, `${EVAL} at src/one.ts:1`);
@@ -1022,7 +1030,7 @@ describe("Alchemi in the checks gate", () => {
             task: "Add search",
             command: "true",
             deliver: "branch",
-            alchemi: { binary: ALCHEMI },
+            alchemi: USED_HERE,
           });
           assert.equal(result.status, "tested", result.reason);
           assert.include(turnAt(briefs, null, "plan/2").brief, "100 characters at most");
@@ -1072,7 +1080,7 @@ describe("Alchemi in the checks gate", () => {
             command: "true",
             deliver: "branch",
             rounds: 1,
-            alchemi: { binary: ALCHEMI },
+            alchemi: USED_HERE,
           },
           "checks/after/1",
         );
@@ -1125,7 +1133,7 @@ describe("Alchemi in the checks gate", () => {
             task: "Add search",
             command: "true",
             deliver: "branch",
-            alchemi: { binary: ALCHEMI },
+            alchemi: USED_HERE,
           });
           assert.equal(result.status, "tested", result.reason);
           const pair = result.evidence![0]!;

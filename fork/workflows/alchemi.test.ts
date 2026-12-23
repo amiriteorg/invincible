@@ -11,6 +11,7 @@ import * as NodeTest from "node:test";
 import {
   LET_THROUGH,
   countsOf,
+  detourText,
   evidenceOf,
   findingsAsk,
   findingsBrief,
@@ -89,6 +90,7 @@ NodeTest.test("it is asked about commits and owners, and no value can pass for a
         protect: ["--head=evil"],
         accept: ["4".repeat(64)],
         largeSnapshot: true,
+        server: "/run/alchemi/s",
       },
       ...at,
       owner: "integration",
@@ -109,6 +111,7 @@ NodeTest.test("it is asked about commits and owners, and no value can pass for a
       "--protect=--head=evil",
       `--accept=${"4".repeat(64)}`,
       "--large-snapshot",
+      "--server=/run/alchemi/s",
       "--prior=-",
       "--format=json",
     ],
@@ -188,6 +191,21 @@ NodeTest.test("an answer counts only for these commits and when it agrees with i
     "Alchemi couldn't decide: the head does not descend from the base",
   );
 });
+
+NodeTest.test(
+  "a review that did without its server says why on its card, and counts the same",
+  () => {
+    const why = "no server listens on this socket";
+    const beside = { stderr: `alchemi: this run did not use the server: ${why}\n` };
+    const one = ran(0, decision(), beside);
+    NodeAssert.equal(readDecision(one, at).status, "passed");
+    // Its verdict's reason goes to a question or a pull request, which this is no part of.
+    NodeAssert.equal(readDecision(one, at).reason, "Alchemi: no new findings");
+    NodeAssert.equal(detourText(one), `, without its server (${why})`);
+    NodeAssert.equal(detourText(ran(0, decision())), "");
+    NodeAssert.equal(detourText(ran(2, "", { stderr: "alchemi: --base\n" })), "");
+  },
+);
 
 NodeTest.test("the gate passes only when the checks and Alchemi both do", () => {
   const verdict = (status: string, reason = "", exit: number | null = 0) => ({

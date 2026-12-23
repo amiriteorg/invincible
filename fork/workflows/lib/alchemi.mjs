@@ -59,6 +59,7 @@ export function gateArguments({ settings, base, head, owner, origins = [], since
     ...each("protect", settings.protect),
     ...each("accept", [...new Set(accept)]),
     ...(settings.largeSnapshot === true ? ["--large-snapshot"] : []),
+    ...(settings.server === undefined ? [] : [`--server=${settings.server}`]),
     ...(prior ? ["--prior=-"] : []),
     "--format=json",
   ];
@@ -121,6 +122,12 @@ export function readDecision(ran, { base, head }, decode = (value) => value) {
   const wrong = wrongIn(decision, ran.exitCode, { base, head });
   if (wrong !== null) return broken(`gave an answer that can't count: ${wrong}`);
   return { status: decision.decision, reason: `Alchemi: ${reasonOf(decision)}`, decision };
+}
+
+/** Why a run did without its server, said beside its answer, or nothing. For the step's card: the answer is the same. */
+export function detourText(ran) {
+  const why = /^alchemi: this run did not use the server: (.*)$/mu.exec(ran.stderr)?.[1];
+  return why === undefined ? "" : `, without its server (${line(why).slice(0, 200)})`;
 }
 
 /** Open findings as one entry for the stall breaker: how many, and a mark that changes with which they are. */

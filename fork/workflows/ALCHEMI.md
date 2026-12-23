@@ -28,6 +28,7 @@ invapp workflow start checks-gate --key <key> --input '{"thread":{"threadId":"â€
 | `protect`        | Files and folders no repair may change, such as acceptance tests. The base has to have each.                  |
 | `accept`         | Findings let through, by id.                                                                                  |
 | `largeSnapshot`  | `true` for a repository past 64 MiB of source.                                                                |
+| `server`         | The absolute path of an `alchemi serve`'s socket, for reviews to [share the base](#sharing-the-base).         |
 | `timeoutMinutes` | How long one review may take, 1 to 60; 10.                                                                    |
 
 These are the operator's, and no agent sets them. The rules are the ones committed at the base, so the work can't loosen
@@ -61,6 +62,20 @@ a pass.
 Before the first agent of a `pr-loop`, `team` or `chain`, the step `alchemi/ready` has it review the base alone. A
 missing or older `alchemi`, a setting it refuses or a repository past its size ends the run there, before an agent is
 paid.
+
+### Sharing the base
+
+Each review reads the whole base first, which is most of its time in a large repository. One `alchemi serve` keeps it
+for all of them, so a team's parts don't each pay for it:
+
+```
+alchemi serve --socket "$HOME/.alchemi/base/socket"
+invapp workflow start team --key <key> --input '{â€¦,"alchemi":{"server":"/Users/me/.alchemi/base/socket"}}'
+```
+
+It is the operator's to start, as the server's user: no workflow starts or stops one. `alchemi/ready` is the review that
+has it read the base. A decision is the same with it and without. When none listens there, or it is another version, a
+review reads the base itself, and its step's card says why.
 
 ### What the agent is sent
 
@@ -133,6 +148,6 @@ None of these holds a value from the source: a finding about a credential names 
 - **A project routed to its microVM is refused,** as its checks are, until they run in the VM
   ([ADR 5](../adr/0005-vm-route.md)).
 - **It holds against what an agent commits, not against its account.** An agent runs as the server's user, so it could
-  reach a binary or a record outside its worktree.
+  reach a binary, a socket or a record outside its worktree.
 - **Bots, `spec`, `triage` and `debate` don't take it.** `spec` and `triage` run their checks through the same gate, so
   they could.

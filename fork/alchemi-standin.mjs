@@ -261,4 +261,10 @@ const decision = {
   },
 };
 process.stdout.write(`${JSON.stringify(decision, null, 2)}\n`);
+// It decides alone where no server is, and has none itself.
+if (asked.server !== undefined) {
+  process.stderr.write(
+    "alchemi: this run did not use the server: no server listens on this socket\n",
+  );
+}
 process.exitCode = { passed: 0, failed: 1, broken: 2 }[status];

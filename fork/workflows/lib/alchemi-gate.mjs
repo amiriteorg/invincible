@@ -3,6 +3,7 @@
 // node --test reaches.
 import {
   UPSTREAM,
+  detourText,
   gateArguments,
   outcomeText,
   readDecision,
@@ -29,6 +30,8 @@ export const AlchemiSettings = Schema.Struct({
   accept: Schema.optional(Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)))),
   /** For a repository past its usual size. */
   largeSnapshot: Schema.optional(Schema.Boolean),
+  /** The absolute path of the socket an `alchemi serve` listens on, for reviews to share the base. */
+  server: Schema.optional(Schema.String.check(Schema.isPattern(/^\/.*[^/]$/))),
   /** How long one run of it may take; 10 minutes. */
   timeoutMinutes: Schema.optional(Schema.Number),
 }).annotate({ description: "{} has Alchemi review each commit too." });
@@ -182,7 +185,7 @@ export function reviewOnce(name, { cwd, head, review, prior, pool }) {
       });
       const read = readDecision(answered, { base, head }, decode);
       return {
-        said: `${read.reason}${read.decision === null ? "" : `, at ${head.slice(0, 10)}`}`,
+        said: `${read.reason}${read.decision === null ? "" : `, at ${head.slice(0, 10)}`}${detourText(answered)}`,
         ...read,
       };
     }),
