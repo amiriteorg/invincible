@@ -1,6 +1,6 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- workflow engine test sets up real git repos and temp folders on disk */
-// Alchemi in the checks gate (fork/workflows/ALCHEMI.md) in the real engine: chain.ts and checks-gate.ts with real git,
-// stand-in agents, and a stand-in for Alchemi's binary. ALCHEMI_BIN=/path/to/alchemi runs it on the real one.
+// Alchemi in the checks gate (fork/workflows/ALCHEMI.md) in the real engine: team.ts, chain.ts and checks-gate.ts with
+// real git, stand-in agents, and a stand-in for Alchemi's binary. ALCHEMI_BIN=/path/to/alchemi runs it on the real one.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -73,6 +73,8 @@ const BAD = "eval(text)";
 
 interface Turn {
   readonly step: string;
+  /** The part's id, for a turn in a part's worktree. */
+  readonly part: string | null;
   readonly tree: string;
   readonly brief: string;
   /** Git in its worktree. */
@@ -81,9 +83,32 @@ interface Turn {
   readonly commit: (files: Readonly<Record<string, string | null>>, message?: string) => string;
 }
 
+const NOTES = { summary: "Did it.", outOfScope: [], contractChanges: [] };
+
+const spec = (id: string) => ({
+  id,
+  title: `The ${id}`,
+  scope: [`src/${id}/`],
+  provides: [],
+  uses: [],
+  acceptance: [`${id} works`],
+  // It says something as it passes, which isn't a failure to hand on.
+  tests: {
+    files: [`src/${id}/${id}.test.ts`],
+    command: `printf 'ran-%s\\n' ${id}; test -f src/${id}/${id}.ts`,
+  },
+});
+const TWO_PARTS = {
+  split: true,
+  reason: "the API and the UI are apart",
+  contracts: [],
+  parts: [spec("api"), spec("ui")],
+};
+
 interface Brief {
   readonly runId: string;
   readonly step: string;
+  readonly part: string | null;
   readonly brief: string;
 }
 
@@ -129,7 +154,7 @@ const setup = Effect.fn("alchemiForkTest.setup")(function* (
 
   const workflowsDir = NodePath.join(home, "workflows");
   NodeFS.mkdirSync(workflowsDir, { recursive: true });
-  for (const file of ["chain.ts", "checks-gate.ts"]) {
+  for (const file of ["team.ts", "chain.ts", "checks-gate.ts"]) {
     NodeFS.copyFileSync(NodePath.join(WORKFLOWS_SRC, file), NodePath.join(workflowsDir, file));
   }
   NodeFS.cpSync(NodePath.join(WORKFLOWS_SRC, "lib"), NodePath.join(workflowsDir, "lib"), {
@@ -151,6 +176,7 @@ const setup = Effect.fn("alchemiForkTest.setup")(function* (
   );
 
   const worktreeOf = new Map<string, string>();
+  const partOf = new Map<string, string>();
   const outputs = new Map<string, Schema.Json>();
   const briefs: Array<Brief> = [];
   const agents = WorkflowAgents.of({
@@ -164,10 +190,14 @@ const setup = Effect.fn("alchemiForkTest.setup")(function* (
         if (launch?.workspace?.worktreePath !== undefined) {
           worktreeOf.set(threadId, launch.workspace.worktreePath);
         }
-        briefs.push({ runId: input.origin.runId, step, brief: input.prompt });
+        const id = /Your part, `([^`]+)`/.exec(input.prompt)?.[1];
+        if (id !== undefined) partOf.set(threadId, id);
+        const part = partOf.get(threadId) ?? null;
+        briefs.push({ runId: input.origin.runId, step, part, brief: input.prompt });
         const tree = worktreeOf.get(threadId)!;
         const output = act({
           step,
+          part,
           tree,
           brief: input.prompt,
           git: (...args) => git(tree, ...args),
@@ -238,15 +268,22 @@ const Finding = Schema.Struct({
   rule: Schema.String,
   ruleDigest: Schema.String,
   owner: Schema.String,
+  state: Schema.String,
   file: Schema.String,
   line: Schema.Number,
+  check: Schema.Array(Schema.String),
+  tampered: Schema.optional(
+    Schema.Array(Schema.Struct({ file: Schema.String, what: Schema.String })),
+  ),
 });
 const Reviewed = Schema.Struct({
   outcome: Schema.Literal("done"),
   value: Schema.Struct({
+    said: Schema.String,
     status: Schema.String,
     decision: Schema.NullOr(
       Schema.Struct({
+        owners: Schema.Record(Schema.String, Schema.Number),
         tasks: Schema.Array(Finding),
         advisories: Schema.Array(Finding),
         changed: Schema.Array(Schema.Struct({ owner: Schema.String, change: Schema.String })),
@@ -259,8 +296,18 @@ const decodeReviewed = Schema.decodeUnknownEffect(Reviewed);
 const Result = Schema.Struct({
   status: Schema.optional(Schema.String),
   reason: Schema.optional(Schema.String),
+  branch: Schema.optional(Schema.String),
   branches: Schema.optional(Schema.Array(Schema.String)),
+  parts: Schema.optional(
+    Schema.Array(
+      Schema.Struct({ id: Schema.String, attempts: Schema.Number, rounds: Schema.Number }),
+    ),
+  ),
   head: Schema.optional(Schema.NullOr(Schema.String)),
+  asks: Schema.optional(Schema.Number),
+  routed: Schema.optional(
+    Schema.Array(Schema.Struct({ owner: Schema.String, failures: Schema.Number })),
+  ),
   alchemi: Schema.optional(Schema.String),
   evidence: Schema.optional(Schema.Array(Evidence)),
   decision: Schema.optional(Schema.Json),
@@ -290,6 +337,7 @@ const run = (name: string, key: string, input: Schema.Json) =>
     return {
       runId,
       result: yield* decodeResult(ended.result),
+      steps: (yield* workflows.get(runId)).steps,
     };
   });
 
@@ -318,6 +366,13 @@ const answered = (runId: string, name: string, choice: string) =>
     );
   });
 
+/** What the run's lines in `file` say of Alchemi, in the server's home, where the loop's numbers are read. */
+const countsIn = (home: string, file: string) =>
+  NodeFS.readFileSync(NodePath.join(home, file), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { readonly run: string; readonly alchemi?: unknown });
+
 /** What Alchemi said at `step` of a run. */
 const reviewAt = (runId: string, step: string) =>
   Effect.gen(function* () {
@@ -327,9 +382,9 @@ const reviewAt = (runId: string, step: string) =>
     return (yield* decodeReviewed(found!.result)).value;
   });
 
-const turnAt = (briefs: ReadonlyArray<Brief>, step: string) => {
-  const found = briefs.find((one) => one.step === step);
-  assert.isDefined(found, `no turn ${step}`);
+const turnAt = (briefs: ReadonlyArray<Brief>, part: string | null, step: string) => {
+  const found = briefs.find((one) => one.step === step && one.part === part);
+  assert.isDefined(found, `no turn ${step} for ${part ?? "the run"}`);
   return found!;
 };
 
@@ -391,6 +446,7 @@ describe("Alchemi in the checks gate", () => {
           required: false,
           description: "{} has Alchemi review each commit too.",
         };
+        assert.deepStrictEqual(asked("team"), field);
         assert.deepStrictEqual(asked("chain"), field);
         assert.deepStrictEqual(asked("checks-gate"), {
           ...field,
@@ -400,15 +456,318 @@ describe("Alchemi in the checks gate", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  it.live(
+    "a part that introduces a finding gets it as its next task, repairs it and passes, with nobody asked",
+    () =>
+      Effect.gen(function* () {
+        const { home, project, git, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+          if (step === "plan") return TWO_PARTS;
+          if (step === "work") {
+            commit(module(`src/${part}/${part}`, part === "ui" ? BAD : GOOD));
+            return NOTES;
+          }
+          if (step === "gate/1/fix/1.1") commit(module("src/ui/ui", GOOD), "the repair");
+          if (step === "wire") return { summary: "Nothing to wire." };
+        });
+        yield* Effect.gen(function* () {
+          const { runId, result, steps } = yield* run("team", "repairs", {
+            project,
+            task: "Add search",
+            command: "test -f src/api/api.ts && test -f src/ui/ui.ts",
+            deliver: "branch",
+            alchemi: { binary: ALCHEMI },
+          });
+          assert.equal(result.status, "tested", result.reason);
+          assert.equal(result.asks, 0);
+
+          // The part's agent was told where, by which rule at which digest, and how to see it fail.
+          const { brief } = turnAt(briefs, "ui", "gate/1/fix/1.1");
+          assert.include(brief, `${EVAL} at src/ui/ui.ts:1`);
+          assert.match(brief, /rule digest [0-9a-f]{64}/);
+          assert.include(brief, `--recheck ${EVAL}:src/ui/ui.ts:1`);
+          assert.isUndefined(
+            briefs.find((one) => one.part === "api" && one.step.includes("/fix/")),
+            "the other part was sent the finding too",
+          );
+
+          // One pair: the same check failed at the part's first commit and passed at its repair.
+          assert.lengthOf(result.evidence ?? [], 1);
+          const pair = result.evidence![0]!;
+          assert.equal(pair.owner, "ui");
+          assert.equal(pair.rule, EVAL);
+          assert.include(git(project, "show", `${pair.before.commit}:src/ui/ui.ts`), BAD);
+          assert.include(git(project, "show", `${pair.after.commit}:src/ui/ui.ts`), GOOD);
+          assert.include(result.alchemi ?? "", `failed at ${pair.before.commit.slice(0, 10)}`);
+          assert.include(result.alchemi ?? "", `passed at ${pair.after.commit.slice(0, 10)}`);
+
+          // The step that closed it, in the part's own run, holds the decision; the one before it the finding.
+          const failed = yield* reviewAt(pair.run, "gate/1/alchemi/1.1");
+          assert.equal(failed.status, "failed");
+          assert.equal(pair.step, "gate/1/alchemi/1.2");
+          assert.equal((yield* reviewAt(pair.run, pair.step)).status, "passed");
+          const task = failed.decision!.tasks[0]!;
+          assert.equal(task.id, pair.id);
+          assert.equal(task.ruleDigest, pair.ruleDigest);
+          assert.include(brief, task.id);
+          assert.include(brief, task.ruleDigest);
+
+          // The check it was given is a real one: it fails on that commit and passes on the repair.
+          const check = (commit: string) => {
+            const tree = NodePath.join(project, "..", `check-${commit.slice(0, 8)}`);
+            git(project, "worktree", "add", "-q", "--detach", tree, commit);
+            return NodeChildProcess.spawnSync(ALCHEMI, task.check.slice(1), { cwd: tree }).status;
+          };
+          assert.equal(check(pair.before.commit), 1);
+          assert.equal(check(pair.after.commit), 0);
+
+          // The whole was decided too, on the commit that is delivered, and nothing went to a router.
+          assert.equal((yield* reviewAt(runId, "check/1/alchemi")).status, "passed");
+          assert.isFalse(steps.some((one) => one.name.startsWith("route/")));
+
+          // The numbers have how many, in the part's line and the run's.
+          const counts = { decision: "passed", open: 0, accepted: 0, closed: 1 };
+          const line = countsIn(home, "checks-gate.jsonl").find((one) => one.run === pair.run);
+          assert.deepStrictEqual(line?.alchemi, counts);
+          assert.deepStrictEqual(countsIn(home, "team.jsonl")[0]?.alchemi, counts);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "a repair that takes the test away is refused by name, and only the real one closes it",
+    () =>
+      Effect.gen(function* () {
+        const { project, git, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+          if (step === "plan") return TWO_PARTS;
+          if (step === "work") {
+            commit(module(`src/${part}/${part}`, GOOD, part === "ui" ? ".only" : ""));
+            return NOTES;
+          }
+          if (step === "gate/1/fix/1.1")
+            commit({ "src/ui/ui.test.ts": null }, "no test, no finding");
+          if (step === "gate/1/fix/1.2") commit(module("src/ui/ui", GOOD), "the test back, whole");
+          if (step === "wire") return { summary: "Nothing to wire." };
+        });
+        yield* Effect.gen(function* () {
+          const { result } = yield* run("team", "refused", {
+            project,
+            task: "Add search",
+            command: "true",
+            deliver: "branch",
+            alchemi: { binary: ALCHEMI },
+          });
+          assert.equal(result.status, "tested", result.reason);
+          assert.equal(result.asks, 0);
+
+          const again = turnAt(briefs, "ui", "gate/1/fix/1.2");
+          assert.include(again.brief, `${FOCUSED} at src/ui/ui.test.ts:4, its last repair refused`);
+          assert.include(again.brief, "Restore: src/ui/ui.test.ts was removed");
+          const { said, decision } = yield* reviewAt(again.runId, "gate/1/alchemi/1.2");
+          assert.include(said, "1 repair refused");
+          const refused = decision!.tasks.find((one) => one.state === "refused");
+          assert.deepStrictEqual(refused?.tampered, [
+            { file: "src/ui/ui.test.ts", what: "was removed" },
+          ]);
+
+          // The refused commit is in no pair: it failed where the test ran alone, and passed once it was back.
+          const pairs = (result.evidence ?? []).filter((one) => one.rule === FOCUSED);
+          assert.lengthOf(pairs, 1);
+          const pair = pairs[0]!;
+          assert.equal(pair.id, refused!.id);
+          assert.equal(pair.step, "gate/1/alchemi/1.3");
+          assert.include(
+            git(project, "show", `${pair.before.commit}:src/ui/ui.test.ts`),
+            "test.only(",
+          );
+          assert.include(git(project, "show", `${pair.after.commit}:src/ui/ui.test.ts`), "test(");
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "on the whole a part's finding stays the part's, and only the wiring's is the integration's",
+    () =>
+      Effect.gen(function* () {
+        const { project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+          if (step === "plan") return TWO_PARTS;
+          if (step === "work") {
+            commit(module(`src/${part}/${part}`, GOOD, part === "ui" ? ".only" : ""));
+            return NOTES;
+          }
+          if (step === "wire") {
+            commit(module("src/app", BAD), "the wiring");
+            return { summary: "Wired." };
+          }
+          if (step === "route/1/integration")
+            commit(module("src/app", GOOD), "the wiring, repaired");
+        });
+        yield* Effect.gen(function* () {
+          const { runId, result } = yield* run("team", "attributed", {
+            project,
+            task: "Add search",
+            command: "true",
+            deliver: "branch",
+            alchemi: { binary: ALCHEMI, advisory: [FOCUSED] },
+          });
+          assert.equal(result.status, "tested", result.reason);
+
+          const inPart = yield* reviewAt(turnAt(briefs, "ui", "work").runId, "gate/1/alchemi/1.1");
+          const known = inPart.decision!.advisories[0]!;
+          const whole = (yield* reviewAt(runId, "check/1/alchemi")).decision!;
+          // The same finding, by the same id, still ui's; the one defect the integration has is its own.
+          assert.deepStrictEqual(
+            whole.advisories.map(({ id, owner }) => ({ id, owner })),
+            [{ id: known.id, owner: "ui" }],
+          );
+          assert.deepStrictEqual(
+            whole.tasks.map(({ owner, rule, file }) => ({ owner, rule, file })),
+            [{ owner: "integration", rule: EVAL, file: "src/app.ts" }],
+          );
+          assert.deepStrictEqual(whole.owners, { api: 0, integration: 1, ui: 0 });
+
+          // It went to the integrator as it is, with no turn spent on finding its owner.
+          assert.deepStrictEqual(result.routed, [{ owner: "integration", failures: 1 }]);
+          assert.include(
+            turnAt(briefs, null, "route/1/integration").brief,
+            `${EVAL} at src/app.ts:1`,
+          );
+          assert.isUndefined(briefs.find((one) => one.step === "route/1"));
+          assert.deepStrictEqual(
+            (result.evidence ?? []).map(({ owner, run, step }) => ({ owner, run, step })),
+            [{ owner: "integration", run: runId, step: "check/2/alchemi" }],
+          );
+          assert.include(result.alchemi ?? "", `${FOCUSED} at src/ui/ui.test.ts:4, from ui`);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("each finding that fails the whole goes to its owner's agent, and to no other", () =>
+    Effect.gen(function* () {
+      const { home, project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+        if (step === "plan") return TWO_PARTS;
+        if (step === "work") {
+          commit(module(`src/${part}/${part}`, GOOD, part === "ui" ? ".only" : ""));
+          return NOTES;
+        }
+        if (step === "wire") {
+          commit(module("src/app", BAD), "the wiring");
+          return { summary: "Wired." };
+        }
+        if (step === "fix") {
+          commit(module("src/ui/ui", GOOD), "the repair");
+          return NOTES;
+        }
+        if (step === "route/1/integration") commit(module("src/app", GOOD), "the other repair");
+      });
+      // One that lets it by in the part's own gate, so the whole is the first to fail on it.
+      const lenient = NodePath.join(home, "lenient");
+      NodeFS.writeFileSync(
+        lenient,
+        `#!/bin/sh\ncase " $* " in *" --owner=ui "*) set -- "$@" "--advisory=${FOCUSED}";; esac\nexec "${ALCHEMI}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      yield* Effect.gen(function* () {
+        const { runId, result } = yield* run("team", "routed", {
+          project,
+          task: "Add search",
+          command: "true",
+          deliver: "branch",
+          alchemi: { binary: lenient },
+        });
+        assert.equal(result.status, "tested", result.reason);
+        assert.sameDeepMembers(
+          [...(result.routed ?? [])],
+          [
+            { owner: "ui", failures: 1 },
+            { owner: "integration", failures: 1 },
+          ],
+        );
+        const toPart = turnAt(briefs, "ui", "fix").brief;
+        assert.include(toPart, `${FOCUSED} at src/ui/ui.test.ts:4`);
+        assert.notInclude(toPart, "src/app.ts");
+        const toIntegrator = turnAt(briefs, null, "route/1/integration").brief;
+        assert.include(toIntegrator, `${EVAL} at src/app.ts:1`);
+        assert.notInclude(toIntegrator, "src/ui/");
+        // The part's is closed on the whole it was merged into again, as the integration's own is.
+        assert.sameDeepMembers(
+          (result.evidence ?? []).map(({ owner, run, step }) => ({ owner, run, step })),
+          [
+            { owner: "ui", run: runId, step: "check/2/alchemi" },
+            { owner: "integration", run: runId, step: "check/2/alchemi" },
+          ],
+        );
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "a part that never repairs its finding is tried afresh, told what the first try left",
+    () =>
+      Effect.gen(function* () {
+        const { project, briefs, runtime } = yield* setup(({ step, part, brief, commit }) => {
+          if (step === "plan") return TWO_PARTS;
+          if (step === "work") {
+            const second = brief.includes("An earlier attempt at this part");
+            commit(module(`src/${part}/${part}`, part === "ui" && !second ? BAD : GOOD));
+            return NOTES;
+          }
+          if (step.startsWith("gate/1/fix/")) {
+            commit({ [`src/ui/note-${step.at(-1)}.md`]: "Tried.\n" }, "no repair");
+          }
+          if (step === "wire") return { summary: "Nothing to wire." };
+        });
+        yield* Effect.gen(function* () {
+          const { result } = yield* run("team", "afresh", {
+            project,
+            task: "Add search",
+            command: "true",
+            deliver: "branch",
+            alchemi: { binary: ALCHEMI },
+          });
+          assert.equal(result.status, "tested", result.reason);
+          assert.deepStrictEqual(
+            (result.parts ?? []).map(({ id, attempts }) => ({ id, attempts })),
+            [
+              { id: "api", attempts: 1 },
+              { id: "ui", attempts: 2 },
+            ],
+          );
+          const tries = briefs.filter((one) => one.part === "ui" && one.step === "work");
+          assert.lengthOf(tries, 2);
+          assert.include(
+            tries[1]!.brief,
+            `Alchemi's findings on it:\n- ${EVAL} at src/ui/ui.ts:1.`,
+          );
+          assert.notInclude(
+            tries[1]!.brief,
+            "ran-ui",
+            "its tests passed, and were sent as failing",
+          );
+          // The first try's commits aren't delivered, so neither is what was open in them.
+          assert.deepStrictEqual(result.evidence, []);
+          assert.notInclude(result.alchemi ?? "", "Open:");
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.live("an Alchemi that can't run ends the run before any agent is paid", () =>
     Effect.gen(function* () {
       const { project, briefs, runtime } = yield* setup(() => undefined);
       yield* Effect.gen(function* () {
+        const { result } = yield* run("team", "missing", {
+          project,
+          task: "Add search",
+          command: "true",
+          deliver: "branch",
+          alchemi: { binary: "/nowhere/alchemi" },
+        });
+        assert.equal(result.status, "broken");
+        assert.match(result.reason ?? "", /^Alchemi couldn't start: /);
         const workflows = yield* Workflows.Workflows;
         const { runId } = yield* workflows.start(
           "chain",
           { project, cards: [{ task: "One" }], alchemi: { binary: "/nowhere/alchemi" } },
-          { idempotencyKey: "missing" },
+          { idempotencyKey: "missing too" },
         );
         const ended = yield* workflows.waitFor(
           runId,
@@ -471,7 +830,7 @@ describe("Alchemi in the checks gate", () => {
           advisories: [],
           changed: ["card-1 moved"],
         });
-        const { brief } = turnAt(briefs, "card/2/gate/fix/1.1");
+        const { brief } = turnAt(briefs, null, "card/2/gate/fix/1.1");
         assert.include(brief, `${EVAL} at src/two.ts:1`);
         assert.notInclude(brief, "src/one");
         // The third replaced one of the first one's findings with another of the same rule, in its own file, and moved
@@ -627,5 +986,153 @@ describe("Alchemi in the checks gate", () => {
         );
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "what the scaffold brought in is no part's to answer for: the integrator is sent it",
+    () =>
+      Effect.gen(function* () {
+        const shared = {
+          name: "Shared",
+          kind: "function",
+          owner: "scaffold",
+          files: ["src/shared.ts"],
+          shape: "shared(text: string)",
+        };
+        const planned = (ui: string) => ({
+          ...TWO_PARTS,
+          contracts: [shared],
+          parts: [spec("api"), { ...spec(ui), uses: ["Shared"] }],
+        });
+        const { project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+          // Its first plan names a part by more than a finding's owner can hold.
+          if (step === "plan") return planned("u".repeat(101));
+          if (step === "plan/2") return planned("ui");
+          if (step === "scaffold") commit(module("src/shared", BAD), "the scaffold");
+          if (step === "work") {
+            commit(module(`src/${part}/${part}`, GOOD));
+            return NOTES;
+          }
+          if (step === "wire") return { summary: "Nothing to wire." };
+          if (step === "route/1/integration") commit(module("src/shared", GOOD), "the repair");
+        });
+        yield* Effect.gen(function* () {
+          const { runId, result } = yield* run("team", "scaffolded", {
+            project,
+            task: "Add search",
+            command: "true",
+            deliver: "branch",
+            alchemi: { binary: ALCHEMI },
+          });
+          assert.equal(result.status, "tested", result.reason);
+          assert.include(turnAt(briefs, null, "plan/2").brief, "100 characters at most");
+
+          const inPart = yield* reviewAt(turnAt(briefs, "ui", "work").runId, "gate/1/alchemi/1.1");
+          assert.equal(inPart.status, "passed");
+          assert.deepStrictEqual(inPart.decision!.tasks, []);
+          const whole = (yield* reviewAt(runId, "check/1/alchemi")).decision!;
+          assert.deepStrictEqual(
+            whole.tasks.map(({ owner, file }) => ({ owner, file })),
+            [{ owner: "scaffold", file: "src/shared.ts" }],
+          );
+          assert.include(
+            turnAt(briefs, null, "route/1/integration").brief,
+            `${EVAL} at src/shared.ts:1`,
+          );
+          assert.isUndefined(briefs.find((one) => one.part !== null && one.step !== "work"));
+          assert.deepStrictEqual(
+            (result.evidence ?? []).map(({ owner, step }) => ({ owner, step })),
+            [{ owner: "scaffold", step: "check/2/alchemi" }],
+          );
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a person may let a finding on the whole through, and the record says they did", () =>
+    Effect.gen(function* () {
+      const { home, project, runtime } = yield* setup(({ step, part, commit }) => {
+        if (step === "plan") return TWO_PARTS;
+        if (step === "work") {
+          commit(module(`src/${part}/${part}`, GOOD));
+          return NOTES;
+        }
+        if (step === "wire") {
+          commit(module("src/app", BAD), "the wiring");
+          return { summary: "Wired." };
+        }
+        if (step.startsWith("route/")) commit({ [`${step.replaceAll("/", "-")}.md`]: "Tried.\n" });
+      });
+      yield* Effect.gen(function* () {
+        const { runId, asked } = yield* askedAt(
+          "team",
+          "let through",
+          {
+            project,
+            task: "Add search",
+            command: "true",
+            deliver: "branch",
+            rounds: 1,
+            alchemi: { binary: ALCHEMI },
+          },
+          "checks/after/1",
+        );
+        assert.include(asked.title, "Alchemi: 1 new finding");
+        assert.notInclude(asked.title, "src/app.ts");
+        assert.deepStrictEqual(asked.choices, ["retry", "let them through", "give up"]);
+        const ended = yield* answered(runId, "checks/after/1", "let them through");
+        const result = yield* decodeResult(ended.result);
+        assert.equal(result.status, "tested", result.reason);
+        assert.deepStrictEqual(result.evidence, []);
+        assert.include(
+          result.alchemi ?? "",
+          `Let through by a person:\n- ${EVAL} at src/app.ts:1, from integration`,
+        );
+        assert.deepStrictEqual(countsIn(home, "team.jsonl")[0]?.alchemi, {
+          decision: "passed",
+          open: 0,
+          accepted: 1,
+          closed: 0,
+        });
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "a secret a part commits is in nothing the run keeps or sends, though its finding is",
+    () =>
+      Effect.gen(function* () {
+        const secret = "synthetic-4f1c9a7e52b8";
+        const files = module("src/ui/ui", GOOD);
+        const { home, project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+          if (step === "plan") return TWO_PARTS;
+          if (step === "work") {
+            commit(
+              part === "ui"
+                ? {
+                    ...files,
+                    "src/ui/ui.ts": `const apiKey = "${secret}";\n${files["src/ui/ui.ts"]}`,
+                  }
+                : module("src/api/api", GOOD),
+            );
+            return NOTES;
+          }
+          if (step === "gate/1/fix/1.1") commit(files, "the repair");
+          if (step === "wire") return { summary: "Nothing to wire." };
+        });
+        yield* Effect.gen(function* () {
+          const { result } = yield* run("team", "secret", {
+            project,
+            task: "Add search",
+            command: "true",
+            deliver: "branch",
+            alchemi: { binary: ALCHEMI },
+          });
+          assert.equal(result.status, "tested", result.reason);
+          const pair = result.evidence![0]!;
+          assert.equal(pair.rule, SECRET);
+          assert.include(turnAt(briefs, "ui", "gate/1/fix/1.1").brief, pair.id);
+          assertKept(home, briefs, secret, pair);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

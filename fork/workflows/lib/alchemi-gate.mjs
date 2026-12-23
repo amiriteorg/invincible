@@ -131,8 +131,8 @@ export const outcomeFields = {
 };
 
 /**
- * Those fields' values for a run started with `settings`, or none: `decisions` are the last of the change or of each
- * card (`of`), a missing one left out.
+ * Those fields' values for a run started with `settings`, or none: `decisions` are the last of each part, card or whole
+ * (`of`), a missing one left out.
  */
 export function outcome(settings, decisions, evidence) {
   if (settings === undefined) return {};

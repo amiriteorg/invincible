@@ -15,6 +15,7 @@ import {
   findingsAsk,
   findingsBrief,
   findingsMark,
+  findingsNote,
   gateArguments,
   joined,
   ledger,
@@ -392,6 +393,10 @@ NodeTest.test(
     next.add(undefined);
     NodeAssert.equal(next.decision, passed);
 
+    // A part sent a finding of the whole's goes on from the whole's decision.
+    next.goOnFrom(failed);
+    NodeAssert.equal(next.prior, failed);
+    NodeAssert.equal(next.decision, passed);
     NodeAssert.equal(ledger(failed).prior, failed);
   },
 );
@@ -409,6 +414,17 @@ NodeTest.test("a question's title has counts alone, and its body the findings", 
   NodeAssert.deepEqual(findingsAsk([], true), { choices: ["retry", "give up"] });
   const read = readDecision(ran(1, decision({ decision: "failed", tasks })), at);
   NodeAssert.equal(read.reason, "Alchemi: 1 new finding");
+});
+
+NodeTest.test("a fresh attempt is told where each finding was, and given no check to run", () => {
+  NodeAssert.equal(findingsNote([]), "");
+  NodeAssert.equal(
+    findingsNote([finding()]),
+    "Alchemi's findings on it:\n- alchemi.security.dynamic-code at src/ui.ts:4. Avoid dynamic JavaScript evaluation. Prefer a data parser.",
+  );
+  const many = findingsNote(Array.from({ length: 23 }, (_, n) => finding({ line: n + 1 })));
+  NodeAssert.equal(many.split("\n").length, 22);
+  NodeAssert.ok(many.endsWith("- and 3 more"));
 });
 
 NodeTest.test("a gate's line keeps how many, and names no file or rule", () => {

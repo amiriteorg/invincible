@@ -134,17 +134,24 @@ const reviewed = (name, verdict, { cwd, review, record, runId, pool }) =>
 /**
  * The checks run once on `payload.cwd` (`command`; optional `timeoutMinutes`), under the gate's lock, with no fix and
  * no question: for a caller whose own rounds take their place. `prefix` keeps its step names apart; `pool`
- * (`{ name, limit }`) bounds how many such runs go at once. It returns the verdict and the output's tail.
+ * (`{ name, limit }`) bounds how many such runs go at once. `payload.alchemi` is as `gate` has it. It returns the
+ * verdict and the output's tail, `own`, what the checks alone came to, and `alchemi` (or null).
  */
-export function checkOnce(payload, { prefix = "", pool } = {}) {
+/**
+ * @param {{ readonly cwd: string, readonly command: string, readonly timeoutMinutes?: number | undefined, readonly alchemi?: GateReview | undefined }} payload
+ * @param {{ runId?: string | undefined, prefix?: string | undefined, pool?: { name: string, limit: number } | undefined }} options
+ * @returns {Effect.Effect<{ verdict: typeof ChecksResult.Type, own: typeof ChecksResult.Type, tail: string, alchemi: GateReviewed }, WorkflowFailure, WorkflowContext>}
+ */
+export function checkOnce(payload, { runId = "", prefix = "", pool } = {}) {
+  const review = payload.alchemi;
+  const record = ledger(review?.prior);
+  const alchemi = () => (review === undefined ? null : record.reviewed);
   return Effect.gen(function* () {
     const { timeoutMs } = bounds(payload);
     const worktree = yield* realWorktree(`${prefix}worktree`, payload.cwd);
     if (worktree.outcome === "failed") {
-      return {
-        verdict: broken(0, `the worktree's path can't be resolved: ${worktree.reason}`),
-        tail: "",
-      };
+      const verdict = broken(0, `the worktree's path can't be resolved: ${worktree.reason}`);
+      return { verdict, own: verdict, tail: "", alchemi: alchemi() };
     }
     const ran = yield* runOnce(`${prefix}checks`, {
       cwd: worktree.value,
@@ -153,9 +160,18 @@ export function checkOnce(payload, { prefix = "", pool } = {}) {
       pool,
     });
     if (ran.outcome === "failed") {
-      return { verdict: broken(1, `the checks step failed: ${ran.reason}`), tail: "" };
+      const verdict = broken(1, `the checks step failed: ${ran.reason}`);
+      return { verdict, own: verdict, tail: "", alchemi: alchemi() };
     }
-    return { verdict: verdictOf(ran.value, 1), tail: ran.value.tail };
+    const own = verdictOf(ran.value, 1);
+    const { verdict } = yield* reviewed(`${prefix}alchemi`, own, {
+      cwd: worktree.value,
+      review,
+      record,
+      runId,
+      pool,
+    });
+    return { verdict, own, tail: ran.value.tail, alchemi: alchemi() };
   });
 }
 

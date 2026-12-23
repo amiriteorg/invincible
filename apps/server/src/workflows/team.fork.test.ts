@@ -33,6 +33,9 @@ import { type ThreadUsage, WorkflowThreads } from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
 const WORKFLOWS_SRC = NodePath.resolve(import.meta.dirname, "../../../../fork/workflows");
+// As in alchemi.fork.test.ts: a stand-in, or the real one that ALCHEMI_BIN names.
+const ALCHEMI =
+  process.env.ALCHEMI_BIN ?? NodePath.resolve(WORKFLOWS_SRC, "../alchemi-standin.mjs");
 
 /** Every thread's usage: $0.25, priced. */
 const USED: ThreadUsage = {
@@ -88,6 +91,14 @@ const setup = Effect.fn("teamForkTest.setup")(function* (
     readonly outside?: ReadonlyArray<string>;
     /** A part whose work turn never ends: told when it starts, with its run. */
     readonly hang?: { readonly part: string; readonly started: Deferred.Deferred<string> };
+    /** More that an agent does at a step, `main` moving on beside it, and its answer there. */
+    readonly also?: (turn: {
+      readonly step: string;
+      readonly tree: string;
+      readonly project: string;
+      readonly git: (cwd: string, ...args: ReadonlyArray<string>) => string;
+      readonly commit: (tree: string, file: string, text: string, message: string) => void;
+    }) => Schema.Json | void;
   } = {},
 ) {
   const home = yield* Effect.acquireRelease(
@@ -250,6 +261,8 @@ const setup = Effect.fn("teamForkTest.setup")(function* (
         } else if (step.startsWith("review/")) {
           outputs.set(input.key, { changed: false });
         }
+        const answer = options.also?.({ step, tree, project, git, commit });
+        if (answer !== undefined) outputs.set(input.key, answer);
         return { threadId, turnId: input.key };
       }),
     result: (turn) =>
@@ -372,6 +385,43 @@ describe("the team workflow in the engine", () => {
           assert.include(briefs.find(([step]) => step === "open")?.[1], "The workflow pushed");
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("doesn't answer to Alchemi for what a delivery takes in from main", () =>
+    Effect.gen(function* () {
+      const { project, git, runtime } = yield* setup({
+        also: ({ step, tree, project, git, commit }) => {
+          // main takes someone else's finding, and a review's turn takes main in.
+          if (step !== "review/1") return;
+          commit(
+            project,
+            "theirs.ts",
+            "export const theirs = (text: string) => eval(text);\n",
+            "x",
+          );
+          git(project, "push", "-q", "origin", "HEAD:main");
+          git(tree, "fetch", "-q", "origin", "main");
+          git(tree, "merge", "-q", "--no-edit", "FETCH_HEAD");
+          return { changed: true };
+        },
+      });
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const runId = yield* start(project, "upstream", {
+          command: WHOLE,
+          reviewWaitMinutes: 0,
+          alchemi: { binary: ALCHEMI, advisory: ["testing.no-import"] },
+        });
+        yield* asked(runId, "ready");
+        yield* workflows.answer(runId, "ready", { choice: "leave it to you" });
+        const result = yield* ended(runId);
+        assert.equal(result.status, "ready", result.reason);
+        assert.include(git(project, "show", `${result.branch}:theirs.ts`), "eval(");
+        // The checks on the merged commit were Alchemi's too, and passed.
+        const steps = (yield* workflows.get(runId)).steps.map((step) => step.name);
+        assert.include(steps, "deliver/gate/2/alchemi/1.1");
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it.live("sends a part's merge that conflicts to the integrator, who resolves it", () =>

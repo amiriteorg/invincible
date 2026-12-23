@@ -11,6 +11,8 @@ import { fenced } from "./checks.mjs";
 export const CHANGE = "change";
 /** What the base branch's own later commits go by once they're merged in. No part's id holds a slash. */
 export const UPSTREAM = "origin/base";
+/** The longest name it takes for an owner. */
+export const LONGEST_OWNER = 100;
 /** A person's answer to findings on checks that passed: they stay in the record, and no longer fail the gate. */
 export const LET_THROUGH = "let them through";
 
@@ -208,6 +210,24 @@ export function findingsAsk(tasks, alone) {
   };
 }
 
+/**
+ * What a part's fresh attempt is told of the findings its first one left: where each was and what to do about it. That
+ * attempt's commits aren't in the new one's branch, so there is no check to run.
+ */
+export function findingsNote(tasks) {
+  if (tasks.length === 0) return "";
+  return [
+    "Alchemi's findings on it:",
+    ...tasks
+      .slice(0, BRIEF_FINDINGS)
+      .map(
+        (task) =>
+          `- ${task.rule} at ${line(task.file)}:${task.line}. ${line(task.title)}. ${line(task.action)}`,
+      ),
+    ...(tasks.length > BRIEF_FINDINGS ? [`- and ${tasks.length - BRIEF_FINDINGS} more`] : []),
+  ].join("\n");
+}
+
 /** What a gate's line keeps of it: the last decision, and how many findings are open, let through and closed. */
 export function countsOf({ decision, evidence }) {
   return {
@@ -226,11 +246,11 @@ export function evidenceOf(decision, { run, step }) {
 /**
  * Where Alchemi stands on one piece of work, over all its gates: the last `decision`, or null; `prior`, the one the next
  * run goes on from, which is the last that could decide, as a broken one names no finding to follow; and every pair
- * closed. `reviewed` is what a gate hands on of it.
+ * closed. `reviewed` is what a gate or a part's run hands on of it.
  * @typedef {typeof import("./alchemi-gate.mjs").Decision.Type} Decision
  * @typedef {typeof import("./alchemi-gate.mjs").Reviewed.Type} Reviewed
  * @param {Decision | null | undefined} [from]
- * @returns {{ decided(one: Decision | null, at: { readonly run: string, readonly step: string }): void, add(reviewed: Reviewed | null | undefined): void, readonly prior: Decision | null, readonly decision: Decision | null, readonly evidence: Reviewed["evidence"], readonly reviewed: Reviewed }}
+ * @returns {{ decided(one: Decision | null, at: { readonly run: string, readonly step: string }): void, add(reviewed: Reviewed | null | undefined): void, goOnFrom(one: Decision | null): void, readonly prior: Decision | null, readonly decision: Decision | null, readonly evidence: Reviewed["evidence"], readonly reviewed: Reviewed }}
  */
 export function ledger(from = null) {
   let prior = from ?? null;
@@ -241,7 +261,7 @@ export function ledger(from = null) {
     decided(one, at) {
       this.add({ decision: one, evidence: one === null ? [] : evidenceOf(one, at) });
     },
-    /** What a gate handed on, if anything. */
+    /** What a gate or a part's run handed on, if anything. */
     add(reviewed) {
       if (!reviewed) return;
       const { decision: last, follows } = reviewed;
@@ -249,6 +269,10 @@ export function ledger(from = null) {
       if (follows !== undefined) prior = follows;
       else if (last !== null && last.decision !== "broken") prior = last;
       evidence.push(...reviewed.evidence);
+    },
+    /** Another piece's decision to go on from: the whole's, for a part it sends a finding. */
+    goOnFrom(one) {
+      prior = one;
     },
     get prior() {
       return prior;
@@ -290,14 +314,14 @@ const listed = (heading, lines) =>
       ];
 
 /**
- * The run's result as people read it: `decisions`, each the last of the change or card it names (`of`), and the
+ * The run's result as people read it: `decisions`, each the last of the part, card or whole it names (`of`), and the
  * `evidence` that stands, each pair with where its check failed, where it passed, and the run and step to look at.
  */
 export function outcomeText(decisions, evidence) {
   if (decisions.length === 0)
     return "Alchemi decided nothing: the run ended before its first check.";
   const at = (task) => `${task.rule} at ${line(task.file)}:${task.line}, from ${task.owner}`;
-  // A card's finding that the next one has too is one finding.
+  // A part's finding that is on the whole too is one finding.
   const each = (list) => [
     ...new Map(
       decisions.flatMap((one) => one.decision[list].map((task) => [task.id, task])),

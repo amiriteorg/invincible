@@ -9,9 +9,11 @@ It is the same program CI runs, started as `alchemi gate`. Its own guide is `doc
 
 ## Turning it on
 
-`checks-gate`, `pr-loop` and `chain` take `alchemi`. Left out, a run has no step of it and goes as it always did.
+`checks-gate`, `pr-loop`, `team` and `chain` take `alchemi`. Left out, a run has no step of it and goes as it always
+did.
 
 ```
+invapp workflow start team --key <key> --input '{"project":"/…","task":"…","command":"vp run check","alchemi":{}}'
 invapp workflow start chain --key <key> --input '{"project":"/…","cards":[{"task":"…"},{"task":"…"}],"alchemi":{}}'
 invapp workflow start checks-gate --key <key> --input '{"thread":{"threadId":"…"},"cwd":"/…","alchemi":{"base":"origin/main"}}'
 ```
@@ -42,8 +44,8 @@ It can leave `command` out. Alchemi alone is the gate then, and changes left unc
 ## How a gate goes
 
 1. The command runs, as it always did.
-2. Alchemi reviews the commit the command saw, in a step of its own (`alchemi/<round>.<attempt>`). The step's card opens
-   with the decision.
+2. Alchemi reviews the commit the command saw, in a step of its own (`alchemi/<round>.<attempt>`, or `alchemi` where the
+   caller has the rounds). The step's card opens with the decision.
 3. When both pass, so does the gate. Otherwise one brief holds what the command failed and what Alchemi found, and goes
    to the thread that did the work.
 
@@ -56,8 +58,9 @@ It can leave `command` out. Alchemi alone is the gate then, and changes left unc
 An answer for other commits, or one that doesn't match its exit, is `broken` too. An answer that can't be read is never
 a pass.
 
-Before the first agent of a `pr-loop` or `chain`, the step `alchemi/ready` has it review the base alone. A missing or
-older `alchemi`, a setting it refuses or a repository past its size ends the run there, before an agent is paid.
+Before the first agent of a `pr-loop`, `team` or `chain`, the step `alchemi/ready` has it review the base alone. A
+missing or older `alchemi`, a setting it refuses or a repository past its size ends the run there, before an agent is
+paid.
 
 ### What the agent is sent
 
@@ -79,9 +82,9 @@ A repair that only makes the finding go away is refused. The finding comes back 
 
 ### When the attempts are spent
 
-The gate asks a person, as it does for a command that still fails, with the findings in the question's body. When
-nothing but findings failed, there is one more answer: **let them through**. The run goes on, and its record keeps them
-as let through by a person.
+A part of a team ends failed, and its fresh attempt is told where the findings were. Any other gate asks a person, as it
+does for a command that still fails, with the findings in the question's body. When nothing but findings failed, there
+is one more answer: **let them through**. The run goes on, and its record keeps them as let through by a person.
 
 The question's title holds counts alone, as it can go on to a push notification, and so does what a pull request says of
 the checks.
@@ -89,28 +92,34 @@ the checks.
 ## Who is sent what
 
 Every review of a run is measured from the commit the run started at and goes on from the decision before, so a finding
-keeps its id. A chain tells Alchemi which commits are whose, and Alchemi says who brought a finding in.
+keeps its id. The run tells Alchemi which commits are whose, and Alchemi says who brought a finding in.
 
-| Work          | Who answers                                                                                               |
-| ------------- | --------------------------------------------------------------------------------------------------------- |
-| `checks-gate` | `owner`.                                                                                                  |
-| `pr-loop`     | `change`: its one agent.                                                                                  |
-| `chain`       | `card-<n>`. What an earlier card brought in stays that card's: moved or edited, it doesn't fail this one. |
+| Work                              | Who answers                                                                                               |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `checks-gate`                     | `owner`.                                                                                                  |
+| `pr-loop`, and a `team` not split | `change`: its one agent.                                                                                  |
+| `team`, a part on its own branch  | The part, by its id. What the scaffold brought in isn't the part's.                                       |
+| `team`, the parts merged          | Each part for what its commits brought in. The scaffold's and the wiring's go to the integrator.          |
+| `chain`                           | `card-<n>`. What an earlier card brought in stays that card's: moved or edited, it doesn't fail this one. |
 
+- **A team** routes a finding to the owner it names, with no turn of the integrator's to decide that. The part repairs
+  it in its own worktree, its command and Alchemi run there again, and it is merged again. When the part had repaired it
+  and the merged branch has it back, it is the integrator's.
 - **The base branch's own later commits** aren't the run's: what a delivery takes in from it fails nothing.
 - **A chain** starts a card only from a commit that passed. With `stack: false`, each card is measured from its own
   start.
 
 ## What the run keeps
 
-- **On the run's card:** `alchemi`, the outcome as text. It has the last decision on the change or each card, with its
+- **On the run's card:** `alchemi`, the outcome as text. It has the last decision on each part, card or whole, with its
   commit and how many of the changed files it read, then what closed, what is open, what a person let through and what
   is advisory.
 - **In its result:** `evidence`, a pair for each finding closed: where its check failed (commit, file and line), where
   it passed, and the run and step to open. A finding that came back has none. `checks-gate` also returns `decision`, to
   give a later run as `prior`.
 - **In its steps:** each decision whole.
-- **In `checks-gate.jsonl`:** `alchemi`, with the last decision and how many findings are open, let through and closed.
+- **In `checks-gate.jsonl` and `team.jsonl`:** `alchemi`, with the last decision and how many findings are open, let
+  through and closed.
 
 None of these holds a value from the source: a finding about a credential names its file, line and rule.
 
@@ -125,4 +134,5 @@ None of these holds a value from the source: a finding about a credential names 
   ([ADR 5](../adr/0005-vm-route.md)).
 - **It holds against what an agent commits, not against its account.** An agent runs as the server's user, so it could
   reach a binary or a record outside its worktree.
-- **Bots, `team`, `spec`, `triage` and `debate` don't take it.**
+- **Bots, `spec`, `triage` and `debate` don't take it.** `spec` and `triage` run their checks through the same gate, so
+  they could.
