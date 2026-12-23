@@ -1,12 +1,16 @@
-// The one place the checks gate runs a command: here, in the checkout, at nice 10, in its own process group, which the
-// timeout or an abort kills whole. The verdict is the shell's exit; what it leaves running gets a short grace, then goes.
-// The engine doesn't interrupt a step in flight, so a cancelled run's check runs on until it ends or times out. A
-// microVM replaces this file alone. It never throws: a command that can't start comes back with its error.
+// The one place the checks gate runs a command, or Alchemi beside it: here, in the checkout, at nice 10, in its own
+// process group, which the timeout or an abort kills whole. The verdict is its exit; what it leaves running gets a short
+// grace, then goes. The engine doesn't interrupt a step in flight, so a cancelled run's check runs on until it ends or
+// times out. A microVM replaces this file alone. It never throws: a command that can't start comes back with its error.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import { execGit, routedProject } from "./host-git.mjs";
 
 const KEEP_BYTES = 64 * 1024;
+// Alchemi's answer is kept whole or not at all: half of one decides nothing.
+const ANSWER_BYTES = 16 * 1024 * 1024;
 const GRACE_MS = 3000;
 // The server's secrets stay out of the checks, and so out of their output, which goes to the agent.
 const SECRET_NAME = /key|token|secret|password|credential|auth/i;
@@ -72,8 +76,9 @@ const notRun = (error) => ({
   durationMs: 0,
 });
 
-// `argv` at nice 10 in `cwd`. `keep(chunk)` takes what it says.
-function launch(argv, { cwd, timeoutMs, signal, keep }) {
+// `argv` at nice 10 in `cwd`, given `input` on its stdin, if any. `keep(chunk, stream)` takes what it says, and `stop`,
+// which kills its whole group.
+function launch(argv, { cwd, timeoutMs, signal, input, keep }) {
   return new Promise((resolve) => {
     const started = Date.now();
     let timedOut = false;
@@ -84,7 +89,7 @@ function launch(argv, { cwd, timeoutMs, signal, keep }) {
       cwd,
       env: environment(),
       detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
     const stop = () => {
       try {
@@ -104,8 +109,9 @@ function launch(argv, { cwd, timeoutMs, signal, keep }) {
       signal?.removeEventListener("abort", stop);
       resolve({ ...result, durationMs: Date.now() - started });
     };
-    child.stdout.on("data", keep);
-    child.stderr.on("data", keep);
+    for (const stream of ["stdout", "stderr"]) {
+      child[stream].on("data", (chunk) => keep(chunk, stream, stop));
+    }
     child.on("error", (error) =>
       finish({ exitCode: null, signal: null, timedOut, error: error.code ?? error.message }),
     );
@@ -125,6 +131,11 @@ function launch(argv, { cwd, timeoutMs, signal, keep }) {
       stop();
       finish(exited);
     });
+    if (input !== undefined) {
+      // One that ends before it has read this says so with its exit.
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    }
     if (signal?.aborted) stop();
   });
 }
@@ -142,4 +153,67 @@ export async function runChecks({ command, cwd, timeoutMs, signal }) {
   };
   const ran = await launch(["sh", "-c", command], { cwd, timeoutMs, signal, keep });
   return { ...ran, output: output.toString("utf8") };
+}
+
+// The operator's `binary` as a real path: an absolute one, or a bare name from PATH's absolute folders. None in `cwd`,
+// which the agent writes. Null when there is none.
+function binaryOf(binary, cwd) {
+  const own = NodeFS.realpathSync(cwd);
+  const found = NodePath.isAbsolute(binary)
+    ? [binary]
+    : /^[^/]+$/.test(binary)
+      ? (process.env.PATH ?? "")
+          .split(NodePath.delimiter)
+          .filter((folder) => NodePath.isAbsolute(folder))
+          .map((folder) => NodePath.join(folder, binary))
+      : [];
+  for (const path of found) {
+    try {
+      const real = NodeFS.realpathSync(path);
+      NodeFS.accessSync(real, NodeFS.constants.X_OK);
+      if (NodeFS.statSync(real).isFile() && !real.startsWith(`${own}/`)) return real;
+    } catch {
+      // Not there, or not to be run.
+    }
+  }
+  return null;
+}
+
+/**
+ * Alchemi run once in `cwd` with `args`, no shell between, `input` on its stdin: its answer whole, or `overflow`, and
+ * the start of what it says beside it. It reads commits and runs nothing of the project's.
+ */
+export async function runAlchemi({ binary, args, input, cwd, timeoutMs, signal }) {
+  const none = (error) => ({ ...notRun(error), stdout: "", stderr: "", overflow: false });
+  const refused = refusedHere(
+    cwd,
+    "Alchemi would read on the host what its VM wrote, so it's refused until it runs in the VM",
+  );
+  if (refused !== null) return none(refused);
+  let path;
+  try {
+    path = binaryOf(binary, cwd);
+  } catch (error) {
+    return none(error.message);
+  }
+  if (path === null) {
+    return none(
+      `no ${binary} to run: name it by an absolute path outside the worktree, or on PATH`,
+    );
+  }
+  const said = { stdout: [], stderr: [] };
+  const sizes = { stdout: 0, stderr: 0 };
+  let overflow = false;
+  const keep = (chunk, stream, stop) => {
+    sizes[stream] += chunk.length;
+    if (sizes[stream] <= (stream === "stdout" ? ANSWER_BYTES : KEEP_BYTES))
+      said[stream].push(chunk);
+    else if (stream === "stdout" && !overflow) {
+      overflow = true;
+      stop();
+    }
+  };
+  const ran = await launch([path, ...args], { cwd, timeoutMs, signal, input, keep });
+  const text = (stream) => Buffer.concat(said[stream]).toString("utf8");
+  return { ...ran, stdout: overflow ? "" : text("stdout"), stderr: text("stderr"), overflow };
 }
