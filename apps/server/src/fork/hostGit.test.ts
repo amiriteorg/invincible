@@ -2097,14 +2097,15 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
               ...(n === 1 ? {} : { previousCheckpointRef: ref(1) }),
             }),
           ).pipe(Effect.forkChild({ startImmediately: true }));
-          yield* Effect.promise(() => vm.running);
-          if (deadlineMs > 2_000) {
-            yield* TestClock.adjust(Duration.millis(2_000));
-            assert.isUndefined(capturing.pollUnsafe(), "the fetch after a turn ended at 2 s");
-          }
-          yield* TestClock.adjust(Duration.millis(deadlineMs));
-          yield* Fiber.join(capturing);
-          vm.close();
+          yield* Effect.gen(function* () {
+            yield* Effect.promise(() => vm.running);
+            if (deadlineMs > 2_000) {
+              yield* TestClock.adjust(Duration.millis(2_000));
+              assert.isUndefined(capturing.pollUnsafe(), "the fetch after a turn ended at 2 s");
+            }
+            yield* TestClock.adjust(Duration.millis(deadlineMs));
+            yield* Fiber.join(capturing);
+          }).pipe(Effect.ensuring(Effect.sync(() => vm.close())));
         }
         const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
         assert.deepStrictEqual(
@@ -3697,6 +3698,30 @@ describe("a routed capture fetches through the zone's remote helper alone", () =
       );
       NodeFS.unlinkSync(helper);
       refusal(yield* capture(), /the remote helper .*git-remote-invz isn't there/);
+    }),
+  );
+});
+
+describe("a routed capture whose fetch fails", () => {
+  it.effect("logs how it failed, never what the VM had git say", () =>
+    Effect.gen(function* () {
+      const w = world();
+      NodeFS.writeFileSync(
+        NodePath.join(w.root, "client.py"),
+        'import sys\nsys.stderr.write("chosen by the VM")\nsys.exit(1)\n',
+      );
+      const logged: Array<string> = [];
+      const logger = Logger.make(({ message }) => void logged.push(JSON.stringify(message)));
+      yield* withCheckpoints(w.routeFile, (checkpoints) =>
+        checkpoints.captureCheckpoint({
+          cwd: w.project,
+          checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+        }),
+      ).pipe(Effect.exit, Effect.provide(Logger.layer([logger])));
+      const warned = logged.filter((line) => line.includes("as fetched last"));
+      assert.lengthOf(warned, 1);
+      assert.notInclude(warned[0]!, "chosen by the VM");
+      assert.match(warned[0]!, /"exitCode":\d+,"stderrBytes":[1-9]\d*/);
     }),
   );
 });

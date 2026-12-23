@@ -64,6 +64,21 @@ const GIT = "git";
 const CEILING =
   'echo 1000 > /proc/self/oom_score_adj && ulimit -d "$1" || exit 125; shift; exec "$0" "$@"';
 
+/** The git a call finds on `path`, by its absolute path: an entry that isn't absolute names a folder of the call's own cwd. */
+const gitOn = (path: string) => {
+  for (const folder of path.split(NodePath.delimiter)) {
+    if (!NodePath.isAbsolute(folder)) continue;
+    const found = NodePath.join(folder, GIT);
+    try {
+      NodeFS.accessSync(found, NodeFS.constants.X_OK);
+      if (NodeFS.statSync(found).isFile()) return found;
+    } catch {
+      // None here: the next folder's.
+    }
+  }
+  return null;
+};
+
 /** A stream's chunks, kept up to `bound` bytes and counted past it. */
 const keeper = (bound: number) => {
   const chunks: Array<Buffer> = [];
@@ -74,6 +89,7 @@ const keeper = (bound: number) => {
       seen += chunk.length;
     },
     kept: () => Buffer.concat(chunks),
+    seen: () => seen,
     dropped: () => Math.max(0, seen - bound),
   };
 };
@@ -87,13 +103,15 @@ interface GitRun {
   readonly stderr: string;
   /** What git said on its stderr past what's kept, counted, not kept. */
   readonly stderrDropped: number;
+  /** All git said on its stderr, kept or not. */
+  readonly stderrBytes: number;
 }
 
 /**
  * `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did, its
  * stdout kept to `stdoutBytes`, its data memory to `memoryBytes` where it's given (Linux). Git leads a process group of
  * its own, so what it starts (a remote helper, the client.py that one runs) goes with it: interrupted, the group is
- * killed, and the call ends once every process holding git's output has.
+ * killed, and the call ends once every process holding git's output has. `program` is the git run, whatever PATH holds.
  */
 export const git = (
   gitDir: string,
@@ -102,14 +120,15 @@ export const git = (
   env: NodeJS.ProcessEnv = {},
   stdoutBytes = STDOUT_KEPT,
   memoryBytes?: number,
+  program = GIT,
 ) =>
   Effect.callback<GitRun>((resume) => {
     const argv = [...HARDENED.flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args];
     const child = NodeChildProcess.spawn(
-      memoryBytes === undefined ? GIT : "/bin/sh",
+      memoryBytes === undefined ? program : "/bin/sh",
       memoryBytes === undefined
         ? argv
-        : ["-c", CEILING, GIT, String(Math.ceil(memoryBytes / 1024)), ...argv],
+        : ["-c", CEILING, program, String(Math.ceil(memoryBytes / 1024)), ...argv],
       {
         cwd: NodePath.dirname(gitDir),
         env: { ...environmentFor(gitDir), ...env },
@@ -136,6 +155,7 @@ export const git = (
         stdoutDropped: 0,
         stderr: String(error),
         stderrDropped: 0,
+        stderrBytes: 0,
       }),
     );
     child.on("close", (code) =>
@@ -148,6 +168,7 @@ export const git = (
           err.kept().toString("utf8") +
           (err.dropped() > 0 ? `\n… and ${err.dropped()} bytes more, not kept` : ""),
         stderrDropped: err.dropped(),
+        stderrBytes: err.seen(),
       }),
     );
     // A git that dies first closes its stdin: the error is the exit's to tell.
@@ -577,6 +598,15 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
   readonly maxBytes: number;
 }) {
   const deadline = Duration.fromInputUnsafe(input.deadline);
+  const path = (yield* HostProcess.Environment).PATH ?? "/usr/bin:/bin";
+  // Found before the helper's folder goes first on its PATH, so no git there runs as the server.
+  const program = gitOn(path);
+  if (program === null) {
+    return {
+      kind: "refused",
+      reason: "the VM's commits weren't fetched: there's no git on the server's PATH",
+    } as const;
+  }
   // Its deadline covers its wait for another fetch into the same repository.
   const run = yield* oneFetchAtATime(input.gitDir)(
     git(
@@ -593,6 +623,8 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
         // The VM's refs as one fetch: all of them updated or none, and none left that it no longer has.
         "--atomic",
         "--prune",
+        // The VM hears only of its own commits: git otherwise names it any ref's here, the host's checkpoints among them.
+        "--negotiation-tip=refs/invz/vm/*",
         `invz::${input.project}`,
         "+refs/heads/*:refs/invz/vm/heads/*",
         // HEAD where it's born: as a pattern it matches HEAD alone (upload-pack advertises HEAD and refs/ alone), and
@@ -601,12 +633,13 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
       ],
       undefined,
       {
-        PATH: [input.helpers, (yield* HostProcess.Environment).PATH ?? "/usr/bin:/bin"].join(
-          NodePath.delimiter,
-        ),
+        PATH: [input.helpers, path].join(NodePath.delimiter),
         INVAPP_VM_ROUTE: input.routeFile,
         INVAPP_VM_FETCH_MAX: String(input.maxBytes),
       },
+      STDOUT_KEPT,
+      undefined,
+      program,
     ),
   ).pipe(Effect.timeoutOption(deadline));
   if (Option.isNone(run)) {
@@ -620,6 +653,9 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
     return {
       kind: "refused",
       reason: `the VM's commits weren't fetched: ${fetched.stderr.trim()}`,
+      // For a log, which takes none of `reason`: the VM chose what's in it.
+      exitCode: fetched.code,
+      stderrBytes: fetched.stderrBytes,
     } as const;
   }
   return { kind: "fetched" } as const;

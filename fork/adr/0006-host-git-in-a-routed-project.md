@@ -199,7 +199,11 @@ names. PR 1 pins each of these with a test.
   own ref file. Host git resolves either in the host's repository alone; anything else lists its project's `HEAD`'s.
   Placement reads a worktree's `.git` file, and its admin folder's `commondir`, the same way: on Linux, only where each
   is in the folder it was checked under. Off Linux they're read with no such check, so the window a swap opens stays
-  open there: routes run in Linux zones alone (ADR 5), and a capture refuses off Linux.
+  open there: routes run in Linux zones alone (ADR 5), and a capture refuses off Linux. The helper's folder goes first on
+  the fetch's `PATH`, so it's refused where anyone but root can write it, a sticky one too, and the fetch's git is the
+  server's own, found before that folder is added. The fetch names the VM only commits it took from it
+  (`--negotiation-tip`): git otherwise names any ref's in the host's repository, a checkpoint's among them (#243's
+  review).
 - A routed checkpoint is a whole worktree of the route's repository: a capture placed in a folder inside one (a project
   opened at a subfolder of a routed repository), or in a repository nested in the project (a nested checkout, which the
   checkpoint service captures apart), is unsupported, as its ignore listing's index and a diff's paths are the route's
