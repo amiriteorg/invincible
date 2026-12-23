@@ -618,6 +618,22 @@ describe("the host's own repository takes none of the caller's GIT_* environment
   );
 });
 
+/** A server's environment whose git, first on its PATH in a folder of its own under `h`, runs the real one with `variable` set to `trace`. */
+const tracedGit = (h: string, variable: "GIT_TRACE" | "GIT_TRACE_PACKET", trace: string) => {
+  const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+    encoding: "utf8",
+  }).trim();
+  const bin = NodePath.join(h, "bin");
+  NodeFS.mkdirSync(bin);
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "git"),
+    `#!/bin/sh\n${variable}=${JSON.stringify(trace)} exec ${JSON.stringify(real)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  const environment = HostProcess.Environment.defaultValue();
+  return { ...environment, PATH: `${bin}${NodePath.delimiter}${environment.PATH ?? ""}` };
+};
+
 describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repository", () => {
   it.effect("through invz:: alone: its branches and HEAD, no tag, every object checked", () =>
     Effect.gen(function* () {
@@ -688,16 +704,9 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
         );
         NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
         NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
-        // First on the fetch's PATH, a git that runs the real one tracing every git it starts, its children too.
+        // The server's git, tracing every git it starts, its children too.
         const trace = NodePath.join(h, "trace");
-        const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
-          encoding: "utf8",
-        }).trim();
-        NodeFS.writeFileSync(
-          NodePath.join(helpers, "git"),
-          `#!/bin/sh\nGIT_TRACE=${JSON.stringify(trace)} exec ${JSON.stringify(real)} "$@"\n`,
-          { mode: 0o755 },
-        );
+        const environment = tracedGit(h, "GIT_TRACE", trace);
         const gitDir = hostRepositoryPath(h, project);
         yield* makeHostRepository(gitDir, "sha1");
         const fetched = yield* fetchFromVm({
@@ -706,7 +715,7 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
           routeFile: NodePath.join(h, "vm-route.json"),
           helpers,
           ...ROOMY_FETCH,
-        });
+        }).pipe(Effect.provideService(HostProcess.Environment, environment));
         assert.deepStrictEqual(fetched, { kind: "fetched" });
         const ran = NodeFS.readFileSync(trace, "utf8")
           .split("\n")
@@ -720,6 +729,128 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
           [],
         );
       }),
+  );
+
+  it.effect("runs the server's git, never one beside the helper", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      NodeChildProcess.execFileSync("git", ["init", "-q", "-b", "main"], {
+        cwd: project,
+        env: OWN_GIT_ENV,
+      });
+      const helpers = NodePath.join(h, "helpers");
+      NodeFS.mkdirSync(helpers);
+      NodeFS.copyFileSync(
+        NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+        NodePath.join(helpers, "git-remote-invz"),
+      );
+      NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+      NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+      const planted = NodePath.join(h, "planted-ran");
+      const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      NodeFS.writeFileSync(
+        NodePath.join(helpers, "git"),
+        `#!/bin/sh\necho "$@" >> ${JSON.stringify(planted)}\nexec ${JSON.stringify(real)} "$@"\n`,
+        { mode: 0o755 },
+      );
+      const gitDir = hostRepositoryPath(h, project);
+      yield* makeHostRepository(gitDir, "sha1");
+      const fetched = yield* fetchFromVm({
+        gitDir,
+        project,
+        routeFile: NodePath.join(h, "vm-route.json"),
+        helpers,
+        ...ROOMY_FETCH,
+      });
+      assert.deepStrictEqual(fetched, { kind: "fetched" });
+      const ran = NodeFS.existsSync(planted) ? NodeFS.readFileSync(planted, "utf8") : "";
+      // The stand-in client's upload-pack is looked up on the PATH; the real one runs no git on the host.
+      assert.notMatch(ran, /protocol\.invz\.allow/);
+    }),
+  );
+
+  it.effect("no git on the server's PATH is a refusal, not one looked for elsewhere", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const helpers = NodePath.join(h, "helpers");
+      NodeFS.mkdirSync(helpers);
+      const planted = NodePath.join(h, "planted-ran");
+      NodeFS.writeFileSync(
+        NodePath.join(helpers, "git"),
+        `#!/bin/sh\ntouch ${JSON.stringify(planted)}\n`,
+        { mode: 0o755 },
+      );
+      const gitDir = hostRepositoryPath(h, NodePath.join(h, "project"));
+      yield* makeHostRepository(gitDir, "sha1");
+      const fetched = yield* fetchFromVm({
+        gitDir,
+        project: NodePath.join(h, "project"),
+        routeFile: NodePath.join(h, "vm-route.json"),
+        helpers,
+        ...ROOMY_FETCH,
+      }).pipe(
+        // A relative entry names whatever folder the fetch runs in, so it's never searched.
+        Effect.provideService(HostProcess.Environment, { PATH: `${h}/none:../../helpers:` }),
+      );
+      assert.equal(fetched.kind, "refused");
+      assert.match(fetched.kind === "refused" ? fetched.reason : "", /no git on the server's PATH/);
+      assert.isFalse(NodeFS.existsSync(planted));
+    }),
+  );
+
+  it.effect("names the VM only its own commits, never one of the host's checkpoints", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      const work = (...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+          { cwd: project, encoding: "utf8", env: OWN_GIT_ENV },
+        ).trim();
+      work("init", "-q", "-b", "main");
+      work("commit", "-q", "--allow-empty", "-m", "base");
+      const base = work("rev-parse", "main");
+      const helpers = NodePath.join(h, "helpers");
+      NodeFS.mkdirSync(helpers);
+      NodeFS.copyFileSync(
+        NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+        NodePath.join(helpers, "git-remote-invz"),
+      );
+      NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+      NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+      const gitDir = hostRepositoryPath(h, project);
+      yield* makeHostRepository(gitDir, "sha1");
+      const checkpoint = yield* importEntries(gitDir, "refs/t3/checkpoint", [], 1_800_000_000);
+      if (checkpoint.kind !== "imported") throw new Error(checkpoint.reason);
+      const trace = NodePath.join(h, "packets");
+      const environment = tracedGit(h, "GIT_TRACE_PACKET", trace);
+      /** The commits a fetch says the host has, the only ids it sends the VM besides those the VM offered. */
+      const said = Effect.gen(function* () {
+        NodeFS.rmSync(trace, { force: true });
+        const fetched = yield* fetchFromVm({
+          gitDir,
+          project,
+          routeFile: NodePath.join(h, "vm-route.json"),
+          helpers,
+          ...ROOMY_FETCH,
+        }).pipe(Effect.provideService(HostProcess.Environment, environment));
+        assert.deepStrictEqual(fetched, { kind: "fetched" });
+        const packets = NodeFS.readFileSync(trace, "utf8");
+        assert.match(packets, / want [0-9a-f]{40}/, "the fetch was traced");
+        return [...new Set([...packets.matchAll(/ have ([0-9a-f]{40})/g)].map(([, id]) => id))];
+      });
+      // Nothing of the VM's fetched yet: the tips named match no ref, and git must not take every ref instead.
+      assert.deepStrictEqual(yield* said, []);
+      work("commit", "-q", "--allow-empty", "-m", "next");
+      assert.deepStrictEqual(yield* said, [base]);
+      assert.equal(git(gitDir, "rev-parse", "refs/t3/checkpoint").trim(), checkpoint.commit);
+    }),
   );
 
   it.effect("its HEAD unborn, the VM's branches are fetched all the same, and no HEAD", () =>

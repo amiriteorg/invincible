@@ -37,7 +37,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import { RouteOwner, RouteTop, routing, vmRouted } from "./vmScope.ts";
+import { helperRefusal, RouteOwner, RouteTop, routing, vmRouted } from "./vmScope.ts";
 
 // The test's user stands in for root, and each world's own folder for /: Ultra runs these tests in a user namespace,
 // where /tmp and every other folder of root's is nobody's.
@@ -1086,4 +1086,15 @@ describe("a thread with several folders", () => {
       );
     },
   );
+});
+
+describe("the remote helper's folder, which goes first on a fetch's PATH", () => {
+  it("is refused where others can add to it, though a sticky folder keeps the helper itself", () => {
+    const tmp = NodeFS.realpathSync("/tmp");
+    assert.notEqual(NodeFS.statSync(tmp).mode & 0o022, 0, "/tmp is one others can write");
+    assert.match(
+      helperRefusal(NodePath.join(tmp, "client.py"), ME, tmp) ?? "",
+      /others can write the folder .*, which goes on the PATH/,
+    );
+  });
 });

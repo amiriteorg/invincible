@@ -199,10 +199,19 @@ function rootsFile(
 
 /**
  * Why git-remote-invz, beside the route's `client`, can't be the helper a capture fetches the VM's commits through, or
- * null: as the client must be, root's alone, and every folder above it.
+ * null: as the client must be, root's alone, and every folder above it. Its own folder goes first on the fetch's PATH,
+ * so no one else may add a program to it: not even a sticky one, which keeps the helper but takes another's git.
  */
 export function helperRefusal(client: string, owner: number, top: string): string | null {
-  const helper = NodePath.join(NodePath.dirname(client), "git-remote-invz");
+  const folder = NodePath.dirname(client);
+  const helper = NodePath.join(folder, "git-remote-invz");
+  try {
+    if ((NodeFS.statSync(folder).mode & 0o022) !== 0) {
+      return `others can write the folder ${folder} of the remote helper, which goes on the PATH`;
+    }
+  } catch {
+    // Not there, or not to be read: rootsFile says which.
+  }
   const file = rootsFile(helper, owner, "the remote helper", top);
   if ("missing" in file) return `the remote helper ${helper} isn't there`;
   return "refused" in file ? file.refused : null;
