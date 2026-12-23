@@ -31,16 +31,18 @@ export function classify(ran) {
 
 /**
  * Attempts 1 to 5 (3), a timeout of 1 to 120 minutes (30), and a short name for the run's line: the
- * command's first word that sets no variable, by its base name, or `checks` when that is no plain word.
+ * command's first word that sets no variable, by its base name, or `checks` when that is no plain word or there is no
+ * command (a gate of Alchemi's alone).
  */
 export function bounds(payload) {
+  const command = payload.command ?? "";
   const whole = (value, fallback, low, high) =>
     Math.min(high, Math.max(low, Math.floor(Number.isFinite(value) ? value : fallback)));
   const plain = (word) => (/^[\w.@+-]{1,40}$/u.test(word ?? "") ? word : "checks");
   // Only a command read whole into words names its program: an unbalanced quote leaves none.
-  const parsed = payload.command.replace(SHELL_WORD, "").trim() === "";
+  const parsed = command.replace(SHELL_WORD, "").trim() === "";
   let program;
-  for (const word of parsed ? (payload.command.match(SHELL_WORD) ?? []) : []) {
+  for (const word of parsed ? (command.match(SHELL_WORD) ?? []) : []) {
     if (!ASSIGNMENT.test(word)) {
       program = word;
       break;
@@ -120,8 +122,9 @@ export function cleanBrief({ attempt, attempts }) {
 
 /**
  * One run's line for the loop's numbers: what ran, on which commit, and how it ended; never its output. `key` names the
- * gate within its workflow run, so a step run again after a restart doesn't write the line twice.
+ * gate within its workflow run, so a step run again after a restart doesn't write the line twice. `alchemi` is there
+ * when it ran beside the checks: how it decided, and how many findings are open and how many it saw closed.
  */
-export function runLine({ at, run, key, name, status, attempts, exit, durationMs, head }) {
-  return `${JSON.stringify({ at, run, key, name, status, attempts, exit, durationMs, head })}\n`;
+export function runLine({ at, run, key, name, status, attempts, exit, durationMs, head, alchemi }) {
+  return `${JSON.stringify({ at, run, key, name, status, attempts, exit, durationMs, head, alchemi })}\n`;
 }

@@ -1,0 +1,112 @@
+# Alchemi beside the checks: a finding goes back to whoever brought it in
+
+[Alchemi](https://github.com/amiriteorg/alchemi) reviews commits by static rules, on this machine. It needs no account,
+key or model, and sends no source anywhere. A workflow started with `alchemi` has it review each commit its checks run
+on, and both have to pass. A new finding fails the gate and goes to the agent whose commits brought it in, as its next
+task. It closes only when the same check passes on a later commit.
+
+It is the same program CI runs, started as `alchemi gate`. Its own guide is `docs/gate.md` in its repository.
+
+## Turning it on
+
+`checks-gate` takes `alchemi`. Left out, a run has no step of it and goes as it always did.
+
+```
+invapp workflow start checks-gate --key <key> --input '{"thread":{"threadId":"…"},"cwd":"/…","alchemi":{"base":"origin/main"}}'
+```
+
+What it takes, each with a default:
+
+| Value            | What it does                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------- |
+| `binary`         | A name on the server's `PATH`, or an absolute path; `alchemi`. One inside the worktree is refused.            |
+| `exclude`        | Files and folders it leaves out, such as vendored code.                                                       |
+| `advisory`       | Rules it reports without failing, such as `testing.no-import`, which fails a new module that no test imports. |
+| `protect`        | Files and folders no repair may change, such as acceptance tests. The base has to have each.                  |
+| `accept`         | Findings let through, by id.                                                                                  |
+| `largeSnapshot`  | `true` for a repository past 64 MiB of source.                                                                |
+| `timeoutMinutes` | How long one review may take, 1 to 60; 10.                                                                    |
+
+These are the operator's, and no agent sets them. The rules are the ones committed at the base, so the work can't loosen
+them either.
+
+And three about the work:
+
+- `base`, which it needs: the branch or commit the work started from.
+- `owner`: the name its findings carry; `change` when left out.
+- `prior`: the `decision` of an earlier run on the same work, for this one to go on from.
+
+It can leave `command` out. Alchemi alone is the gate then, and changes left uncommitted still fail it.
+
+## How a gate goes
+
+1. The command runs, as it always did.
+2. Alchemi reviews the commit the command saw, in a step of its own (`alchemi/<round>.<attempt>`). The step's card opens
+   with the decision.
+3. When both pass, so does the gate. Otherwise one brief holds what the command failed and what Alchemi found, and goes
+   to the thread that did the work.
+
+| Decision | What it means                                                                                     | What follows                                           |
+| -------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `passed` | No new finding in the files it reads. Those the base already had never count.                     | The gate passes, if the command did.                   |
+| `failed` | A new finding, or a repair it refused.                                                            | The agent is sent it.                                  |
+| `broken` | It can't tell: it didn't start, ran past its time, or can't parse a changed file before or after. | A person is asked, as when a command can't run at all. |
+
+An answer for other commits, or one that doesn't match its exit, is `broken` too. An answer that can't be read is never
+a pass.
+
+### What the agent is sent
+
+For each finding: its rule and the rule's digest, its file and line, what the rule saw, what to do, the files to start
+with, those that depend on them, and the command that shows it. That command fails now and has to pass on the repair's
+commit. A brief lists up to 20, and the others come once those are repaired. The agent needn't have Alchemi, as the gate
+runs each check again after its turn.
+
+### What closes a finding
+
+Alchemi reads both commits again. A finding closes when its check failed on the first and passes on the second, and
+never because an agent says so. The pair is kept, with the run and the step whose decision shows it.
+
+A repair that only makes the finding go away is refused. The finding comes back with what to restore, by file and line:
+
+- a test deleted, skipped or loosened, or its data or settings changed, when the finding is about a test;
+- code moved to where Alchemi can't read it;
+- its settings, or a file under `protect`, changed.
+
+### When the attempts are spent
+
+The gate asks a person, as it does for a command that still fails, with the findings in the question's body. When
+nothing but findings failed, there is one more answer: **let them through**. The run goes on, and its record keeps them
+as let through by a person.
+
+The question's title holds counts alone, as it can go on to a push notification.
+
+## Who is sent what
+
+The thread that did the work. Every review of a run is measured from the commit the work left `base` at and goes on from
+the decision before, so a finding keeps its id. Each carries `owner`.
+
+## What the run keeps
+
+- **On the run's card:** `alchemi`, the outcome as text. It has the last decision, with its commit and how many of the
+  changed files it read, then what closed, what is open, what a person let through and what is advisory.
+- **In its result:** `evidence`, a pair for each finding closed: where its check failed (commit, file and line), where
+  it passed, and the run and step to open. A finding that came back has none. `checks-gate` also returns `decision`, to
+  give a later run as `prior`.
+- **In its steps:** each decision whole.
+- **In `checks-gate.jsonl`:** `alchemi`, with the last decision and how many findings are open, let through and closed.
+
+None of these holds a value from the source: a finding about a credential names its file, line and rule.
+
+## Limits
+
+- **It reads the code and runs none of it.** How the code behaves is for `command` to show.
+- **A pass covers the files it reads.** The outcome says how many of the changed ones that was.
+- **A repaired secret is still in the branch's history.** The finding closes when the code no longer has it, so rotate
+  it.
+- **`prior` belongs to one base.** Work that moved to another base starts without it.
+- **A project routed to its microVM is refused,** as its checks are, until they run in the VM
+  ([ADR 5](../adr/0005-vm-route.md)).
+- **It holds against what an agent commits, not against its account.** An agent runs as the server's user, so it could
+  reach a binary or a record outside its worktree.
+- **Only `checks-gate` takes it.**

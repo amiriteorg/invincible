@@ -64,6 +64,8 @@ NodeTest.test("attempts and the timeout stay within their bounds", () => {
   NodeAssert.equal(bounds({ command: 'TOKEN="zz planted value" make check' }).name, "make");
   NodeAssert.equal(bounds({ command: 'TOKEN="zz planted make check' }).name, "checks");
   NodeAssert.equal(bounds({ command: "TOKEN=$(echo zz planted) make check" }).name, "checks");
+  // A gate of Alchemi's alone has no command to name.
+  NodeAssert.deepEqual(bounds({}), { attempts: 3, timeoutMs: 30 * 60_000, name: "checks" });
 });
 
 NodeTest.test("the agent's brief carries the output's tail as fenced data", () => {
@@ -112,6 +114,9 @@ NodeTest.test(
       durationMs: 1234,
       head: "0cc0abe7bdcd361ad734e33393454b6b509da582",
     });
+    // With Alchemi beside them, how it decided and how many findings, never which.
+    const alchemi = { decision: "failed", open: 1, accepted: 0, closed: 2 };
+    NodeAssert.deepEqual(JSON.parse(runLine({ ...JSON.parse(line), alchemi })).alchemi, alchemi);
   },
 );
 

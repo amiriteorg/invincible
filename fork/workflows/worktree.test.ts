@@ -16,6 +16,7 @@ import {
   branchHead,
   changedFiles,
   currentBranch,
+  forkPoint,
   listFiles,
   mergeHead,
   mergeState,
@@ -496,6 +497,36 @@ NodeTest.test(
     }
   },
 );
+
+// What a review of a branch measures from (ALCHEMI.md): the commit its work left the base at.
+NodeTest.test("a branch's work starts where it left its base", async () => {
+  const { project, git, cleanup } = repository();
+  try {
+    const commit = (file: string) => {
+      NodeFS.writeFileSync(NodePath.join(project, file), `${file}\n`);
+      git(project, "add", file);
+      git(project, "commit", "-qm", file);
+    };
+    const base = git(project, "rev-parse", "HEAD");
+    git(project, "checkout", "-qb", "work");
+    commit("mine.ts");
+    git(project, "checkout", "-q", "main");
+    commit("theirs.ts");
+    git(project, "checkout", "-q", "work");
+
+    const path = project;
+    NodeAssert.equal(await forkPoint({ path, ref: "main" }), base);
+    NodeAssert.equal(await forkPoint({ path, ref: base }), base);
+    NodeAssert.equal(await forkPoint({ path, ref: "nowhere" }), null);
+
+    // A history that shares nothing with it has no start here.
+    git(project, "checkout", "-q", "--orphan", "apart");
+    git(project, "commit", "-qm", "apart");
+    NodeAssert.equal(await forkPoint({ path, ref: "main" }), null);
+  } finally {
+    cleanup();
+  }
+});
 
 NodeTest.test(
   "a failed add leaves a link that was at its path, though it names nothing",

@@ -3,6 +3,8 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { reviewOnce } from "./alchemi-gate.mjs";
+import { LET_THROUGH, countsOf, findingsAsk, findingsBrief, joined, ledger } from "./alchemi.mjs";
 import {
   bounds,
   certify,
@@ -26,6 +28,7 @@ export const ChecksResult = Schema.Struct({
   clean: Schema.Boolean,
 });
 
+const Tree = Schema.Struct({ head: Schema.NullOr(Schema.String), clean: Schema.Boolean });
 const Ran = Schema.Struct({
   head: Schema.NullOr(Schema.String),
   clean: Schema.Boolean,
@@ -70,13 +73,25 @@ const runOnce = (name, { cwd, command, timeoutMs, pool }) => {
   return T3.within(`checks:${cwd}`, { limit: 1 }, pooled);
 };
 
+// With no command, Alchemi's alone is the gate: the tree is read as the checks would leave it, for its commit.
+const readOnce = (name, cwd) =>
+  T3.step.try(
+    name,
+    { returns: Tree },
+    Effect.promise(() => readTree(cwd)),
+  );
+
 // What a run that finished comes to, the `attempts`th of the gate's.
 const verdictOf = (ran, attempts) => {
-  const classified = certify(classify(ran), ran);
+  const exit = ran.exitCode ?? null;
+  const classified = certify(
+    "exitCode" in ran ? classify(ran) : { status: "passed", reason: "" },
+    ran,
+  );
   return {
     status: classified.status,
     attempts,
-    exit: ran.exitCode,
+    exit,
     reason: classified.reason,
     head: ran.head,
     clean: ran.clean,
@@ -90,6 +105,29 @@ const broken = (attempts, reason) => ({
   head: null,
   clean: false,
 });
+
+/**
+ * What Alchemi is asked beside the checks (alchemi-gate.mjs, `reviewOnce`), and `prior`, the decision it goes on from.
+ * @typedef {{ readonly settings: typeof import("./alchemi-gate.mjs").AlchemiSettings.Type, readonly base: string, readonly owner: string, readonly origins?: ReadonlyArray<{ readonly owner: string, readonly commit: string }> | undefined, readonly since?: { readonly owner: string, readonly commit: string } | undefined, readonly prior?: typeof import("./alchemi-gate.mjs").Decision.Type | null | undefined }} GateReview
+ * @typedef {typeof import("./alchemi-gate.mjs").Reviewed.Type | null} GateReviewed
+ */
+
+// Alchemi's word on the commit the checks saw, joined to theirs. Checks that couldn't run ask a person first.
+const reviewed = (name, verdict, { cwd, review, record, runId, pool }) =>
+  Effect.gen(function* () {
+    if (review === undefined || verdict.status === "broken" || verdict.head === null) {
+      return { verdict, tasks: [] };
+    }
+    const read = yield* reviewOnce(name, {
+      cwd,
+      head: verdict.head,
+      review,
+      prior: record.prior,
+      pool,
+    });
+    record.decided(read.decision, { run: runId, step: name });
+    return { verdict: joined(verdict, read), tasks: read.decision?.tasks ?? [] };
+  });
 
 /**
  * The checks run once on `payload.cwd` (`command`; optional `timeoutMinutes`), under the gate's lock, with no fix and
@@ -124,14 +162,33 @@ export function checkOnce(payload, { prefix = "", pool } = {}) {
  * fixes, a person's retry or give-up, a line in `<home>/checks-gate.jsonl`. `prefix` keeps step names apart; `pool` is
  * as `checkOnce` has it; `ask: false` leaves a failure to the caller; `beforeFix(turn, verdict)` may refuse a fix;
  * `retry` is the fix turns'. It returns the verdict, its questions, the tail, why it stopped, if a fix failed, warnings.
+ *
+ * With `alchemi`, Alchemi reviews the commit the checks saw, in a step of its own after them, and both must pass
+ * (ALCHEMI.md): its findings go to the same thread, with what the checks failed. `command` may then be left out. What it
+ * came to is returned as `alchemi`.
  */
 /**
- * @param {{ readonly thread: WorkflowThread, readonly cwd: string, readonly command: string, readonly name?: string | undefined, readonly attempts?: number | undefined, readonly timeoutMinutes?: number | undefined }} payload
+ * @param {{ readonly thread: WorkflowThread, readonly cwd: string, readonly command?: string | undefined, readonly name?: string | undefined, readonly attempts?: number | undefined, readonly timeoutMinutes?: number | undefined, readonly alchemi?: GateReview | undefined }} payload
  * @param {{ runId: string, home: string | undefined, prefix?: string | undefined, ask?: boolean | undefined, beforeFix?: ((turn: string, verdict: typeof ChecksResult.Type) => Effect.Effect<string | null, WorkflowFailure, WorkflowContext>) | undefined, pool?: { name: string, limit: number } | undefined, retry?: boolean | undefined }} options
- * @returns {Effect.Effect<{ verdict: typeof ChecksResult.Type, asks: number, tail: string, stopped: string | null, fixFailed: boolean, warnings: Array<string> }, WorkflowFailure, WorkflowContext>}
+ * @returns {Effect.Effect<{ verdict: typeof ChecksResult.Type, asks: number, tail: string, stopped: string | null, fixFailed: boolean, warnings: Array<string>, alchemi: GateReviewed }, WorkflowFailure, WorkflowContext>}
  */
 export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix, pool, retry }) {
   const { step, agent } = T3;
+  const { command } = payload;
+  // What a person let through in this gate joins what the operator did.
+  const through = [];
+  const review = payload.alchemi;
+  const asking = () =>
+    review === undefined
+      ? undefined
+      : {
+          ...review,
+          settings: {
+            ...review.settings,
+            accept: [...(review.settings.accept ?? []), ...through],
+          },
+        };
+  const record = ledger(review?.prior);
   return Effect.gen(function* () {
     const { attempts, timeoutMs, name } = bounds(payload);
     let tried = 0;
@@ -148,51 +205,62 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
       head: null,
       clean: false,
     };
+    // What the checks alone came to, and the findings beside them.
+    let own = verdict;
+    let tasks = [];
     // A person may send a round that failed back for another; each round has step names of its own.
     for (let round = 1; ; round += 1) {
       // Read once a round: a person's retry can follow a path that now resolves.
       const worktree = yield* realWorktree(`${prefix}worktree/${round}`, payload.cwd);
       if (worktree.outcome === "failed") {
         verdict = broken(tried, `the worktree's path can't be resolved: ${worktree.reason}`);
+      } else if (command === undefined && review === undefined) {
+        verdict = broken(tried, "it was given nothing to check: no command, and no Alchemi");
+        break;
       }
       for (let attempt = 1; worktree.outcome === "done" && attempt <= attempts; attempt += 1) {
-        const ran = yield* runOnce(`${prefix}checks/${round}.${attempt}`, {
-          cwd: worktree.value,
-          command: payload.command,
-          timeoutMs,
-          pool,
-        });
+        const at = `${round}.${attempt}`;
+        const cwd = worktree.value;
+        const ran = yield* command === undefined
+          ? readOnce(`${prefix}tree/${at}`, cwd)
+          : runOnce(`${prefix}checks/${at}`, { cwd, command, timeoutMs, pool });
         tried += 1;
         if (ran.outcome === "failed") {
           verdict = broken(tried, `the checks step failed: ${ran.reason}`);
           break;
         }
-        spent += ran.value.durationMs;
-        tail = ran.value.tail;
-        verdict = verdictOf(ran.value, tried);
+        spent += ran.value.durationMs ?? 0;
+        tail = ran.value.tail ?? "";
+        own = verdictOf(ran.value, tried);
+        ({ verdict, tasks } = yield* reviewed(`${prefix}alchemi/${at}`, own, {
+          cwd,
+          review: asking(),
+          record,
+          runId,
+          pool,
+        }));
         if (verdict.status !== "failed" || attempt === attempts) break;
         const refused =
-          beforeFix === undefined
-            ? null
-            : yield* beforeFix(`${prefix}fix/${round}.${attempt}`, verdict);
+          beforeFix === undefined ? null : yield* beforeFix(`${prefix}fix/${at}`, verdict);
         if (refused !== null) {
           verdict = { ...verdict, reason: `${verdict.reason}; ${refused}` };
           stopped = refused;
           break;
         }
-        const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
+        const briefs = [
+          own.status === "passed"
+            ? null
+            : own.exit === 0 || own.exit === null
+              ? cleanBrief({ attempt, attempts })
+              : fixBrief({ command, exitCode: own.exit, tail, attempt, attempts }),
+          tasks.length === 0
+            ? null
+            : findingsBrief(tasks, { binary: review.settings.binary, attempt, attempts }),
+        ];
+        const fixed = yield* agent.try(`${prefix}fix/${at}`, {
           thread: payload.thread,
           ...(retry === false ? { retry: false } : {}),
-          brief:
-            ran.value.exitCode === 0
-              ? cleanBrief({ attempt, attempts })
-              : fixBrief({
-                  command: payload.command,
-                  exitCode: ran.value.exitCode,
-                  tail: ran.value.tail,
-                  attempt,
-                  attempts,
-                }),
+          brief: briefs.filter((one) => one !== null).join("\n\n"),
           timeout: "2 hours",
         });
         if (fixed.outcome === "failed") {
@@ -211,7 +279,8 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
         }
         break;
       }
-      // Never done on checks that failed or couldn't run: a person says whether to go again.
+      // Never done on checks that failed or couldn't run: a person says whether to go again, or lets findings on
+      // passing checks through, and the next round goes as any other with those counted apart.
       asked += 1;
       const answer = yield* T3.ask(`${prefix}after/${round}`, {
         kind: "checks",
@@ -219,10 +288,12 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
           verdict.status === "broken"
             ? `The checks couldn't run (${name}): ${verdict.reason}`
             : `The checks still fail after ${verdict.attempts} attempt${verdict.attempts === 1 ? "" : "s"} (${name}: ${verdict.reason})`,
-        choices: ["retry", "give up"],
+        ...findingsAsk(tasks, own.status === "passed"),
         timeout: "3 days",
       });
-      if (Option.isNone(answer) || answer.value.choice !== "retry") break;
+      if (Option.isSome(answer) && answer.value.choice === LET_THROUGH) {
+        through.push(...tasks.map((task) => task.id));
+      } else if (Option.isNone(answer) || answer.value.choice !== "retry") break;
     }
     const final = verdict;
     const recorded = yield* step.try(
@@ -243,6 +314,7 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
             exit: final.exit,
             durationMs: spent,
             head: final.head,
+            alchemi: review === undefined ? undefined : countsOf(record.reviewed),
           }),
           { field: "key", value: key },
         );
@@ -252,6 +324,15 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
     // A line that can't be written leaves the verdict as it was, and comes back as a warning.
     const warnings =
       recorded.outcome === "failed" ? [`measurement row not written: ${recorded.reason}`] : [];
-    return { verdict: final, asks: asked, tail, stopped, fixFailed: fixRefused, warnings };
+    return {
+      verdict: final,
+      asks: asked,
+      // Checks that passed have no failing output to hand on, whatever Alchemi found.
+      tail: own.status === "passed" && final.status !== "passed" ? "" : tail,
+      stopped,
+      fixFailed: fixRefused,
+      warnings,
+      alchemi: review === undefined ? null : record.reviewed,
+    };
   });
 }

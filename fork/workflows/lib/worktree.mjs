@@ -502,6 +502,13 @@ export async function currentBranch(path) {
     : null;
 }
 
+/** Where the work checked out in `path` left `ref`, a branch or a commit; null when it names none, or none shared. */
+export async function forkPoint({ path, ref }) {
+  if (!(await yes(path, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) return null;
+  if (!(await yes(path, ["merge-base", ref, "HEAD"]))) return null;
+  return git(path, ["merge-base", ref, "HEAD"]);
+}
+
 /** The commit `branch` points at, or null when there is no such branch. */
 export async function branchHead({ path, branch }) {
   return (await yes(path, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]))
