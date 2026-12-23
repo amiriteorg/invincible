@@ -670,7 +670,9 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
               "a routed capture goes on with the VM's commits as fetched last",
               {
                 cwd: input.cwd,
-                reason: fetched.reason,
+                ...("exitCode" in fetched
+                  ? { exitCode: fetched.exitCode, stderrBytes: fetched.stderrBytes }
+                  : { reason: fetched.reason }),
               },
             );
           }

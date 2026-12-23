@@ -89,6 +89,7 @@ const keeper = (bound: number) => {
       seen += chunk.length;
     },
     kept: () => Buffer.concat(chunks),
+    seen: () => seen,
     dropped: () => Math.max(0, seen - bound),
   };
 };
@@ -102,6 +103,8 @@ interface GitRun {
   readonly stderr: string;
   /** What git said on its stderr past what's kept, counted, not kept. */
   readonly stderrDropped: number;
+  /** All git said on its stderr, kept or not. */
+  readonly stderrBytes: number;
 }
 
 /**
@@ -152,6 +155,7 @@ export const git = (
         stdoutDropped: 0,
         stderr: String(error),
         stderrDropped: 0,
+        stderrBytes: 0,
       }),
     );
     child.on("close", (code) =>
@@ -164,6 +168,7 @@ export const git = (
           err.kept().toString("utf8") +
           (err.dropped() > 0 ? `\n… and ${err.dropped()} bytes more, not kept` : ""),
         stderrDropped: err.dropped(),
+        stderrBytes: err.seen(),
       }),
     );
     // A git that dies first closes its stdin: the error is the exit's to tell.
@@ -648,6 +653,9 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
     return {
       kind: "refused",
       reason: `the VM's commits weren't fetched: ${fetched.stderr.trim()}`,
+      // For a log, which takes none of `reason`: the VM chose what's in it.
+      exitCode: fetched.code,
+      stderrBytes: fetched.stderrBytes,
     } as const;
   }
   return { kind: "fetched" } as const;

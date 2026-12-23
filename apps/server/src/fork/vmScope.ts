@@ -175,7 +175,8 @@ function rootsFile(
   try {
     fd = NodeFS.openSync(
       NodePath.join(folder, NodePath.basename(path)),
-      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+      // Never waits: a FIFO opened so returns at once, and is no regular file.
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | NodeFS.constants.O_NOFOLLOW,
     );
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;

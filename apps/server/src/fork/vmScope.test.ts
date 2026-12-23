@@ -1097,4 +1097,15 @@ describe("the remote helper's folder, which goes first on a fetch's PATH", () =>
       /others can write the folder .*, which goes on the PATH/,
     );
   });
+
+  onPosix("holds a FIFO in the helper's place, which is refused, never waited on", () =>
+    Effect.sync(() => {
+      const w = world();
+      NodeChildProcess.execFileSync("mkfifo", [NodePath.join(w.root, "git-remote-invz")]);
+      assert.match(
+        helperRefusal(NodePath.join(w.root, "client.py"), ME, w.root) ?? "",
+        /git-remote-invz isn't a regular file/,
+      );
+    }),
+  );
 });
