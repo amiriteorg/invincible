@@ -1,6 +1,6 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- workflow engine test sets up real git repos and temp folders on disk */
-// Alchemi in the checks gate (fork/workflows/ALCHEMI.md) in the real engine: checks-gate.ts with real git, stand-in
-// agents, and a stand-in for Alchemi's binary. ALCHEMI_BIN=/path/to/alchemi runs it on the real one.
+// Alchemi in the checks gate (fork/workflows/ALCHEMI.md) in the real engine: chain.ts and checks-gate.ts with real git,
+// stand-in agents, and a stand-in for Alchemi's binary. ALCHEMI_BIN=/path/to/alchemi runs it on the real one.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -38,6 +38,7 @@ const ALCHEMI =
   process.env.ALCHEMI_BIN ?? NodePath.resolve(WORKFLOWS_SRC, "../alchemi-standin.mjs");
 
 const EVAL = "alchemi.security.dynamic-code";
+const FOCUSED = "alchemi.quality.focused-test";
 const SECRET = "alchemi.security.credential-literal";
 
 /** Every thread's usage: nothing, priced. */
@@ -55,13 +56,13 @@ const USED: ThreadUsage = {
 };
 
 /** A module of one function, and its test: what an agent commits. */
-const module = (name: string, body: string) => ({
+const module = (name: string, body: string, only = "") => ({
   [`${name}.ts`]: `export const ${NodePath.basename(name)} = (text: string) => ${body};\n`,
   [`${name}.test.ts`]: [
     'import assert from "node:assert/strict";',
     'import test from "node:test";',
     `import { ${NodePath.basename(name)} } from "./${NodePath.basename(name)}.ts";`,
-    'test("reads", () => {',
+    `test${only}("reads", () => {`,
     `  assert.equal(${NodePath.basename(name)}("1"), 1);`,
     "});",
     "",
@@ -74,6 +75,8 @@ interface Turn {
   readonly step: string;
   readonly tree: string;
   readonly brief: string;
+  /** Git in its worktree. */
+  readonly git: (...args: ReadonlyArray<string>) => string;
   /** Files written, or taken out for null, and committed. */
   readonly commit: (files: Readonly<Record<string, string | null>>, message?: string) => string;
 }
@@ -126,7 +129,7 @@ const setup = Effect.fn("alchemiForkTest.setup")(function* (
 
   const workflowsDir = NodePath.join(home, "workflows");
   NodeFS.mkdirSync(workflowsDir, { recursive: true });
-  for (const file of ["checks-gate.ts"]) {
+  for (const file of ["chain.ts", "checks-gate.ts"]) {
     NodeFS.copyFileSync(NodePath.join(WORKFLOWS_SRC, file), NodePath.join(workflowsDir, file));
   }
   NodeFS.cpSync(NodePath.join(WORKFLOWS_SRC, "lib"), NodePath.join(workflowsDir, "lib"), {
@@ -167,6 +170,7 @@ const setup = Effect.fn("alchemiForkTest.setup")(function* (
           step,
           tree,
           brief: input.prompt,
+          git: (...args) => git(tree, ...args),
           commit: commit(tree),
         });
         if (output !== undefined) outputs.set(input.key, output);
@@ -244,6 +248,8 @@ const Reviewed = Schema.Struct({
     decision: Schema.NullOr(
       Schema.Struct({
         tasks: Schema.Array(Finding),
+        advisories: Schema.Array(Finding),
+        changed: Schema.Array(Schema.Struct({ owner: Schema.String, change: Schema.String })),
       }),
     ),
   }),
@@ -253,6 +259,7 @@ const decodeReviewed = Schema.decodeUnknownEffect(Reviewed);
 const Result = Schema.Struct({
   status: Schema.optional(Schema.String),
   reason: Schema.optional(Schema.String),
+  branches: Schema.optional(Schema.Array(Schema.String)),
   head: Schema.optional(Schema.NullOr(Schema.String)),
   alchemi: Schema.optional(Schema.String),
   evidence: Schema.optional(Schema.Array(Evidence)),
@@ -320,6 +327,12 @@ const reviewAt = (runId: string, step: string) =>
     return (yield* decodeReviewed(found!.result)).value;
   });
 
+const turnAt = (briefs: ReadonlyArray<Brief>, step: string) => {
+  const found = briefs.find((one) => one.step === step);
+  assert.isDefined(found, `no turn ${step}`);
+  return found!;
+};
+
 /** Every file the run left beside the repositories: its store, its lines, whatever else it writes. */
 const artifactsOf = (home: string) =>
   NodeFS.readdirSync(home, { recursive: true, encoding: "utf8" })
@@ -372,12 +385,109 @@ describe("Alchemi in the checks gate", () => {
             .flatMap((one) => one.workflows)
             .find((one) => one.name === workflow)
             ?.fields?.find((one) => one.name === "alchemi");
-        assert.deepStrictEqual(asked("checks-gate"), {
+        const field = {
           name: "alchemi",
           kind: "json",
           required: false,
+          description: "{} has Alchemi review each commit too.",
+        };
+        assert.deepStrictEqual(asked("chain"), field);
+        assert.deepStrictEqual(asked("checks-gate"), {
+          ...field,
           description: '{"base":"origin/main"} has Alchemi review each commit too.',
         });
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("an Alchemi that can't run ends the run before any agent is paid", () =>
+    Effect.gen(function* () {
+      const { project, briefs, runtime } = yield* setup(() => undefined);
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "chain",
+          { project, cards: [{ task: "One" }], alchemi: { binary: "/nowhere/alchemi" } },
+          { idempotencyKey: "missing" },
+        );
+        const ended = yield* workflows.waitFor(
+          runId,
+          (one) => one.endedAt !== null || one.status === "paused",
+        );
+        assert.equal(ended.status, "stopped", String(ended.detail));
+        assert.match(String(ended.detail), /^Alchemi couldn't start: /);
+        assert.lengthOf(briefs, 0);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("in a chain each card answers for what it brought in, and for nothing before it", () =>
+    Effect.gen(function* () {
+      const one = module("src/one", GOOD, ".only");
+      const other = module("src/other", GOOD, ".only");
+      const down = (file: string, text: string | undefined) => ({ [file]: `// Moved.\n${text}` });
+      const { project, git, briefs, runtime } = yield* setup((turn) => {
+        const { step, commit } = turn;
+        if (step === "card/1") commit({ ...one, ...other });
+        if (step === "card/2") {
+          commit({
+            ...module("src/two", BAD),
+            ...down("src/one.test.ts", one["src/one.test.ts"]),
+          });
+        }
+        if (step === "card/2/gate/fix/1.1") {
+          // It leaves its worktree on a branch of its own, which the next card mustn't miss.
+          turn.git("checkout", "-q", "-b", "elsewhere");
+          commit(module("src/two", GOOD), "the repair");
+        }
+        if (step === "card/3") {
+          commit({
+            ...module("src/one", GOOD),
+            ...module("src/three", GOOD, ".only"),
+            ...down("src/other.test.ts", other["src/other.test.ts"]),
+          });
+        }
+      });
+      yield* Effect.gen(function* () {
+        const { runId, result } = yield* run("chain", "attributed", {
+          project,
+          cards: [{ task: "One" }, { task: "Two" }, { task: "Three" }],
+          alchemi: { binary: ALCHEMI, advisory: [FOCUSED] },
+        });
+        const decisionAt = (step: string) =>
+          Effect.map(reviewAt(runId, step), ({ decision }) => ({
+            tasks: decision!.tasks.map(({ owner, file }) => `${owner} ${file}`),
+            advisories: decision!.advisories.map(({ owner, file }) => `${owner} ${file}`),
+            changed: decision!.changed.map(({ owner, change }) => `${owner} ${change}`),
+          }));
+        assert.deepStrictEqual(yield* decisionAt("card/1/gate/alchemi/1.1"), {
+          tasks: [],
+          advisories: ["card-1 src/one.test.ts", "card-1 src/other.test.ts"],
+          changed: [],
+        });
+        // The second card moved the first one's finding and brought in its own: only its own is its task.
+        assert.deepStrictEqual(yield* decisionAt("card/2/gate/alchemi/1.1"), {
+          tasks: ["card-2 src/two.ts"],
+          advisories: [],
+          changed: ["card-1 moved"],
+        });
+        const { brief } = turnAt(briefs, "card/2/gate/fix/1.1");
+        assert.include(brief, `${EVAL} at src/two.ts:1`);
+        assert.notInclude(brief, "src/one");
+        // The third replaced one of the first one's findings with another of the same rule, in its own file, and moved
+        // the other, which is still the first one's.
+        assert.deepStrictEqual(yield* decisionAt("card/3/gate/alchemi/1.1"), {
+          tasks: [],
+          advisories: ["card-3 src/three.test.ts"],
+          changed: ["card-1 moved"],
+        });
+        assert.deepStrictEqual(
+          (result.evidence ?? []).map(({ owner, step }) => ({ owner, step })),
+          [{ owner: "card-2", step: "card/2/gate/alchemi/1.2" }],
+        );
+        // The last branch holds the repair the second card's gate made.
+        assert.lengthOf(result.branches ?? [], 3);
+        assert.include(git(project, "show", `${result.branches![2]}:src/two.ts`), GOOD);
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
@@ -493,5 +603,29 @@ describe("Alchemi in the checks gate", () => {
           );
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a card whose finding stays open ends its chain there, once a person gives up", () =>
+    Effect.gen(function* () {
+      const { project, briefs, runtime } = yield* setup(({ step, commit }) => {
+        if (step === "card/1") commit(module("src/one", BAD));
+      });
+      yield* Effect.gen(function* () {
+        const { runId, asked } = yield* askedAt(
+          "chain",
+          "left open",
+          { project, cards: [{ task: "One" }, { task: "Two" }], alchemi: { binary: ALCHEMI } },
+          "card/1/gate/after/1",
+        );
+        assert.include(asked.data!.body, `${EVAL} at src/one.ts:1`);
+        const ended = yield* answered(runId, "card/1/gate/after/1", "give up");
+        assert.equal(ended.status, "stopped", String(ended.detail));
+        assert.match(String(ended.detail), /^card 1 didn't pass: .*Alchemi: 1 new finding/);
+        assert.isUndefined(
+          briefs.find((one) => one.step === "card/2"),
+          "the next card started from work that didn't pass",
+        );
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

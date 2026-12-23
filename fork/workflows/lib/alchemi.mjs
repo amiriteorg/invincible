@@ -290,14 +290,19 @@ const listed = (heading, lines) =>
       ];
 
 /**
- * The run's result as people read it: `decisions`, each the last of what it names (`of`), and the
+ * The run's result as people read it: `decisions`, each the last of the change or card it names (`of`), and the
  * `evidence` that stands, each pair with where its check failed, where it passed, and the run and step to look at.
  */
 export function outcomeText(decisions, evidence) {
   if (decisions.length === 0)
     return "Alchemi decided nothing: the run ended before its first check.";
   const at = (task) => `${task.rule} at ${line(task.file)}:${task.line}, from ${task.owner}`;
-  const each = (list) => decisions.flatMap((one) => one.decision[list]);
+  // A card's finding that the next one has too is one finding.
+  const each = (list) => [
+    ...new Map(
+      decisions.flatMap((one) => one.decision[list].map((task) => [task.id, task])),
+    ).values(),
+  ];
   return [
     ...decisions.map(({ of, decision }) => {
       const { changed, reviewed } = decision.coverage;
