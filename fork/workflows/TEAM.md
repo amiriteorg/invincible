@@ -63,10 +63,15 @@ afterwards, still clean and at the base, and refuses a plan that was made by edi
 - there are 2 to `maxParts` parts;
 - their scopes share no file: neither a file of the base's tree they match, nor a new file they name, and no scope's
   folder lies inside another's, where both could make the same new file;
-- every part's id is letters, digits and `-`, and not `scaffold` or `integration`; with `alchemi`, 100 characters at
-  most, as its findings name a part by its id;
+- every part's id is letters, digits and `-`, and not `scaffold` or `integration`;
 - every part has an acceptance criterion and a test;
 - every contract has one owner, and a part uses it that doesn't own it.
+
+With `alchemi`, it also has to be a plan that Alchemi can hold the parts to ([ALCHEMI.md](ALCHEMI.md)):
+
+- an id has 100 characters at most, as a finding names a part by it;
+- each file a contract names is a path from the repository's root, and no two owners share one;
+- no path holds a backslash, a colon or a control character.
 
 A plan that fails goes back to the planner once, with the reasons. If it fails again, the run goes on as one part.
 

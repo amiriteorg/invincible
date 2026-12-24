@@ -16,7 +16,6 @@ import {
 import {
   CHANGE,
   LET_THROUGH,
-  LONGEST_OWNER,
   countsOf,
   findingsAsk,
   findingsBrief,
@@ -1127,8 +1126,7 @@ export default workflow(
               ? planProblems(proposed, {
                   maxParts: bounds.maxParts,
                   files,
-                  // Its findings name a part by its id.
-                  ...(payload.alchemi === undefined ? {} : { longestId: LONGEST_OWNER }),
+                  alchemi: payload.alchemi !== undefined,
                 })
               : []),
           ];

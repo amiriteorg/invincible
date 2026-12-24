@@ -11,8 +11,6 @@ import { fenced } from "./checks.mjs";
 export const CHANGE = "change";
 /** What the base branch's own later commits go by once they're merged in. No part's id holds a slash. */
 export const UPSTREAM = "origin/base";
-/** The longest name it takes for an owner. */
-export const LONGEST_OWNER = 100;
 /** A person's answer to findings on checks that passed: they stay in the record, and no longer fail the gate. */
 export const LET_THROUGH = "let them through";
 

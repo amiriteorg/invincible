@@ -387,6 +387,9 @@ const reviewAt = (runId: string, step: string) =>
     return (yield* decodeReviewed(found!.result)).value;
   });
 
+/** Whether a step is Alchemi's. */
+const ofAlchemi = (name: string) => /(^|\/)alchemi\//.test(`${name}/`);
+
 const turnAt = (briefs: ReadonlyArray<Brief>, part: string | null, step: string) => {
   const found = briefs.find((one) => one.step === step && one.part === part);
   assert.isDefined(found, `no turn ${step} for ${part ?? "the run"}`);
@@ -1142,5 +1145,62 @@ describe("Alchemi in the checks gate", () => {
           assertKept(home, briefs, secret, pair);
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  // What the scaffold writes for a contract: it fails loudly when called.
+  const stub = (name: string) => ({
+    [`${name}.ts`]: [
+      `export const ${NodePath.basename(name)} = (text: string): number => {`,
+      '  throw new Error("not implemented");',
+      "};",
+      "",
+    ].join("\n"),
+  });
+  const contract = (name: string, file: string, owner: string) => ({
+    name,
+    kind: "function",
+    owner,
+    files: [file],
+    shape: `${name}(text: string): number`,
+  });
+
+  it.live("a team without Alchemi takes the plans it always took, and has no step of it", () =>
+    Effect.gen(function* () {
+      const { project, runtime } = yield* setup(({ step, part, commit }) => {
+        if (step === "plan") {
+          return {
+            ...TWO_PARTS,
+            // Two owners in one file: with Alchemi, neither could be held to it.
+            contracts: [
+              contract("store", "src/db/store.ts", "db"),
+              contract("rows", "src/db/store.ts", "scaffold"),
+            ],
+            parts: [
+              { ...spec("api"), uses: ["store", "rows"] },
+              { ...spec("db"), provides: ["store"] },
+            ],
+          };
+        }
+        if (step === "scaffold") commit(stub("src/db/store"));
+        if (step === "work") {
+          commit(module(`src/${part}/${part}`, GOOD));
+          return NOTES;
+        }
+        if (step === "wire") return { summary: "Nothing to wire." };
+      });
+      yield* Effect.gen(function* () {
+        const { runId, result } = yield* run("team", "without", {
+          project,
+          task: "Add search",
+          command: "true",
+          deliver: "branch",
+        });
+        assert.equal(result.status, "tested", result.reason);
+        const { steps } = yield* (yield* Workflows.Workflows).get(runId);
+        const names = steps.map((one) => one.name);
+        assert.include(names, "part/1");
+        assert.isFalse(names.some(ofAlchemi));
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

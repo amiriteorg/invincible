@@ -81,12 +81,48 @@ const rooted = (entry) => {
 
 const ownerName = (owner) => (owner === "scaffold" ? "the scaffold" : `\`${owner}\``);
 
+// The longest id a finding can name. The server loads this file too, so it imports nothing from alchemi.mjs.
+const LONGEST_ID = 100;
+// What Alchemi asks of a plan on top, to hold each part to it: a finding names a part by its id, and what is missing in
+// a contract's file goes to that file's one owner.
+const alchemiProblems = ({ parts, contracts }) => {
+  const paths = [...parts.flatMap((part) => part.scope), ...contracts.flatMap((one) => one.files)];
+  return [
+    ...parts
+      .filter((part) => part.id.length > LONGEST_ID)
+      .map((part) => `\`${part.id}\` is too long for an id: ${LONGEST_ID} characters at most`),
+    ...contracts.flatMap((one) =>
+      one.files
+        .filter((entry) => !rooted(entry))
+        .map(
+          (entry) => `\`${entry}\`, in \`${one.name}\`, isn't a path from the repository's root`,
+        ),
+    ),
+    ...paths
+      .filter((entry) => /[\\:\p{Cc}]/u.test(entry))
+      .map((entry) => `\`${entry}\` has a character Alchemi reads in no path`),
+    ...contracts.flatMap((a, i) =>
+      contracts.slice(i + 1).flatMap((b) => {
+        const shared = [
+          ...a.files.filter((file) => inScope(file, b.files)),
+          ...b.files.filter((file) => inScope(file, a.files)),
+        ];
+        return a.owner === b.owner || shared.length === 0
+          ? []
+          : [
+              `\`${a.name}\` and \`${b.name}\` share ${shared[0]} and not an owner: give each file one`,
+            ];
+      }),
+    ),
+  ];
+};
+
 /**
  * The plan's mechanical checks (TEAM.md, "1. Plan"), against `files`, the base's tree: why the plan can't be run as it
  * is, nothing when it can. The parts' scopes share no file, the base's or a new one, and no folder lies in another's.
- * An id takes `longestId` characters at most, if given.
+ * With `alchemi`, it is a plan Alchemi can hold them to as well.
  */
-export function planProblems(plan, { maxParts, files, longestId = Infinity }) {
+export function planProblems(plan, { maxParts, files, alchemi = false }) {
   const problems = [];
   const { parts, contracts } = plan;
   const base = new Set(files);
@@ -104,9 +140,6 @@ export function planProblems(plan, { maxParts, files, longestId = Infinity }) {
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/u.test(part.id)) {
       problems.push(`\`${part.id}\` isn't an id: letters, digits and \`-\` only`);
-    }
-    if (part.id.length > longestId) {
-      problems.push(`\`${part.id}\` is too long for an id: ${longestId} characters at most`);
     }
     if (part.scope.length === 0) problems.push(`\`${part.id}\` has no scope`);
     for (const entry of part.scope) {
@@ -178,7 +211,7 @@ export function planProblems(plan, { maxParts, files, longestId = Infinity }) {
       }
     }
   }
-  return problems;
+  return alchemi ? [...problems, ...alchemiProblems(plan)] : problems;
 }
 
 /**

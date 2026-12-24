@@ -76,10 +76,10 @@ const plan = (parts: ReturnType<typeof part>[], contracts: Record<string, unknow
   parts,
 });
 
-const contract = (name: string, owner: string) => ({
+const contract = (name: string, owner: string, files = ["src/api/types.ts"]) => ({
   name,
   kind: "type",
-  files: ["src/api/types.ts"],
+  files,
   shape: "{ id: string }",
   owner,
 });
@@ -213,21 +213,70 @@ NodeTest.test("a plan needs 2 to maxParts parts, each with its own id", () => {
 });
 
 NodeTest.test("a part's id is letters, digits and dashes, as step names carry it", () => {
-  const problems = (id: string, longestId?: number) =>
+  const problems = (id: string, alchemi = false) =>
     planProblems(plan([part(id, ["src/api/"]), part("ui", ["src/ui/"])]), {
       maxParts: 4,
       files: FILES,
-      ...(longestId === undefined ? {} : { longestId }),
+      alchemi,
     }).join("\n");
   for (const id of ["api/1", "a b", "-api", "api.v2", ""]) {
     NodeAssert.match(problems(id), /isn't an id: letters, digits and `-` only/, id);
   }
   NodeAssert.equal(problems("api-2"), "");
-  // Only where something bounds it, as Alchemi's names do.
+  // Only with Alchemi, whose findings name a part by it.
   NodeAssert.equal(problems("a".repeat(101)), "");
-  NodeAssert.equal(problems("a".repeat(100), 100), "");
-  NodeAssert.match(problems("a".repeat(101), 100), /is too long for an id: 100 characters at most/);
+  NodeAssert.equal(problems("a".repeat(100), true), "");
+  NodeAssert.match(
+    problems("a".repeat(101), true),
+    /is too long for an id: 100 characters at most/,
+  );
 });
+
+NodeTest.test(
+  "with Alchemi a contract's file has one owner, and each path is one it can read",
+  () => {
+    const problems = (contracts: Record<string, unknown>[], scope = "src/ui/", alchemi = true) =>
+      planProblems(
+        plan(
+          [
+            part("api", ["src/api/"], { provides: ["Route"] }),
+            part("ui", [scope], { uses: ["Route", "Item"] }),
+          ],
+          contracts,
+        ),
+        { maxParts: 4, files: FILES, alchemi },
+      );
+    const route = contract("Route", "api");
+    NodeAssert.deepEqual(problems([route, contract("Item", "scaffold", ["src/item.ts"])]), []);
+    // One owner may have several contracts in a file.
+    NodeAssert.deepEqual(problems([contract("Route", "scaffold"), contract("Item", "scaffold")]), [
+      "`api` provides `Route`, which the scaffold owns",
+    ]);
+    for (const [files, shared] of [
+      [["src/item.ts", "src/api/types.ts"], "src/api/types.ts"],
+      [["src/api/"], "src/api/types.ts"],
+      [["src/api/types.ts/"], null],
+      [["src/api/types.tsx"], null],
+    ] as const) {
+      const two = [route, contract("Item", "scaffold", [...files])];
+      const why = `\`Route\` and \`Item\` share ${shared} and not an owner: give each file one`;
+      NodeAssert.deepEqual(problems(two), shared === null ? [] : [why]);
+      NodeAssert.deepEqual(problems(two.toReversed()).length, shared === null ? 0 : 1);
+      // Without it, the plan runs as it always did.
+      NodeAssert.deepEqual(problems(two, "src/ui/", false), []);
+    }
+    for (const entry of ["/src/item.ts", "./item.ts", "src/../item.ts", ""]) {
+      NodeAssert.deepEqual(problems([route, contract("Item", "scaffold", [entry])]), [
+        `\`${entry}\`, in \`Item\`, isn't a path from the repository's root`,
+      ]);
+    }
+    for (const entry of ["src/a:b.ts", "src\\b.ts", "src/a\nb.ts"]) {
+      const why = `\`${entry}\` has a character Alchemi reads in no path`;
+      NodeAssert.deepEqual(problems([route, contract("Item", "scaffold", [entry])]), [why]);
+      NodeAssert.deepEqual(problems([route, contract("Item", "scaffold", ["i.ts"])], entry), [why]);
+    }
+  },
+);
 
 NodeTest.test(
   "no part takes the scaffold's or the integration's name, which own contracts and failures",
