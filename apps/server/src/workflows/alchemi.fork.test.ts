@@ -429,12 +429,12 @@ const artifactsOf = (home: string) =>
     .filter((path) => NodeFS.statSync(path).isFile())
     .map((path) => ({ path, bytes: NodeFS.readFileSync(path) }));
 
-/** That `secret` is in nothing the run kept or sent, as it is or in a form that gives it away; the finding is. */
+/** That `secret` is in nothing the run kept or sent, as it is or in a form that gives it away; what `shows` it is. */
 const assertKept = (
   home: string,
   briefs: ReadonlyArray<Brief>,
   secret: string,
-  finding: { readonly id: string },
+  shows: ReadonlyArray<string>,
 ) => {
   const digest = (algorithm: string) => NodeCrypto.createHash(algorithm).update(secret);
   const forms = [
@@ -452,11 +452,13 @@ const assertKept = (
   for (const { path, bytes } of kept) {
     for (const form of forms) assert.isFalse(bytes.includes(form), `${path} holds the secret`);
   }
-  const holding = kept.filter(({ bytes }) => bytes.includes(finding.id)).map(({ path }) => path);
-  assert.isTrue(
-    holding.some((path) => path.includes("state.sqlite")),
-    "the run's store has no trace of the finding, so the search proves nothing",
-  );
+  const store = kept.filter(({ path }) => path.includes("state.sqlite"));
+  for (const trace of shows) {
+    assert.isTrue(
+      store.some(({ bytes }) => bytes.includes(trace)),
+      `the run's store has no trace of it (${trace}), so the search proves nothing`,
+    );
+  }
 };
 
 describe("Alchemi in the checks gate", () => {
@@ -936,7 +938,7 @@ describe("Alchemi in the checks gate", () => {
         );
         assert.lengthOf(briefs, 0);
         const { decision, said } = yield* reviewAt(runId, "alchemi/1.1");
-        assertKept(home, briefs, secret, decision!.tasks[0]!);
+        assertKept(home, briefs, secret, [decision!.tasks[0]!.id]);
         // No server is there. The review's card says so, and what leaves the run doesn't.
         assert.match(said, /^Alchemi: 1 new finding, at [0-9a-f]{10}, without its server \(.+\)$/);
         assert.notInclude(asked.title, "server");
@@ -1134,8 +1136,11 @@ describe("Alchemi in the checks gate", () => {
       Effect.gen(function* () {
         const secret = "synthetic-4f1c9a7e52b8";
         const files = module("src/ui/ui", GOOD);
+        // A check that fails while the secret is there, and prints it.
+        const command = "! grep -rn apiKey src";
+        const ui = { ...spec("ui"), tests: { ...spec("ui").tests, command } };
         const { home, project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
-          if (step === "plan") return TWO_PARTS;
+          if (step === "plan") return { ...TWO_PARTS, parts: [spec("api"), ui] };
           if (step === "work") {
             commit(
               part === "ui"
@@ -1161,8 +1166,11 @@ describe("Alchemi in the checks gate", () => {
           assert.equal(result.status, "tested", result.reason);
           const pair = result.evidence![0]!;
           assert.equal(pair.rule, SECRET);
-          assert.include(turnAt(briefs, "ui", "gate/1/fix/1.1").brief, pair.id);
-          assertKept(home, briefs, secret, pair);
+          const { brief } = turnAt(briefs, "ui", "gate/1/fix/1.1");
+          const mark = "[credential from src/ui/ui.ts:1]";
+          assert.include(brief, pair.id);
+          assert.include(brief, `src/ui/ui.ts:1:const apiKey = "${mark}";`);
+          assertKept(home, briefs, secret, [pair.id, mark]);
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
@@ -1265,6 +1273,57 @@ describe("Alchemi in the checks gate", () => {
           assert.equal(exitOf(project, git, task.check, pair.before.commit), 1, found);
           assert.equal(exitOf(project, git, task.check, pair.after.commit), 0, found);
         }
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("what a check of the scaffold or the whole prints is kept without its secret too", () =>
+    Effect.gen(function* () {
+      const secret = "synthetic-0b7d3e5f9a16";
+      const keyIn = (file: string, key: string) => ({ [file]: `export const apiKey = ${key};\n` });
+      const settings = (key: string) => keyIn("src/settings.ts", key);
+      const wiring = (key: string) => keyIn("src/wiring.ts", key);
+      const { home, project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+        if (step === "plan") {
+          return {
+            ...TWO_PARTS,
+            contracts: [contract("store", "src/db/store.ts", "db")],
+            parts: [
+              { ...spec("api"), uses: ["store"] },
+              { ...spec("db"), provides: ["store"] },
+            ],
+          };
+        }
+        if (step === "scaffold") commit({ ...stub("src/db/store"), ...settings(`"${secret}"`) });
+        if (step === "scaffold/gate/fix/1.1") commit(settings("process.env.API_KEY"));
+        if (step === "work") {
+          const store = part === "db" ? module("src/db/store", GOOD) : {};
+          commit({ ...module(`src/${part}/${part}`, GOOD), ...store });
+          return NOTES;
+        }
+        if (step === "wire") {
+          commit(wiring(`"${secret}"`));
+          return { summary: "Wired." };
+        }
+        if (step === "route/1") return { failures: [] };
+        if (step === "route/1/integration") commit(wiring("process.env.API_KEY"));
+      });
+      yield* Effect.gen(function* () {
+        const { result } = yield* run("team", "scaffolded", {
+          project,
+          task: "Add search",
+          command: "! grep -rn synthetic src",
+          scaffoldCommand: "! grep -rn synthetic src",
+          deliver: "branch",
+          alchemi: { ...USED_HERE, advisory: ["testing.no-import"] },
+        });
+        assert.equal(result.status, "tested", result.reason);
+        const mark = (name: string) => `[credential from src/${name}.ts:1]`;
+        assert.include(turnAt(briefs, null, "scaffold/gate/fix/1.1").brief, mark("settings"));
+        // The integrator reads the whole's output twice: to route it, and to repair what nobody else answers for.
+        assert.include(turnAt(briefs, null, "route/1").brief, mark("wiring"));
+        assert.include(turnAt(briefs, null, "route/1/integration").brief, mark("wiring"));
+        assertKept(home, briefs, secret, [mark("settings"), mark("wiring")]);
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
@@ -1372,7 +1431,7 @@ describe("Alchemi in the checks gate", () => {
       const keeping = NodePath.join(home, "keeping");
       NodeFS.writeFileSync(
         keeping,
-        `#!/bin/sh\n"${ALCHEMI}" "$@" > "${home}/said-$$"\ncode=$?\ncat "${home}/said-$$"\nexit $code\n`,
+        `#!/bin/sh\n[ "$1" = gate ] || exec "${ALCHEMI}" "$@"\n"${ALCHEMI}" "$@" > "${home}/said-$$"\ncode=$?\ncat "${home}/said-$$"\nexit $code\n`,
         { mode: 0o755 },
       );
       yield* Effect.gen(function* () {

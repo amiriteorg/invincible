@@ -44,7 +44,7 @@ It can leave `command` out. Alchemi alone is the gate then, and changes left unc
 
 ## How a gate goes
 
-1. The command runs, as it always did.
+1. The command runs, as it always did. The secrets in the work's files are [taken out of its output](#secrets-in-the-output).
 2. Alchemi reviews the commit the command saw, in a step of its own (`alchemi/<round>.<attempt>`, or `alchemi` where the
    caller has the rounds). The step's card opens with the decision.
 3. When both pass, so does the gate. Otherwise one brief holds what the command failed and what Alchemi found, and goes
@@ -94,6 +94,19 @@ A repair that only makes the finding go away is refused. The finding comes back 
 - a test deleted, skipped or loosened, or its data or settings changed, when the finding is about a test;
 - code moved to where Alchemi can't read it;
 - its settings, or a file under `protect`, changed.
+
+### Secrets in the output
+
+A finding about a credential names its file, line and rule, never the value. A test can still print it, and the end of
+the command's output goes into the run's record and to the agent. So `alchemi redact` reads that output first, on every
+run of the command, and of `scaffoldCommand`:
+
+```
+src/ui/ui.ts:1:const apiKey = "[credential from src/ui/ui.ts:1]";
+```
+
+It knows the values its credential rule reports in the scripts the work changed, committed or not, also when a test
+runner cut one short. When it can't read them all, none of the output is kept, and the brief says why.
 
 ### When the attempts are spent
 
@@ -156,7 +169,8 @@ prose goes along. Three more rules hold the parts to it:
 - **In `checks-gate.jsonl` and `team.jsonl`:** `alchemi`, with the last decision and how many findings are open, let
   through and closed.
 
-None of these holds a value from the source: a finding about a credential names its file, line and rule.
+None of these holds a value from the source, and [what a command printed](#secrets-in-the-output) is kept without the
+credentials Alchemi knows.
 
 ## Limits
 
@@ -164,6 +178,9 @@ None of these holds a value from the source: a finding about a credential names 
 - **A pass covers the files it reads.** The outcome says how many of the changed ones that was.
 - **A repaired secret is still in the branch's history.** The finding closes when the code no longer has it, so rotate
   it.
+- **Only what its rule reports leaves the output:** string literals of JavaScript and TypeScript under a name such as
+  `apiKey`. A secret in Python, in a file the work didn't change or in another encoding stays in it, and what an agent
+  writes in its own thread is not cleaned.
 - **`prior` belongs to one base.** Work that moved to another base starts without it.
 - **A project routed to its microVM is refused,** as its checks are, until they run in the VM
   ([ADR 5](../adr/0005-vm-route.md)).

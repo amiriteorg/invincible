@@ -140,19 +140,39 @@ function launch(argv, { cwd, timeoutMs, signal, input, keep }) {
   });
 }
 
-export async function runChecks({ command, cwd, timeoutMs, signal }) {
+/**
+ * `command` run once in `cwd`: how it ended, and the last of its output. With `redact`, a run of Alchemi
+ * (`redaction`, alchemi.mjs), that output has the credentials of the work's files taken out.
+ */
+export async function runChecks({ command, cwd, timeoutMs, signal, redact }) {
   const refused = refusedHere(
     cwd,
     "its checks would run on the host, so they're refused until they run in the VM",
   );
   if (refused !== null) return { ...notRun(refused), output: "" };
   let output = Buffer.alloc(0);
+  let cut = false;
   const keep = (chunk) => {
     output = Buffer.concat([output, chunk]);
-    if (output.length > KEEP_BYTES) output = output.subarray(output.length - KEEP_BYTES);
+    cut ||= output.length > KEEP_BYTES;
+    if (cut) output = output.subarray(output.length - KEEP_BYTES);
   };
   const ran = await launch(["sh", "-c", command], { cwd, timeoutMs, signal, keep });
-  return { ...ran, output: output.toString("utf8") };
+  if (redact === undefined || output.length === 0)
+    return { ...ran, output: output.toString("utf8") };
+  const cleaned = await runAlchemi({ ...redact, input: output, cwd, signal });
+  if (cleaned.exitCode === 0 && cleaned.stdout !== "") {
+    // What a cut leaves of a value can be too short to know, so the line it cut goes whole.
+    const from = cut ? cleaned.stdout.indexOf("\n") + 1 : 0;
+    return { ...ran, output: cleaned.stdout.slice(from) };
+  }
+  // It could hold a secret then, so none of it is kept.
+  const said = cleaned.stderr.split("\n")[0].replace(/^alchemi: /, "");
+  const why = cleaned.timedOut ? "it ran past its time" : said || `exit ${cleaned.exitCode}`;
+  return {
+    ...ran,
+    output: `The output isn't kept: Alchemi couldn't take the secrets out of it (${cleaned.error ?? why}).\n`,
+  };
 }
 
 // The operator's `binary` as a real path: an absolute one, or a bare name from PATH's absolute folders. None in `cwd`,

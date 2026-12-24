@@ -1323,6 +1323,10 @@ export default workflow(
               cwd: integration,
               command: payload.scaffoldCommand,
               timeoutMinutes: payload.timeoutMinutes,
+              secretsOf:
+                payload.alchemi === undefined
+                  ? undefined
+                  : { settings: settings(), base: baseCommit },
             },
             {
               runId: run.id,

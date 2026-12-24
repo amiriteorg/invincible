@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for `alchemi gate`, for the tests alone: the fork's CI has no Alchemi. It answers as the real one does
 // (its docs/gate.md) for three rules a line of code can show and its three for a team's plan, reading commits with git
-// and nothing else. The engine's test runs on the real one too, with ALCHEMI_BIN naming it, so the two can't drift
-// apart unseen.
+// and nothing else, and it takes the secrets that one of those rules knows out of a text, as `alchemi redact` does. The
+// engine's test runs on the real one too, with ALCHEMI_BIN naming it, so the two can't drift apart unseen.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -50,7 +50,7 @@ const commitOf = (revision) =>
 
 const asked = { origin: [], accept: [], advisory: [], protect: [], owner: "change", head: "HEAD" };
 const [command, , ...rest] = process.argv.slice(2);
-if (command !== "gate") fail("the stand-in has only gate");
+if (command !== "gate" && command !== "redact") fail("the stand-in has only gate and redact");
 while (rest.length > 0) {
   const flag = rest.shift();
   const [name, ...value] = flag.replace(/^--/, "").split("=");
@@ -60,6 +60,22 @@ while (rest.length > 0) {
 }
 
 const base = commitOf(asked.base);
+if (command === "redact") {
+  const files = [
+    ...git("diff", "--name-only", base).split("\n"),
+    ...git("ls-files", "--others", "--exclude-standard").split("\n"),
+  ].filter((file) => file.endsWith(".ts") && NodeFS.existsSync(file));
+  let text = NodeFS.readFileSync(0, "utf8");
+  for (const file of files) {
+    for (const [index, line] of NodeFS.readFileSync(file, "utf8").split("\n").entries()) {
+      const value = /\bapiKey = "([^"]+)"/.exec(line)?.[1];
+      if (value !== undefined)
+        text = text.replaceAll(value, `[credential from ${file}:${index + 1}]`);
+    }
+  }
+  NodeFS.writeFileSync(1, text);
+  process.exit(0);
+}
 const head = commitOf(asked.head);
 if (git("merge-base", base, head).trim() !== base) fail("the head does not descend from the base");
 

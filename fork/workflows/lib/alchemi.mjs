@@ -22,6 +22,7 @@ const LISTED = 50;
 
 const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const short = (commit) => commit.slice(0, 10);
+const each = (flag, values = []) => values.map((value) => `--${flag}=${value}`);
 // Text on one line, whatever a file's name holds.
 const line = (text) =>
   String(text).replace(
@@ -52,7 +53,6 @@ export function agreedOn({ contracts, parts }) {
  * `plan` what a team's parts agreed on (`agreedOn`). Each value is joined to its flag, so none is read as another flag.
  */
 export function gateArguments({ settings, base, head, owner, origins = [], since, plan, prior }) {
-  const each = (flag, values = []) => values.map((value) => `--${flag}=${value}`);
   // What was let through stays so for as long as the work goes on from that decision.
   const accept = [...(settings.accept ?? []), ...(prior?.accepted ?? []).map((task) => task.id)];
   return [
@@ -74,6 +74,16 @@ export function gateArguments({ settings, base, head, owner, origins = [], since
     "--format=json",
   ];
 }
+
+/**
+ * How it is run to take the credentials that the work since `base` holds out of a text, as `runChecks`
+ * (run-checks.mjs) has it do with a command's output.
+ */
+export const redaction = ({ settings, base }) => ({
+  binary: settings.binary ?? "alchemi",
+  args: ["redact", ".", `--base=${base}`, ...each("exclude", settings.exclude)],
+  timeoutMs: reviewTimeoutMs(settings),
+});
 
 // Why a decision can't count, or null: it is for these commits, and says the same as its exit and its tasks.
 const wrongIn = (decision, exitCode, { base, head }) => {

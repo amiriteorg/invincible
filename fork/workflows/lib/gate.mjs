@@ -4,7 +4,15 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { reviewOnce } from "./alchemi-gate.mjs";
-import { LET_THROUGH, countsOf, findingsAsk, findingsBrief, joined, ledger } from "./alchemi.mjs";
+import {
+  LET_THROUGH,
+  countsOf,
+  findingsAsk,
+  findingsBrief,
+  joined,
+  ledger,
+  redaction,
+} from "./alchemi.mjs";
 import {
   bounds,
   certify,
@@ -52,14 +60,17 @@ const realWorktree = (name, cwd) =>
   );
 
 // The checks run once in `cwd`, under the lock that keeps one run of them a worktree at a time, and in `pool`'s places
-// if given. A cancel frees both before the cancelled command has exited: a run started at once can overlap it.
-const runOnce = (name, { cwd, command, timeoutMs, pool }) => {
+// if given. A cancel frees both before the cancelled command has exited: a run started at once can overlap it. The
+// output goes into the run's record and on to an agent, so with `secretsOf`, the work's settings for Alchemi and its
+// base, the secrets in the work's files are taken out of it first.
+const runOnce = (name, { cwd, command, timeoutMs, pool, secretsOf }) => {
+  const redact = secretsOf === undefined ? undefined : redaction(secretsOf);
   const ran = T3.step.try(
     name,
     { returns: Ran },
     Effect.promise(async (signal) => {
       const before = await readTree(cwd);
-      const result = await runChecks({ command, cwd, timeoutMs, signal });
+      const result = await runChecks({ command, cwd, timeoutMs, signal, redact });
       return {
         ...checked(before, await readTree(cwd)),
         exitCode: result.exitCode,
@@ -158,6 +169,7 @@ export function checkOnce(payload, { runId = "", prefix = "", pool } = {}) {
       command: payload.command,
       timeoutMs,
       pool,
+      secretsOf: review,
     });
     if (ran.outcome === "failed") {
       const verdict = broken(1, `the checks step failed: ${ran.reason}`);
@@ -183,10 +195,10 @@ export function checkOnce(payload, { runId = "", prefix = "", pool } = {}) {
  *
  * With `alchemi`, Alchemi reviews the commit the checks saw, in a step of its own after them, and both must pass
  * (ALCHEMI.md): its findings go to the same thread, with what the checks failed. `command` may then be left out. What it
- * came to is returned as `alchemi`.
+ * came to is returned as `alchemi`. `secretsOf` has it take the work's secrets out of the output alone, with no review.
  */
 /**
- * @param {{ readonly thread: WorkflowThread, readonly cwd: string, readonly command?: string | undefined, readonly name?: string | undefined, readonly attempts?: number | undefined, readonly timeoutMinutes?: number | undefined, readonly alchemi?: GateReview | undefined }} payload
+ * @param {{ readonly thread: WorkflowThread, readonly cwd: string, readonly command?: string | undefined, readonly name?: string | undefined, readonly attempts?: number | undefined, readonly timeoutMinutes?: number | undefined, readonly alchemi?: GateReview | undefined, readonly secretsOf?: Pick<GateReview, "settings" | "base"> | undefined }} payload
  * @param {{ runId: string, home: string | undefined, prefix?: string | undefined, ask?: boolean | undefined, beforeFix?: ((turn: string, verdict: typeof ChecksResult.Type) => Effect.Effect<string | null, WorkflowFailure, WorkflowContext>) | undefined, pool?: { name: string, limit: number } | undefined, retry?: boolean | undefined }} options
  * @returns {Effect.Effect<{ verdict: typeof ChecksResult.Type, asks: number, tail: string, stopped: string | null, fixFailed: boolean, warnings: Array<string>, alchemi: GateReviewed }, WorkflowFailure, WorkflowContext>}
  */
@@ -196,6 +208,7 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
   // What a person let through in this gate joins what the operator did.
   const through = [];
   const review = payload.alchemi;
+  const secretsOf = review ?? payload.secretsOf;
   const asking = () =>
     review === undefined
       ? undefined
@@ -241,7 +254,7 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
         const cwd = worktree.value;
         const ran = yield* command === undefined
           ? readOnce(`${prefix}tree/${at}`, cwd)
-          : runOnce(`${prefix}checks/${at}`, { cwd, command, timeoutMs, pool });
+          : runOnce(`${prefix}checks/${at}`, { cwd, command, timeoutMs, pool, secretsOf });
         tried += 1;
         if (ran.outcome === "failed") {
           verdict = broken(tried, `the checks step failed: ${ran.reason}`);

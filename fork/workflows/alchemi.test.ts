@@ -23,11 +23,12 @@ import {
   ledger,
   outcomeText,
   readDecision,
+  redaction,
   reviewTimeoutMs,
   standing,
 } from "./lib/alchemi.mjs";
 import { routeOwnerForTests } from "./lib/host-git.mjs";
-import { runAlchemi } from "./lib/run-checks.mjs";
+import { runAlchemi, runChecks } from "./lib/run-checks.mjs";
 import { failingOf } from "./lib/stall.mjs";
 
 const STAND_IN = NodePath.join(import.meta.dirname, "..", "alchemi-standin.mjs");
@@ -141,6 +142,27 @@ NodeTest.test("it is asked about commits and owners, and no value can pass for a
   NodeAssert.equal(reviewTimeoutMs({}), 600_000);
   NodeAssert.equal(reviewTimeoutMs({ timeoutMinutes: 0 }), 60_000);
   NodeAssert.equal(reviewTimeoutMs({ timeoutMinutes: 999 }), 3_600_000);
+});
+
+NodeTest.test("for a command's output it is told where the work started, and no more", () => {
+  NodeAssert.deepEqual(redaction({ settings: {}, base: BASE }), {
+    binary: "alchemi",
+    args: ["redact", ".", `--base=${BASE}`],
+    timeoutMs: 600_000,
+  });
+  const settings = {
+    binary: "/opt/alchemi",
+    exclude: ["vendor", "--base"],
+    advisory: ["testing.no-import"],
+    server: "/run/s",
+    largeSnapshot: true,
+    timeoutMinutes: 2,
+  };
+  NodeAssert.deepEqual(redaction({ settings, base: BASE }), {
+    binary: "/opt/alchemi",
+    args: ["redact", ".", `--base=${BASE}`, "--exclude=vendor", "--exclude=--base"],
+    timeoutMs: 120_000,
+  });
 });
 
 NodeTest.test("of a team's plan it is told who writes what and which tests are whose", () => {
@@ -587,6 +609,29 @@ NodeTest.test("it runs with no shell between, and its answer comes back whole", 
     NodeFS.rmSync(one.dir, { recursive: true, force: true });
   }
 });
+
+NodeTest.test(
+  "a secret of work that isn't committed yet is taken out of the output too",
+  async () => {
+    const one = repository();
+    try {
+      const secret = "synthetic-7d20c4b1";
+      NodeFS.writeFileSync(NodePath.join(one.tree, "key.ts"), `const apiKey = "${secret}";\n`);
+      const cat = { command: "cat key.ts; exit 1", cwd: one.tree, timeoutMs: 60_000 };
+      const redact = redaction({ settings: { binary: ALCHEMI }, base: one.base });
+      const cleaned = await runChecks({ ...cat, redact });
+      NodeAssert.equal(cleaned.output, 'const apiKey = "[credential from key.ts:1]";\n');
+      NodeAssert.equal(cleaned.exitCode, 1);
+      // One that can't tell leaves nothing of it.
+      const elsewhere = redaction({ settings: { binary: ALCHEMI }, base: BASE });
+      const withheld = await runChecks({ ...cat, redact: elsewhere });
+      NodeAssert.match(withheld.output, /^The output isn't kept: /);
+      NodeAssert.ok(!withheld.output.includes(secret));
+    } finally {
+      NodeFS.rmSync(one.dir, { recursive: true, force: true });
+    }
+  },
+);
 
 NodeTest.test(
   "only the operator's binary runs: none from the worktree, none by a relative path",

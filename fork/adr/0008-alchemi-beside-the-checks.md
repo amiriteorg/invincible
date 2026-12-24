@@ -31,6 +31,8 @@ the operator who starts a run sets `alchemi`.
   the checks would ask one, and may let findings through.
 - **What leaves the run has counts alone:** a question's title, a pull request, a line in `*.jsonl`. The findings stay
   in the run, and hold no value from the source.
+- **A command's output is cleaned where the command ran,** before the engine sees it, of the credentials that Alchemi
+  finds in the work. Output it can't clean isn't kept. In a microVM, then, such a value doesn't leave the machine.
 - **A run without `alchemi` has the steps it had,** so the workflows keep their versions, and a run in progress resumes
   over the upgrade.
 
