@@ -7,6 +7,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 import * as EffectCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -45,6 +46,9 @@ const USED_HERE = { binary: ALCHEMI, ...(SERVER === undefined ? {} : { server: S
 const EVAL = "alchemi.security.dynamic-code";
 const FOCUSED = "alchemi.quality.focused-test";
 const SECRET = "alchemi.security.credential-literal";
+const PRIVATE = "parts.private-import";
+const PLACEHOLDER = "parts.open-stub";
+const UNTESTED = "parts.untested-contract";
 
 /** Every thread's usage: nothing, priced. */
 const USED: ThreadUsage = {
@@ -120,6 +124,8 @@ interface Brief {
 const setup = Effect.fn("alchemiForkTest.setup")(function* (
   // What the stand-in agent does at each of its turns, and its answer.
   act: (turn: Turn) => Schema.Json | void,
+  // What the repository holds before the run, beside its README.
+  before: Readonly<Record<string, string>> = {},
 ) {
   const home = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -154,7 +160,7 @@ const setup = Effect.fn("alchemiForkTest.setup")(function* (
       git(tree, "commit", "-qm", message);
       return git(tree, "rev-parse", "HEAD");
     };
-  commit(project)({ "README.md": "web\n" }, "base");
+  commit(project)({ "README.md": "web\n", ...before }, "base");
   git(project, "push", "-q", "origin", "HEAD:main");
 
   const workflowsDir = NodePath.join(home, "workflows");
@@ -276,6 +282,7 @@ const Finding = Schema.Struct({
   state: Schema.String,
   file: Schema.String,
   line: Schema.Number,
+  private: Schema.optional(Schema.Json),
   check: Schema.Array(Schema.String),
   tampered: Schema.optional(
     Schema.Array(Schema.Struct({ file: Schema.String, what: Schema.String })),
@@ -288,7 +295,9 @@ const Reviewed = Schema.Struct({
     status: Schema.String,
     decision: Schema.NullOr(
       Schema.Struct({
+        plan: Schema.optional(Schema.String),
         owners: Schema.Record(Schema.String, Schema.Number),
+        waiting: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
         tasks: Schema.Array(Finding),
         advisories: Schema.Array(Finding),
         changed: Schema.Array(Schema.Struct({ owner: Schema.String, change: Schema.String })),
@@ -297,6 +306,10 @@ const Reviewed = Schema.Struct({
   }),
 });
 const decodeReviewed = Schema.decodeUnknownEffect(Reviewed);
+/** A review's step, its decision as the run keeps it. */
+const decodeKept = Schema.decodeUnknownEffect(
+  Schema.Struct({ value: Schema.Struct({ decision: Schema.Json }) }),
+);
 /** What the assertions read of a run's result. */
 const Result = Schema.Struct({
   status: Schema.optional(Schema.String),
@@ -389,6 +402,18 @@ const reviewAt = (runId: string, step: string) =>
 
 /** Whether a step is Alchemi's. */
 const ofAlchemi = (name: string) => /(^|\/)alchemi\//.test(`${name}/`);
+
+/** How a finding's check exits on `commit`, run by hand in a tree of its own. */
+const exitOf = (
+  project: string,
+  git: (cwd: string, ...args: ReadonlyArray<string>) => string,
+  check: ReadonlyArray<string>,
+  commit: string,
+) => {
+  const tree = NodePath.join(project, "..", `check-${commit.slice(0, 8)}`);
+  git(project, "worktree", "add", "-q", "--detach", tree, commit);
+  return NodeChildProcess.spawnSync(ALCHEMI, check.slice(1), { cwd: tree }).status;
+};
 
 const turnAt = (briefs: ReadonlyArray<Brief>, part: string | null, step: string) => {
   const found = briefs.find((one) => one.step === step && one.part === part);
@@ -520,13 +545,8 @@ describe("Alchemi in the checks gate", () => {
           assert.include(brief, task.ruleDigest);
 
           // The check it was given is a real one: it fails on that commit and passes on the repair.
-          const check = (commit: string) => {
-            const tree = NodePath.join(project, "..", `check-${commit.slice(0, 8)}`);
-            git(project, "worktree", "add", "-q", "--detach", tree, commit);
-            return NodeChildProcess.spawnSync(ALCHEMI, task.check.slice(1), { cwd: tree }).status;
-          };
-          assert.equal(check(pair.before.commit), 1);
-          assert.equal(check(pair.after.commit), 0);
+          assert.equal(exitOf(project, git, task.check, pair.before.commit), 1);
+          assert.equal(exitOf(project, git, task.check, pair.after.commit), 0);
 
           // The whole was decided too, on the commit that is delivered, and nothing went to a router.
           assert.equal((yield* reviewAt(runId, "check/1/alchemi")).status, "passed");
@@ -1163,6 +1183,119 @@ describe("Alchemi in the checks gate", () => {
     files: [file],
     shape: `${name}(text: string): number`,
   });
+  // `api`, calling `name` out of `file`, and its test.
+  const using = (file: string, name: string) => ({
+    ...module("src/api/api", GOOD),
+    "src/api/api.ts": [
+      `import { ${name} } from "${file}";`,
+      `export const api = (text: string) => ${name}(text);`,
+      "",
+    ].join("\n"),
+  });
+  const file = (files: Readonly<Record<string, string>>, name: string) => ({
+    [name]: files[name]!,
+  });
+
+  it.live("each part is held to the plan: what it broke of it is its next task, and only its", () =>
+    Effect.gen(function* () {
+      const { project, git, briefs, runtime } = yield* setup(
+        ({ step, part, commit }) => {
+          if (step === "plan") {
+            return {
+              ...TWO_PARTS,
+              contracts: [
+                contract("store", "src/db/store.ts", "db"),
+                contract("view", "src/ui/view.ts", "ui"),
+              ],
+              parts: [
+                { ...spec("api"), uses: ["store", "view"] },
+                { ...spec("db"), provides: ["store"] },
+                { ...spec("ui"), provides: ["view"] },
+              ],
+            };
+          }
+          if (step === "scaffold") commit({ ...stub("src/db/store"), ...stub("src/ui/view") });
+          const view = module("src/ui/view", GOOD);
+          if (step === "work") {
+            // It takes a file of `db`'s that no contract names.
+            if (part === "api") commit(using("../db/pool.ts", "pool"));
+            // It leaves its contract as the scaffold wrote it.
+            if (part === "db") commit(module("src/db/db", GOOD));
+            // No test of its own runs its contract.
+            if (part === "ui")
+              commit({ ...module("src/ui/ui", GOOD), ...file(view, "src/ui/view.ts") });
+            return NOTES;
+          }
+          if (step === "gate/1/fix/1.1") {
+            if (part === "api") commit(using("../db/store.ts", "store"), "through the contract");
+            if (part === "db") commit(module("src/db/store", GOOD), "the store");
+            if (part === "ui") commit(file(view, "src/ui/view.test.ts"), "a test of the view");
+          }
+          if (step === "wire") return { summary: "Nothing to wire." };
+        },
+        module("src/db/pool", GOOD),
+      );
+      yield* Effect.gen(function* () {
+        const { runId, result } = yield* run("team", "planned", {
+          project,
+          task: "Add search",
+          command: "true",
+          deliver: "branch",
+          alchemi: { ...USED_HERE, advisory: ["testing.no-import"] },
+        });
+        assert.equal(result.status, "tested", result.reason);
+        assert.equal(result.asks, 0);
+        assert.deepStrictEqual(result.routed, []);
+        assert.equal((yield* reviewAt(runId, "check/1/alchemi")).status, "passed");
+
+        const broken = [
+          ["api", `${PRIVATE} at src/api/api.ts:1`],
+          ["db", `${PLACEHOLDER} at src/db/store.ts:2`],
+          ["ui", `${UNTESTED} at src/ui/view.ts:1`],
+        ] as const;
+        assert.lengthOf(result.evidence ?? [], broken.length);
+        for (const [part, found] of broken) {
+          const { brief } = turnAt(briefs, part, "gate/1/fix/1.1");
+          assert.include(brief, "found 1 problem");
+          assert.include(brief, found);
+          // The check it was given is a real one, with what it needs of the plan: it fails, then passes.
+          const pair = result.evidence!.find((one) => one.owner === part)!;
+          const { decision } = yield* reviewAt(pair.run, "gate/1/alchemi/1.1");
+          const task = decision!.tasks.find((one) => one.id === pair.id)!;
+          assert.equal(exitOf(project, git, task.check, pair.before.commit), 1, found);
+          assert.equal(exitOf(project, git, task.check, pair.after.commit), 0, found);
+        }
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a change nobody split is its one agent's, with no plan to hold it to", () =>
+    Effect.gen(function* () {
+      const { project, briefs, runtime } = yield* setup(({ step, commit }) => {
+        if (step === "work") commit(module("src/api", BAD));
+        if (step === "gate/1/fix/1.1") commit(module("src/api", GOOD), "parse instead");
+      });
+      yield* Effect.gen(function* () {
+        const { runId, result } = yield* run("team", "one", {
+          project,
+          task: "Add search",
+          command: "true",
+          deliver: "branch",
+          maxParts: 1,
+          alchemi: USED_HERE,
+        });
+        assert.equal(result.status, "tested", result.reason);
+        assert.include(turnAt(briefs, null, "gate/1/fix/1.1").brief, "at src/api.ts:1");
+        const { decision } = yield* reviewAt(runId, "gate/1/alchemi/1.2");
+        assert.deepStrictEqual(decision!.owners, { change: 0 });
+        assert.equal(decision!.plan, undefined);
+        assert.deepStrictEqual(
+          result.evidence?.map((one) => one.owner),
+          ["change"],
+        );
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
 
   it.live("a team without Alchemi takes the plans it always took, and has no step of it", () =>
     Effect.gen(function* () {
@@ -1200,6 +1333,121 @@ describe("Alchemi in the checks gate", () => {
         const names = steps.map((one) => one.name);
         assert.include(names, "part/1");
         assert.isFalse(names.some(ofAlchemi));
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("what only the parts merged together show goes to the one who has to act on it", () =>
+    Effect.gen(function* () {
+      const { home, project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+        if (step === "plan") {
+          return {
+            ...TWO_PARTS,
+            contracts: [
+              contract("store", "src/db/store.ts", "db"),
+              contract("item", "src/item.ts", "scaffold"),
+            ],
+            parts: [
+              { ...spec("api"), uses: ["store", "item"] },
+              { ...spec("db"), provides: ["store"] },
+            ],
+          };
+        }
+        if (step === "scaffold") commit({ ...stub("src/db/store"), ...stub("src/item") });
+        if (step === "work") {
+          // On its own branch the file it takes isn't there yet.
+          if (part === "api") commit(using("../db/db.ts", "db"));
+          if (part === "db")
+            commit({ ...module("src/db/store", GOOD), ...module("src/db/db", GOOD) });
+          return NOTES;
+        }
+        if (step === "wire") return { summary: "Nothing to wire." };
+        if (step === "fix") {
+          commit(using("../db/store.ts", "store"), "through the contract");
+          return NOTES;
+        }
+        if (step === "route/1/integration") commit(module("src/item", GOOD), "the item");
+      });
+      // It keeps each answer as it was given, to hold what the run made of it against.
+      const keeping = NodePath.join(home, "keeping");
+      NodeFS.writeFileSync(
+        keeping,
+        `#!/bin/sh\n"${ALCHEMI}" "$@" > "${home}/said-$$"\ncode=$?\ncat "${home}/said-$$"\nexit $code\n`,
+        { mode: 0o755 },
+      );
+      yield* Effect.gen(function* () {
+        const { runId, result } = yield* run("team", "joined", {
+          project,
+          task: "Add search",
+          command: "true",
+          deliver: "branch",
+          alchemi: {
+            ...USED_HERE,
+            binary: keeping,
+            advisory: ["testing.no-import", "change.unresolved-import"],
+          },
+        });
+        assert.equal(result.status, "tested", result.reason);
+
+        // A part passes with what others have still to write, and its card says so.
+        const partRuns = ["api", "db"].map((part) => turnAt(briefs, part, "work").runId);
+        const waiting = [];
+        for (const one of partRuns) {
+          const { said, decision } = yield* reviewAt(one, "gate/1/alchemi/1.1");
+          waiting.push([/[0-9] left to other parts/.exec(said)?.[0], decision!.waiting]);
+        }
+        assert.deepStrictEqual(waiting, [
+          ["2 left to other parts", { db: 1, scaffold: 1 }],
+          ["1 left to other parts", { scaffold: 1 }],
+        ]);
+
+        const whole = (yield* reviewAt(runId, "check/1/alchemi")).decision!;
+        assert.sameDeepMembers(
+          whole.tasks.map((one) => [one.owner, one.rule, one.file, one.private]),
+          [
+            ["api", PRIVATE, "src/api/api.ts", { file: "src/db/db.ts" }],
+            ["integration", PLACEHOLDER, "src/item.ts", undefined],
+          ],
+        );
+        assert.sameDeepMembers(
+          [...(result.routed ?? [])],
+          [
+            { owner: "api", failures: 1 },
+            { owner: "integration", failures: 1 },
+          ],
+        );
+        const toPart = turnAt(briefs, "api", "fix").brief;
+        assert.include(toPart, `${PRIVATE} at src/api/api.ts:1`);
+        assert.notInclude(toPart, PLACEHOLDER);
+        const toIntegrator = turnAt(briefs, null, "route/1/integration").brief;
+        assert.include(toIntegrator, `${PLACEHOLDER} at src/item.ts:2`);
+        assert.notInclude(toIntegrator, PRIVATE);
+        assert.sameDeepMembers(
+          (result.evidence ?? []).map(({ owner, rule, run, step }) => ({ owner, rule, run, step })),
+          [
+            { owner: "api", rule: PRIVATE, run: runId, step: "check/2/alchemi" },
+            { owner: "integration", rule: PLACEHOLDER, run: runId, step: "check/2/alchemi" },
+          ],
+        );
+
+        // Nothing of an answer is lost in the run's record: the next review goes on from that one.
+        const said = NodeFS.readdirSync(home)
+          .filter((one) => one.startsWith("said-"))
+          .map((one) => JSON.parse(NodeFS.readFileSync(NodePath.join(home, one), "utf8")));
+        const workflows = yield* Workflows.Workflows;
+        const kept = [];
+        for (const one of [runId, ...partRuns]) {
+          for (const { name, result: value } of (yield* workflows.get(one)).steps) {
+            if (ofAlchemi(name)) kept.push(yield* decodeKept(value));
+          }
+        }
+        assert.isAbove(kept.length, 4);
+        for (const { value } of kept) {
+          assert.isTrue(
+            said.some((one) => NodeUtil.isDeepStrictEqual(one, value.decision)),
+            `the run changed ${JSON.stringify(value.decision)}`,
+          );
+        }
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

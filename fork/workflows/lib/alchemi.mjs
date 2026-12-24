@@ -36,11 +36,22 @@ export function reviewTimeoutMs({ timeoutMinutes }) {
 }
 
 /**
- * The arguments of one run: `settings` are the operator's, `base` and `head` commits, `owner` who answers for what no
- * listed commit brought in, `origins` the parts' commits, `since` the step before, whose findings don't decide again.
- * Each value is joined to its flag, so none is read as another flag.
+ * What its rules for a team take from the plan: who writes which files, and each part's tests. The plan's prose stays
+ * out of a program's arguments.
  */
-export function gateArguments({ settings, base, head, owner, origins = [], since, prior }) {
+export function agreedOn({ contracts, parts }) {
+  return {
+    contracts: contracts.map(({ files, owner }) => ({ files, owner })),
+    parts: parts.map(({ id, scope, tests }) => ({ id, scope, tests: { files: tests.files } })),
+  };
+}
+
+/**
+ * The arguments of one run: `settings` are the operator's, `base` and `head` commits, `owner` who answers for what no
+ * listed commit brought in, `origins` the parts' commits, `since` the step before, whose findings don't decide again,
+ * `plan` what a team's parts agreed on (`agreedOn`). Each value is joined to its flag, so none is read as another flag.
+ */
+export function gateArguments({ settings, base, head, owner, origins = [], since, plan, prior }) {
   const each = (flag, values = []) => values.map((value) => `--${flag}=${value}`);
   // What was let through stays so for as long as the work goes on from that decision.
   const accept = [...(settings.accept ?? []), ...(prior?.accepted ?? []).map((task) => task.id)];
@@ -52,6 +63,7 @@ export function gateArguments({ settings, base, head, owner, origins = [], since
     `--owner=${owner}`,
     ...origins.map((one) => `--origin=${one.owner}=${one.commit}`),
     ...(since === undefined ? [] : [`--since=${since.owner}=${since.commit}`]),
+    ...(plan === undefined ? [] : [`--plan=${JSON.stringify(plan)}`]),
     ...each("exclude", settings.exclude),
     ...each("advisory", settings.advisory),
     ...each("protect", settings.protect),
@@ -76,7 +88,10 @@ const wrongIn = (decision, exitCode, { base, head }) => {
 
 /** What a decision comes to, in counts: a file's name or a rule stays in the run. */
 export function reasonOf(decision) {
-  if (decision.decision === "passed") return "no new findings";
+  if (decision.decision === "passed") {
+    const left = Object.values(decision.waiting ?? {}).reduce((sum, n) => sum + n, 0);
+    return `no new findings${left === 0 ? "" : `, ${left} left to other parts`}`;
+  }
   if (decision.decision === "broken") {
     return `${count(decision.unchecked?.length ?? 1, "changed file")} can't be parsed before or after the change`;
   }

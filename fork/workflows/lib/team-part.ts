@@ -4,7 +4,7 @@
 // it would be defined twice.
 import * as NodePath from "node:path";
 
-import { AlchemiSettings, Decision, Reviewed } from "./alchemi-gate.mjs";
+import { Agreed, AlchemiSettings, Decision, Reviewed } from "./alchemi-gate.mjs";
 import { findingsBrief, ledger } from "./alchemi.mjs";
 import { breaker, StallRecord } from "./breaker.mjs";
 import { gate } from "./gate.mjs";
@@ -131,13 +131,14 @@ const PartPayload = Schema.Struct({
   ),
   /**
    * Alchemi beside its own checks (ALCHEMI.md): the run's settings and its base, which every review is measured from,
-   * and the decision it goes on from: the part's last, or the whole's for a fix the team routes. The part's findings in
-   * that one are its to repair.
+   * what the plan says of every part, and the decision it goes on from: the part's last, or the whole's for a fix the
+   * team routes. The part's findings in that one are its to repair.
    */
   alchemi: Schema.optional(
     Schema.Struct({
       settings: AlchemiSettings,
       base: Schema.String,
+      plan: Agreed,
       prior: Schema.optional(Decision),
     }),
   ),
@@ -235,6 +236,7 @@ export default workflow(
         : {
             settings: alchemi.settings,
             base: alchemi.base,
+            plan: alchemi.plan,
             owner: part.id,
             prior: reviews.prior,
             ...(payload.base === alchemi.base

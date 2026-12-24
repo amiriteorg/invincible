@@ -36,6 +36,14 @@ export const AlchemiSettings = Schema.Struct({
   timeoutMinutes: Schema.optional(Schema.Number),
 }).annotate({ description: "{} has Alchemi review each commit too." });
 
+/** What a team's parts agreed on, as `agreedOn` (alchemi.mjs) takes it from the plan. */
+export const Agreed = Schema.Struct({
+  contracts: Schema.Array(Schema.Struct({ files: Texts, owner: Schema.String })),
+  parts: Schema.Array(
+    Schema.Struct({ id: Schema.String, scope: Texts, tests: Schema.Struct({ files: Texts }) }),
+  ),
+});
+
 const Place = Schema.Struct({ commit: Schema.String, file: Schema.String, line: Schema.Number });
 const Finding = Schema.Struct({
   id: Schema.String,
@@ -54,6 +62,7 @@ const Finding = Schema.Struct({
   origin: Schema.optional(Place),
   scope: Texts,
   affected: Texts,
+  private: Schema.optional(Schema.Struct({ file: Schema.String, names: Schema.optional(Texts) })),
   check: Texts,
   tampered: Schema.optional(
     Schema.Array(
@@ -83,9 +92,11 @@ export const Decision = Schema.Struct({
   headCommit: Schema.String,
   scanner: Schema.String,
   policy: Schema.String,
+  plan: Schema.optional(Schema.String),
   owner: Schema.String,
   behavior: Schema.String,
   owners: Schema.Record(Schema.String, Schema.Number),
+  waiting: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   tasks: Schema.Array(Finding),
   closed: Schema.Array(Schema.Struct(pair)),
   changed: Schema.Array(
@@ -155,12 +166,12 @@ const decode = Schema.decodeUnknownSync(Decision);
 
 /**
  * Alchemi run once on the commit `head` in `cwd`, in the step `name`, in `pool`'s places if given. `review` says how:
- * `settings`, the `base` every run of the work is measured from, `owner`, `origins`, `since`, and `upstream`, the base
- * branch, whose own later commits don't count once they're merged in. `prior` is the decision before, whose findings it
- * follows. It needs no lock on the worktree, as it reads commits alone.
+ * `settings`, the `base` every run of the work is measured from, `owner`, `origins`, `since`, the `plan` of a team's
+ * parts, and `upstream`, the base branch, whose own later commits don't count once they're merged in. `prior` is the
+ * decision before, whose findings it follows. It needs no lock on the worktree, as it reads commits alone.
  */
 export function reviewOnce(name, { cwd, head, review, prior, pool }) {
-  const { settings, base, owner, origins, upstream } = review;
+  const { settings, base, owner, origins, plan, upstream } = review;
   const ran = T3.step.try(
     name,
     { returns: Said },
@@ -177,7 +188,7 @@ export function reviewOnce(name, { cwd, head, review, prior, pool }) {
       }
       const answered = await runAlchemi({
         binary: settings.binary ?? "alchemi",
-        args: gateArguments({ settings, base, head, owner, origins, since, prior }),
+        args: gateArguments({ settings, base, head, owner, origins, since, plan, prior }),
         input: prior ? JSON.stringify(prior) : undefined,
         cwd,
         timeoutMs: reviewTimeoutMs(settings),

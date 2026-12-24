@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // A stand-in for `alchemi gate`, for the tests alone: the fork's CI has no Alchemi. It answers as the real one does
-// (its docs/gate.md) for three rules a line of code can show, reading commits with git and nothing else. The engine's
-// test runs on the real one too, with ALCHEMI_BIN naming it, so the two can't drift apart unseen.
+// (its docs/gate.md) for three rules a line of code can show and its three for a team's plan, reading commits with git
+// and nothing else. The engine's test runs on the real one too, with ALCHEMI_BIN naming it, so the two can't drift
+// apart unseen.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 const RULES = {
   "alchemi.security.dynamic-code": {
@@ -66,20 +68,89 @@ const filesAt = (commit) =>
     .split("\n")
     .filter((file) => file.endsWith(".ts"));
 const textOf = (commit, file) => git("show", `${commit}:${file}`);
+
+// The plan of a team: whose scope a file is in, and the contract that names it.
+const planned = asked.plan !== undefined;
+const plan = planned ? JSON.parse(asked.plan) : { contracts: [], parts: [] };
+if (planned && plan.parts.length === 0) fail("the plan has no parts");
+const under = (file, paths) =>
+  paths.some((path) => file === path || file.startsWith(`${path.replace(/\/$/, "")}/`));
+const holder = (file) => plan.parts.find(({ scope }) => under(file, scope))?.id;
+const contractOf = (file) => plan.contracts.find(({ files }) => under(file, files));
+const isPart = (owner) => plan.parts.some(({ id }) => id === owner);
+// What breaks the plan, with who has to act on it: `null` for a file no part has to write.
+const unplanned = ({ file, text, to }, lines) => {
+  if (!planned) return [];
+  if (to !== null) {
+    const theirs = holder(to);
+    if (theirs === undefined || theirs === holder(file) || contractOf(to) !== undefined) return [];
+    // On its author's own branch such an import can lead nowhere yet.
+    if (!lines.some((one) => one.file === to)) return [];
+    const says = {
+      title: "An import reaches into another part",
+      evidence: `This leads to ${to}, which belongs to \`${theirs}\`. No contract names it.`,
+      action: "Use a contract of that part. If none fits, say so instead of using this file.",
+    };
+    return [{ rule: "parts.private-import", owner: holder(file), says, private: { file: to } }];
+  }
+  const contract = contractOf(file);
+  const placeholder = /"not implemented"/;
+  if (placeholder.test(text)) {
+    const owner = contract === undefined ? holder(file) : contract.owner;
+    const evidence = "This code still says that it is not implemented.";
+    const says = isPart(owner)
+      ? {
+          title: `Code that \`${owner}\` has to write is still a placeholder`,
+          evidence,
+          action: "Implement it. Keep the names that the other parts rely on.",
+        }
+      : {
+          title: "Nobody finished a placeholder",
+          evidence,
+          action:
+            "No part has to write this file, so implement it here. Keep the names that the parts rely on.",
+        };
+    return [{ rule: "parts.open-stub", owner: isPart(owner) ? owner : null, says }];
+  }
+  if (!text.startsWith("export ") || !isPart(contract?.owner)) return [];
+  const { owner } = contract;
+  const written = !lines.some((one) => one.file === file && placeholder.test(one.text));
+  const run = lines.some(
+    (one) => one.to === file && one.file.endsWith(".test.ts") && holder(one.file) === owner,
+  );
+  const says = {
+    title: "The tests of a part never run its contract",
+    evidence: `No test of \`${owner}\` imports this contract, or each one replaces it.`,
+    action: "Add a test that calls the contract itself and checks the result.",
+  };
+  return written && !run ? [{ rule: "parts.untested-contract", owner, says }] : [];
+};
+
 // A finding is its rule, its file and which of that rule's in the file it is.
-const findingsAt = (commit) =>
-  filesAt(commit).flatMap((file) => {
-    const counts = {};
-    return textOf(commit, file)
+const findingsAt = (commit) => {
+  const lines = filesAt(commit).flatMap((file) =>
+    textOf(commit, file)
       .split("\n")
-      .flatMap((text, index) =>
-        Object.entries(RULES).flatMap(([rule, { shows }]) => {
-          if (!shows.test(text)) return [];
-          counts[rule] = (counts[rule] ?? 0) + 1;
-          return [{ key: `${rule}:${file}:${counts[rule]}`, rule, file, line: index + 1 }];
-        }),
-      );
-  });
+      .map((text, index) => {
+        const from = /^import .* from "(\.[^"]+)";$/.exec(text)?.[1] ?? null;
+        const to = from && NodePath.posix.join(NodePath.posix.dirname(file), from);
+        return { file, line: index + 1, text, to };
+      }),
+  );
+  const counts = {};
+  return lines.flatMap((at) =>
+    [
+      ...Object.entries(RULES).flatMap(([rule, { shows, ...says }]) =>
+        shows.test(at.text) ? [{ rule, says }] : [],
+      ),
+      ...unplanned(at, lines),
+    ].map((found) => {
+      const which = `${found.rule}:${at.file}`;
+      counts[which] = (counts[which] ?? 0) + 1;
+      return { key: `${which}:${counts[which]}`, file: at.file, line: at.line, ...found };
+    }),
+  );
+};
 const old = new Set(findingsAt(base).map((one) => one.key));
 const freshAt = (commit) => findingsAt(commit).filter((one) => !old.has(one.key));
 
@@ -94,16 +165,21 @@ const origins = [...named(asked.origin), ...since].map((one) => ({
   keys: new Map(freshAt(one.commit).map((found) => [found.key, found])),
 }));
 const known = since.length === 0 ? new Map() : origins.at(-1).keys;
+const owners = new Set([...origins.map((one) => one.owner), asked.owner]);
+// With each part's commit named, it is the whole: what no part has to write is its owner's then, and waits till then.
+const whole = !isPart(asked.owner) && plan.parts.every(({ id }) => owners.has(id));
 const place = (commit, { file, line }) => ({ commit, file, line });
 const policy = hash("policy");
 const scanner = hash("stand-in");
 
 const taskOf = (found, state = "open") => {
   const origin = origins.find((one) => one.keys.has(found.key));
-  const owner = found.owner ?? origin?.owner ?? asked.owner;
+  const owner =
+    asked.recheck !== undefined || (found.owner === null && whole)
+      ? asked.owner
+      : (found.owner ?? origin?.owner ?? asked.owner);
   const seen = found.seen ?? place(head, found);
   const from = origin === undefined ? seen : place(origin.commit, origin.keys.get(found.key));
-  const { title, evidence, action } = RULES[found.rule];
   return {
     id: hash("finding", owner, found.key),
     site: hash("site", found.key),
@@ -114,13 +190,12 @@ const taskOf = (found, state = "open") => {
     priority: "review",
     file: found.file,
     line: found.line,
-    title,
-    evidence,
-    action,
+    ...found.says,
     seen,
     ...(origin === undefined ? {} : { origin: from }),
     scope: [found.file],
     affected: [],
+    ...(found.private === undefined ? {} : { private: found.private }),
     check: [
       "alchemi",
       "gate",
@@ -136,6 +211,7 @@ const taskOf = (found, state = "open") => {
       "--from",
       from.commit,
       ...asked.protect.flatMap((path) => ["--protect", path]),
+      ...(found.rule.startsWith("parts.") ? ["--plan", asked.plan] : []),
     ],
   };
 };
@@ -151,7 +227,17 @@ const unchecked = reviewed.filter((file) => torn(base, file) && torn(head, file)
 const here = freshAt(head);
 const prior = asked.prior === undefined ? null : JSON.parse(NodeFS.readFileSync(0, "utf8"));
 if (prior !== null && prior.baseCommit !== base) fail("the earlier decision has another base");
-let tasks = here.filter((one) => !known.has(one.key)).map((one) => taskOf(one));
+const waiting = {};
+let tasks = here
+  // A placeholder is no less open for a step before that left it.
+  .filter((one) => !known.has(one.key) || one.rule === "parts.open-stub")
+  .flatMap((one) => {
+    const task = taskOf(one);
+    if (owners.has(task.owner) && (one.owner !== null || whole)) return [task];
+    if (asked.recheck !== undefined) return [task];
+    waiting[task.owner] = (waiting[task.owner] ?? 0) + 1;
+    return [];
+  });
 const moved = here
   .filter((one) => known.has(one.key) && known.get(one.key).line !== one.line)
   .map((one) => {
@@ -159,7 +245,7 @@ const moved = here
     return { id, rule, owner, file, line, change: "moved" };
   });
 const closed = [];
-const follow = (owner, rule, file, line, id, seen, last) => {
+const follow = (owner, rule, file, line, id, seen) => {
   const was = freshAt(seen.commit).find(
     (one) => one.rule === rule && one.file === file && one.line === line,
   );
@@ -178,7 +264,7 @@ const follow = (owner, rule, file, line, id, seen, last) => {
     tasks.push({
       ...taskOf({ ...was, owner, seen }, "refused"),
       id,
-      action: "Restore the named checks, then repair the finding itself.",
+      action: "Restore what the refusal names, then repair the finding itself.",
       tampered: [{ file, ...(gone ? {} : { line }), what: gone ? "was removed" : "lost a test" }],
     });
     return;
@@ -188,17 +274,16 @@ const follow = (owner, rule, file, line, id, seen, last) => {
     rule,
     ruleDigest: hash("rule", rule, scanner, policy),
     owner,
-    before: { ...(last ?? seen), result: "failed" },
+    before: { ...seen, result: "failed" },
     after: { commit: head, result: "passed" },
   });
 };
-const owners = new Set([...origins.map((one) => one.owner), asked.owner]);
 if (asked.recheck !== undefined) {
   const [, rule, file, line] = /^([^:]+):(.+):(\d+)$/.exec(asked.recheck);
   const seen = { commit: commitOf(asked.from), file, line: Number(line) };
   const was = freshAt(seen.commit).find((one) => one.rule === rule && one.file === file);
   tasks = tasks.filter((one) => one.site === hash("site", was?.key));
-  follow(asked.owner, rule, file, seen.line, hash("finding", asked.owner, was?.key), seen, null);
+  follow(asked.owner, rule, file, seen.line, hash("finding", asked.owner, was?.key), seen);
 }
 for (const one of prior?.tasks ?? []) {
   if (!owners.has(one.owner)) continue;
@@ -206,11 +291,7 @@ for (const one of prior?.tasks ?? []) {
   const reachable =
     git("merge-base", one.seen.commit, head).trim() === one.seen.commit || !one.origin;
   const seen = reachable ? one.seen : one.origin;
-  const last =
-    one.state === "open" && reachable
-      ? { commit: prior.headCommit, file: one.file, line: one.line }
-      : null;
-  follow(one.owner, one.rule, seen.file, seen.line, one.id, seen, last);
+  follow(one.owner, one.rule, seen.file, seen.line, one.id, seen);
 }
 
 const accepted = tasks.filter((one) => asked.accept.includes(one.id));
@@ -219,6 +300,7 @@ const advisories = left.filter((one) => one.state === "open" && asked.advisory.i
 const open = left.filter((one) => !advisories.includes(one));
 const refused = open.filter((one) => one.state === "refused");
 const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const later = Object.values(waiting).reduce((sum, n) => sum + n, 0);
 const reason = [
   ...(open.length > refused.length ? [count(open.length - refused.length, "new finding")] : []),
   ...(refused.length > 0
@@ -230,6 +312,7 @@ const reason = [
     : []),
   ...(open.length === 0 ? ["no new findings"] : []),
   ...(closed.length > 0 ? [`${closed.length} closed`] : []),
+  ...(later > 0 ? [`${later} left to other parts`] : []),
 ].join(", ");
 const status = open.length > 0 ? "failed" : unchecked.length > 0 ? "broken" : "passed";
 const decision = {
@@ -240,6 +323,7 @@ const decision = {
   headCommit: head,
   scanner,
   policy,
+  ...(planned ? { plan: hash("plan", plan) } : {}),
   owner: asked.owner,
   behavior: "unverified",
   owners: Object.fromEntries(
@@ -247,6 +331,7 @@ const decision = {
       .toSorted()
       .map((owner) => [owner, open.filter((one) => one.owner === owner).length]),
   ),
+  ...(later === 0 ? {} : { waiting }),
   tasks: open,
   closed,
   changed: moved,

@@ -10,6 +10,7 @@ import * as NodeTest from "node:test";
 
 import {
   LET_THROUGH,
+  agreedOn,
   countsOf,
   detourText,
   evidenceOf,
@@ -96,6 +97,7 @@ NodeTest.test("it is asked about commits and owners, and no value can pass for a
       owner: "integration",
       origins: [{ owner: "ui", commit: HEAD }],
       since: { owner: "origin/base", commit: BASE },
+      plan: { contracts: [], parts: [{ id: "ui", scope: ["src/ui/"], tests: { files: [] } }] },
       prior: decision(),
     }),
     [
@@ -106,6 +108,7 @@ NodeTest.test("it is asked about commits and owners, and no value can pass for a
       "--owner=integration",
       `--origin=ui=${HEAD}`,
       `--since=origin/base=${BASE}`,
+      '--plan={"contracts":[],"parts":[{"id":"ui","scope":["src/ui/"],"tests":{"files":[]}}]}',
       "--exclude=.repos",
       "--advisory=testing.no-import",
       "--protect=--head=evil",
@@ -140,6 +143,37 @@ NodeTest.test("it is asked about commits and owners, and no value can pass for a
   NodeAssert.equal(reviewTimeoutMs({ timeoutMinutes: 999 }), 3_600_000);
 });
 
+NodeTest.test("of a team's plan it is told who writes what and which tests are whose", () => {
+  const plan = {
+    split: true,
+    reason: "the API and the UI are apart",
+    contracts: [
+      { name: "Route", kind: "type", files: ["src/route.ts"], shape: "zz prose", owner: "api" },
+    ],
+    parts: [
+      {
+        id: "api",
+        title: "The API",
+        scope: ["src/api/", "src/route.ts"],
+        provides: ["Route"],
+        uses: [],
+        acceptance: ["zz prose"],
+        tests: { files: ["src/api/api.test.ts"], command: "node --test src/api" },
+      },
+    ],
+  };
+  NodeAssert.deepEqual(agreedOn(plan), {
+    contracts: [{ files: ["src/route.ts"], owner: "api" }],
+    parts: [
+      {
+        id: "api",
+        scope: ["src/api/", "src/route.ts"],
+        tests: { files: ["src/api/api.test.ts"] },
+      },
+    ],
+  });
+});
+
 NodeTest.test("an answer counts only for these commits and when it agrees with its exit", () => {
   const passed = readDecision(ran(0, decision()), at);
   NodeAssert.equal(passed.status, "passed");
@@ -156,6 +190,13 @@ NodeTest.test("an answer counts only for these commits and when it agrees with i
   NodeAssert.equal(
     broken.reason,
     "Alchemi: 1 changed file can't be parsed before or after the change",
+  );
+
+  // What it leaves to a part that has no commit yet is said beside the pass.
+  const left = decision({ waiting: { api: 2, db: 1 } });
+  NodeAssert.equal(
+    readDecision(ran(0, left), at).reason,
+    "Alchemi: no new findings, 3 left to other parts",
   );
 
   for (const [why, one] of [

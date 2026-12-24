@@ -25,8 +25,8 @@ the operator who starts a run sets `alchemi`.
 - **The same program as CI's,** with no shell between, its answer held to a schema, to the commits it was asked about
   and to its own exit. What can't be read is `broken`, and never a pass. `lib/run-checks.mjs` starts it, the one file a
   microVM replaces, and refuses a routed project as it refuses its checks.
-- **The engine matches no finding itself.** It hands over commits by owner and the decision before, and takes back tasks
-  by owner. So one program decides what is new, whose it is and what closed it.
+- **The engine matches no finding itself.** It hands over commits by owner, a team's plan and the decision before, and
+  takes back tasks by owner. So one program decides what is new, whose it is and what closed it.
 - **A finding goes to the thread of the part that owns it,** with no turn of the integrator's. A person is asked where
   the checks would ask one, and may let findings through.
 - **What leaves the run has counts alone:** a question's title, a pull request, a line in `*.jsonl`. The findings stay
@@ -48,6 +48,8 @@ the operator who starts a run sets `alchemi`.
 
 - A part can't pass with a new finding, and the merged branch says whose each one is. A repair has a pair to show for
   it: the commit its check failed on and the one it passes on.
+- A team's parts are held to their plan: to each other's contracts, to the placeholders the scaffold left them and to
+  tests that run what they provide. A plan Alchemi can't read goes back to the planner, as any other does.
 - Each check of a commit costs one more step, for as long as Alchemi needs to read the repository. It takes the same
   places in the zone's pool as the checks.
 - An operator installs `alchemi` on the zone and picks the rules that only report. A new module without a test fails

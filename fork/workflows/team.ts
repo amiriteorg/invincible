@@ -16,6 +16,7 @@ import {
 import {
   CHANGE,
   LET_THROUGH,
+  agreedOn,
   countsOf,
   findingsAsk,
   findingsBrief,
@@ -596,6 +597,7 @@ export default workflow(
                 merged.has(index) ? [{ owner: id, commit: merged.get(index)! }] : [],
               ),
             ],
+            ...(split ? { plan: agreedOn(plan) } : {}),
             upstream: base,
             prior: whole.prior,
           };
@@ -766,6 +768,7 @@ export default workflow(
               alchemi: {
                 settings: settings(),
                 base: baseCommit,
+                plan: agreedOn(plan),
                 prior: ofPart(index, attempt).prior ?? undefined,
               },
             }),

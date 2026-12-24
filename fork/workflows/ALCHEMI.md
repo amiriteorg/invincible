@@ -124,6 +124,26 @@ keeps its id. The run tells Alchemi which commits are whose, and Alchemi says wh
 - **A chain** starts a card only from a commit that passed. With `stack: false`, each card is measured from its own
   start.
 
+### What holds a team to its plan
+
+A team that is split hands Alchemi its plan too: who writes which files, and which tests are whose. None of the plan's
+prose goes along. Three more rules hold the parts to it:
+
+| Rule                      | What fails                                                                                                                                                 | Who is sent it                                                                                           |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `parts.private-import`    | An import of another part's file that no contract names. What the scaffold wrote is open to every part, and so is a file that others imported at the base. | The part that wrote the import.                                                                          |
+| `parts.open-stub`         | Code that still says it isn't implemented, as the scaffold's stubs do.                                                                                     | The part that has to write that file. For one no part has to write, the integrator, once all are merged. |
+| `parts.untested-contract` | A contract that no test of its own part runs, or that each one replaces with a stand-in.                                                                   | The part that owns it.                                                                                   |
+
+- **What others have still to write fails nobody.** A part passes with it, and its card says how much is left to other
+  parts.
+- **The whole can show more than the parts did.** An import of a file that is only on another part's branch leads
+  nowhere until both are merged. It goes to its part then, as every finding on the whole does.
+- **Each rule can be wrong.** Alchemi publishes how often each was, on projects it wasn't tuned on (`docs/arena.md` in
+  its repository). `"advisory": ["parts.open-stub"]` has one report without failing.
+- **A file can stay private after the run.** `alchemi rules boundary` makes a rule of the repository from the findings a
+  person picks.
+
 ## What the run keeps
 
 - **On the run's card:** `alchemi`, the outcome as text. It has the last decision on each part, card or whole, with its
