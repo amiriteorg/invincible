@@ -69,7 +69,9 @@ export default workflow(
     const stack = payload.stack ?? true;
     const total = payload.cards.length;
     const branches: Array<string> = [];
-    let previous: { path: string; branch: string } | null = null;
+    // With `alchemi`, `commit` is the one that passed: whatever reaches the branch after that, nobody checked.
+    type Stand = { path: string; branch: string; commit: string | null };
+    let previous: Stand | null = null;
     // Alchemi's side: the commit the work is measured from, where it stands on each card, and each one's last commit.
     const { alchemi } = payload;
     let from: string | null = null;
@@ -79,7 +81,7 @@ export default workflow(
       const n = index + 1;
       const branch = cardBranch(payload.branchPrefix, run.id, n);
       const path = worktreeOf(run.id, n);
-      const after = stack ? previous : null;
+      const after: Stand | null = stack ? previous : null;
       // One at a time a project, as every workflow makes its worktrees (worktreePool).
       yield* within(
         worktreePool(project),
@@ -93,7 +95,8 @@ export default workflow(
                 await addWorktree({ project, path, branch, base });
                 return true;
               }
-              const commit = await branchHead({ path: after.path, branch: after.branch });
+              const commit =
+                after.commit ?? (await branchHead({ path: after.path, branch: after.branch }));
               if (commit === null) throw new Error(`${after.branch} has no commit to start from`);
               await addWorktreeAt({ project, path, branch, commit });
               return true;
@@ -198,7 +201,7 @@ export default workflow(
         cards.push({ owner: `card-${n}`, commit: verdict.head! });
       }
       branches.push(branch);
-      previous = { path, branch };
+      previous = { path, branch, commit: cards.at(-1)?.commit ?? null };
     }
     return {
       branches,
