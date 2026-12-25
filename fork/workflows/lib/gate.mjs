@@ -239,12 +239,19 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
     // What the checks alone came to, and the findings beside them.
     let own = verdict;
     let tasks = [];
+    // Checks that couldn't run came to nothing: what the run before them passed or showed isn't theirs.
+    const unrun = (reason) => {
+      if (own.status === "passed") tail = "";
+      verdict = broken(tried, reason);
+      own = verdict;
+      tasks = [];
+    };
     // A person may send a round that failed back for another; each round has step names of its own.
     for (let round = 1; ; round += 1) {
       // Read once a round: a person's retry can follow a path that now resolves.
       const worktree = yield* realWorktree(`${prefix}worktree/${round}`, payload.cwd);
       if (worktree.outcome === "failed") {
-        verdict = broken(tried, `the worktree's path can't be resolved: ${worktree.reason}`);
+        unrun(`the worktree's path can't be resolved: ${worktree.reason}`);
       } else if (command === undefined && review === undefined) {
         verdict = broken(tried, "it was given nothing to check: no command, and no Alchemi");
         break;
@@ -257,7 +264,7 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
           : runOnce(`${prefix}checks/${at}`, { cwd, command, timeoutMs, pool, secretsOf });
         tried += 1;
         if (ran.outcome === "failed") {
-          verdict = broken(tried, `the checks step failed: ${ran.reason}`);
+          unrun(`the checks step failed: ${ran.reason}`);
           break;
         }
         spent += ran.value.durationMs ?? 0;

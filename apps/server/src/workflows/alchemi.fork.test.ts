@@ -976,6 +976,39 @@ describe("Alchemi in the checks gate", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  it.live("checks that can't run show no finding of the run before them", () =>
+    Effect.gen(function* () {
+      const { runtime, threadOn } = yield* setup(() => undefined);
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { on } = threadOn(module("src/ui", BAD));
+        const { runId, asked } = yield* askedAt(
+          "checks-gate",
+          "away",
+          { ...on, command: "true", attempts: 1, alchemi: { ...USED_HERE, base: "origin/main" } },
+          "after/1",
+        );
+        const known = ["retry", "let them through", "give up"];
+        assert.deepStrictEqual(asked.choices, known);
+        // Its worktree is gone when a person has it go again, so nobody can say what is found there now.
+        NodeFS.renameSync(on.cwd, `${on.cwd}-away`);
+        yield* workflows.answer(runId, "after/1", { choice: "retry" });
+        const unread = yield* questionAt(runId, "after/2");
+        assert.include(unread.title, "the worktree's path can't be resolved");
+        assert.deepStrictEqual(unread.choices, ["retry", "give up"]);
+        assert.isUndefined(unread.data);
+        NodeFS.renameSync(`${on.cwd}-away`, on.cwd);
+        yield* workflows.answer(runId, "after/2", { choice: "retry" });
+        const back = yield* questionAt(runId, "after/3");
+        assert.deepStrictEqual(back.choices, known);
+        assert.include(back.data!.body, `${EVAL} at src/ui.ts:1`);
+        const ended = yield* answered(runId, "after/3", "let them through");
+        const result = yield* decodeResult(ended.result);
+        assert.equal(result.status, "passed", result.reason);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.live("with no command Alchemi alone is the gate, and a person may let a finding through", () =>
     Effect.gen(function* () {
       const secret = "synthetic-9d2f7c41ab";
