@@ -1,0 +1,55 @@
+name: Alchemi
+
+# Alchemi's review of every pull request (https://github.com/amiriteorg/alchemi): what a change adds in findings to its merge
+# base. It reads two commits, runs nothing of the repository's and posts nothing: the result is this check, its summary and up
+# to ten annotations. `alchemi-flow pre-pr` (fork/AGENTS.md) says the same before the pull request is opened.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+# No rights at all: the repository is public, and nothing here writes.
+permissions: {}
+
+concurrency:
+  group: alchemi-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Alchemi
+    # Upstream's daily sync is left out: its findings are upstream's to fix, and a red check would keep a clean merge from
+    # landing by itself. A fork's branch named alike is reviewed.
+    if: >-
+      ${{ !(startsWith(github.head_ref, 'upstream-sync/') &&
+      github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # With git and no token: actions/checkout fails here once it has to remove its own (.repos/ has submodules without a
+      # URL). Alchemi reads two commits and fetches nothing itself, so their files come first: the head's with the checkout,
+      # then what differs in the merge base. .repos/ stays on GitHub, and the review leaves it out.
+      - name: Fetch both commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git fetch -q --no-tags origin "$BASE" "$HEAD"
+          git checkout -q --detach "$HEAD"
+          git diff --shortstat "$(git merge-base "$BASE" "$HEAD")" "$HEAD" -- ':!.repos'
+
+      - name: Compare the pull request with its merge base
+        uses: amiriteorg/alchemi/packages/alchemi-action@17d723823785a82b6422f249d25aa4821c1559b2
+        with:
+          publish: "false"
+          paused: ${{ vars.ALCHEMI_PAUSED || 'false' }}
+          large-snapshot: "true"
+          # Upstream's copies of other projects, and its one generated file over 2 MiB.
+          exclude: |
+            .repos
+            packages/effect-codex-app-server/src/_generated/schema.gen.ts

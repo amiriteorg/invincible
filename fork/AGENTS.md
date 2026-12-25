@@ -61,6 +61,11 @@ still applies. Where it and this file differ, this file wins. The bar is the own
   `node --test`, and type-checks `fork/workflows/` against the server's own types. That run, not the test line of
   `vp run check:changed`, proves a fork test. It needs a clean tree, upstream's main (`git fetch --no-tags upstream
   main`) and the repository's dependencies (`vp i`), whose compiler the type-check runs.
+- **Alchemi reads a change before it is a pull request.** Commit, fetch `origin`, then run `alchemi-flow pre-pr --base
+  main --exclude .repos --exclude packages/effect-codex-app-server/src/_generated/schema.gen.ts --large-snapshot`: the
+  comparison `.github/workflows/alchemi.yml` makes on GitHub. Fix what it finds, or say in the pull request why it
+  stays. A finding is a lead to look at, and a clean review proves no behaviour: the tests do. Nobody has read the two
+  excluded paths, so name a change to them.
 - **A server change also builds, and the bundle is looked through.** Without `INVAPP_BUILD_HOST`, `--check` builds
   nothing, but CI's Fork job builds a bundle and runs `fork/check-dist.mjs` over it. No rebrand touches a file under a
   `fork/` folder (`isRebranded`, `fork/rebrand.ts`), so a `T3CODE_*` name there reaches the bundle as it is and fails
