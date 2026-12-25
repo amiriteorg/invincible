@@ -155,7 +155,8 @@ prose goes along. Three more rules hold the parts to it:
 - **What others have still to write fails nobody.** A part passes with it, and its card says how much is left to other
   parts.
 - **The whole can show more than the parts did.** An import of a file that is only on another part's branch leads
-  nowhere until both are merged. It goes to its part then, as every finding on the whole does.
+  nowhere until both are merged. It goes to its part then, as every finding on the whole does. It closes once the part
+  no longer has that import, and not because the part's own branch lacks the file.
 - **Each rule can be wrong.** Alchemi publishes how often each was, on projects it wasn't tuned on (`docs/arena.md` in
   its repository). `"advisory": ["parts.open-stub"]` has one report without failing.
 - **A file can stay private after the run.** `alchemi rules boundary` makes a rule of the repository from the findings a

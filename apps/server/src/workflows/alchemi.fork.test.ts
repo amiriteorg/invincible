@@ -300,6 +300,7 @@ const Reviewed = Schema.Struct({
     status: Schema.String,
     decision: Schema.NullOr(
       Schema.Struct({
+        headCommit: Schema.String,
         plan: Schema.optional(Schema.String),
         owners: Schema.Record(Schema.String, Schema.Number),
         waiting: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
@@ -1453,7 +1454,8 @@ describe("Alchemi in the checks gate", () => {
 
   it.live("what only the parts merged together show goes to the one who has to act on it", () =>
     Effect.gen(function* () {
-      const { home, project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+      const reaching = using("../db/db.ts", "db");
+      const { home, project, git, briefs, runtime } = yield* setup(({ step, part, commit }) => {
         if (step === "plan") {
           return {
             ...TWO_PARTS,
@@ -1470,16 +1472,19 @@ describe("Alchemi in the checks gate", () => {
         if (step === "scaffold") commit({ ...stub("src/db/store"), ...stub("src/item") });
         if (step === "work") {
           // On its own branch the file it takes isn't there yet.
-          if (part === "api") commit(using("../db/db.ts", "db"));
+          if (part === "api") commit(reaching);
           if (part === "db")
             commit({ ...module("src/db/store", GOOD), ...module("src/db/db", GOOD) });
           return NOTES;
         }
         if (step === "wire") return { summary: "Nothing to wire." };
         if (step === "fix") {
-          commit(using("../db/store.ts", "store"), "through the contract");
+          const text = `// It reads the rows itself.\n${reaching["src/api/api.ts"]}`;
+          commit({ "src/api/api.ts": text }, "a comment");
           return NOTES;
         }
+        if (step === "gate/1/fix/1.1")
+          commit(using("../db/store.ts", "store"), "through the contract");
         if (step === "route/1/integration") commit(module("src/item", GOOD), "the item");
       });
       // It keeps each answer as it was given, to hold what the run made of it against.
@@ -1533,6 +1538,21 @@ describe("Alchemi in the checks gate", () => {
         const toPart = turnAt(briefs, "api", "fix").brief;
         assert.include(toPart, `${PRIVATE} at src/api/api.ts:1`);
         assert.notInclude(toPart, PLACEHOLDER);
+        // The part's own branch still lacks that file, and its gate can tell all the same what repairs the import.
+        const routedRun = turnAt(briefs, "api", "fix").runId;
+        const first = (yield* reviewAt(routedRun, "gate/1/alchemi/1.1")).decision!;
+        const second = (yield* reviewAt(routedRun, "gate/1/alchemi/1.2")).decision!;
+        const { id } = whole.tasks.find((one) => one.owner === "api")!;
+        assert.deepStrictEqual(
+          first.tasks.map((one) => [one.id, one.rule, one.line]),
+          [[id, PRIVATE, 2]],
+        );
+        assert.deepStrictEqual(second.tasks, []);
+        const again = turnAt(briefs, "api", "gate/1/fix/1.1").brief;
+        assert.include(again, `${PRIVATE} at src/api/api.ts:2`);
+        const { check } = first.tasks[0]!;
+        assert.equal(exitOf(project, git, check, first.headCommit), 1);
+        assert.equal(exitOf(project, git, check, second.headCommit), 0);
         const toIntegrator = turnAt(briefs, null, "route/1/integration").brief;
         assert.include(toIntegrator, `${PLACEHOLDER} at src/item.ts:2`);
         assert.notInclude(toIntegrator, PRIVATE);
@@ -1550,12 +1570,12 @@ describe("Alchemi in the checks gate", () => {
           .map((one) => JSON.parse(NodeFS.readFileSync(NodePath.join(home, one), "utf8")));
         const workflows = yield* Workflows.Workflows;
         const kept = [];
-        for (const one of [runId, ...partRuns]) {
+        for (const one of [runId, ...partRuns, routedRun]) {
           for (const { name, result: value } of (yield* workflows.get(one)).steps) {
             if (ofAlchemi(name)) kept.push(yield* decodeKept(value));
           }
         }
-        assert.isAbove(kept.length, 4);
+        assert.isAbove(kept.length, 6);
         for (const { value } of kept) {
           assert.isTrue(
             said.some((one) => NodeUtil.isDeepStrictEqual(one, value.decision)),
