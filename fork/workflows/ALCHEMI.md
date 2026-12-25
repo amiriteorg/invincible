@@ -108,6 +108,9 @@ src/ui/ui.ts:1:const apiKey = "[credential from src/ui/ui.ts:1]";
 It knows the values its credential rule reports in the scripts the work changed, committed or not, also when a test
 runner cut one short. When it can't read them all, none of the output is kept, and the brief says why.
 
+Of a long output only the last 64 KiB are kept, without the line the cut went through, as part of a secret could be left
+in it. When they are all one line, none of it is kept.
+
 ### When the attempts are spent
 
 A part of a team ends failed, and its fresh attempt is told where the findings were. Any other gate asks a person, as it

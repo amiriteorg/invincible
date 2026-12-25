@@ -655,6 +655,17 @@ NodeTest.test(
       const withheld = await runChecks({ ...cat, redact: elsewhere });
       NodeAssert.match(withheld.output, /^The output isn't kept: /);
       NodeAssert.ok(!withheld.output.includes(secret));
+      // Of a long output its end is kept. This one's begins inside the secret, and what is left of that could still be
+      // told: the line goes, and with it all of an output that is one line.
+      const long = (end: string) => {
+        const filled = 64 * 1024 - secret.length / 2 - end.length;
+        const command = `printf %s ${secret}; head -c ${filled} /dev/zero | tr '\\0' x; printf '${end.replace("\n", "\\n")}'`;
+        return runChecks({ ...cat, command, redact });
+      };
+      NodeAssert.equal((await long("\nlast")).output, "last");
+      const line = (await long("")).output;
+      NodeAssert.match(line, /^The output isn't kept: its last 64 KiB are one line/);
+      NodeAssert.ok(!line.includes(secret.slice(secret.length / 2)));
     } finally {
       NodeFS.rmSync(one.dir, { recursive: true, force: true });
     }
