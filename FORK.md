@@ -1013,6 +1013,12 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
+- **Alchemi's checks in the VM.** With `scratch` in `vm.conf`, a VM gets a folder in memory and, read-only, root's
+  statement about it: the digest of its image, which no image can hold, whether it has a network, and where its Node and
+  Python are. Alchemi, in the image, then runs the project's code right there, each stage with a folder, limits and an
+  end of its own (`--sandbox-backend enclosing-vm`), so nothing in the VM needs Docker or a way out. A VM whose statement
+  no longer holds is made again. Left out, as by default, a VM has neither. No workflow asks for such a check yet: they
+  wait for sandbox step 4, as the checks gate does.
 - **The route.** Root's `/etc/invz-<zone>/vm-route.json` sends projects' agents there: `{"client", "socket", "routes":
   [{"project", "argv", "env", "pass", "terminals", "mcp", "gitAllow"}]}`, each project named by its real path and its repository its own
   `.git`, a folder (never a link, nor a file naming another's), and no two routes' folders one inside another. The zone's unit names it in `INVAPP_VM_ROUTE`; with none, every agent runs

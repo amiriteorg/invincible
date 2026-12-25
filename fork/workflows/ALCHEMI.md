@@ -183,7 +183,8 @@ credentials Alchemi knows.
   writes in its own thread is not cleaned.
 - **`prior` belongs to one base.** Work that moved to another base starts without it.
 - **A project routed to its microVM is refused,** as its checks are, until they run in the VM
-  ([ADR 5](../adr/0005-vm-route.md)).
+  ([ADR 5](../adr/0005-vm-route.md)). There, a person or an agent can already have Alchemi run the project's code, where
+  root allows for it (`scratch` in [`vm.conf`](../ultra/vm/vm.conf.example)).
 - **It holds against what an agent commits, not against its account.** An agent runs as the server's user, so it could
   reach a binary, a socket or a record outside its worktree.
 - **Bots, `spec`, `triage` and `debate` don't take it.** `spec` and `triage` run their checks through the same gate, so
