@@ -118,8 +118,8 @@ does for a command that still fails, with up to 20 findings in the question's bo
 there is one more answer: **let them through**. It covers the findings the question shows. Any others stay open, go
 through another round and come in the next question. The run's record keeps each as let through by a person.
 
-The question's title holds counts alone, as it can go on to a push notification, and so does what a pull request says of
-the checks.
+The question's title can go on to a push notification, so it names no finding. It holds counts or, when Alchemi couldn't
+decide, its reason in one line, which can name a file. What a pull request says of the checks holds counts alone.
 
 ## Who is sent what
 
@@ -136,7 +136,8 @@ keeps its id. The run tells Alchemi which commits are whose, and Alchemi says wh
 
 - **A team** routes a finding to the owner it names, with no turn of the integrator's to decide that. The part repairs
   it in its own worktree, its command and Alchemi run there again, and it is merged again. When the part had repaired it
-  and the merged branch has it back, it is the integrator's.
+  and the merged branch has it back, it is the integrator's. Once the team delivers, a finding goes to the thread that
+  makes the delivery's changes, whoever it names.
 - **The base branch's own later commits** aren't the run's: what a delivery takes in from it fails nothing.
 - **A chain** starts a card only from a commit that passed. With `stack: false`, each card is measured from its own
   start.

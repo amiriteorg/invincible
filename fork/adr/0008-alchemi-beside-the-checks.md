@@ -29,8 +29,9 @@ the operator who starts a run sets `alchemi`.
   takes back tasks by owner. So one program decides what is new, whose it is and what closed it.
 - **A finding goes to the thread of the part that owns it,** with no turn of the integrator's. A person is asked where
   the checks would ask one, and may let findings through.
-- **What leaves the run has counts alone:** a question's title, a pull request, a line in `*.jsonl`. The findings stay
-  in the run, and hold no value from the source.
+- **What leaves the run has counts alone:** a question's title, a pull request, a line in `*.jsonl`. Only when Alchemi
+  couldn't decide does a title give its reason, in one line. The findings stay in the run, and hold no value from the
+  source.
 - **A command's output is cleaned where the command ran,** before the engine sees it, of the credentials that Alchemi
   finds in the work. Output it can't clean isn't kept. In a microVM, then, such a value doesn't leave the machine.
 - **A run without `alchemi` has the steps it had,** so the workflows keep their versions, and a run in progress resumes
