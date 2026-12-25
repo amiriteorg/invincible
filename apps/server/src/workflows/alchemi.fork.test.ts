@@ -85,6 +85,21 @@ const TOO_MANY: Readonly<Record<string, string>> = Object.assign(
   ...Array.from({ length: 21 }, (_, n) => module(`src/m${String(n + 1).padStart(2, "0")}`, BAD)),
 );
 
+/** A workflow that has the place in which a project's worktrees are made, until it is let go. */
+const HOLD = `
+import { worktreePool } from "./lib/worktree.mjs";
+export default T3.workflow(
+  "hold",
+  { version: 1, payload: Schema.Struct({ project: Schema.String }) },
+  ({ project }) =>
+    T3.within(
+      worktreePool(project),
+      { limit: 1 },
+      Effect.asVoid(T3.wait("let go", { returns: Schema.Null })),
+    ),
+);
+`;
+
 interface Turn {
   readonly step: string;
   /** The part's id, for a turn in a part's worktree. */
@@ -961,6 +976,39 @@ describe("Alchemi in the checks gate", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  it.live("checks that can't run show no finding of the run before them", () =>
+    Effect.gen(function* () {
+      const { runtime, threadOn } = yield* setup(() => undefined);
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { on } = threadOn(module("src/ui", BAD));
+        const { runId, asked } = yield* askedAt(
+          "checks-gate",
+          "away",
+          { ...on, command: "true", attempts: 1, alchemi: { ...USED_HERE, base: "origin/main" } },
+          "after/1",
+        );
+        const known = ["retry", "let them through", "give up"];
+        assert.deepStrictEqual(asked.choices, known);
+        // Its worktree is gone when a person has it go again, so nobody can say what is found there now.
+        NodeFS.renameSync(on.cwd, `${on.cwd}-away`);
+        yield* workflows.answer(runId, "after/1", { choice: "retry" });
+        const unread = yield* questionAt(runId, "after/2");
+        assert.include(unread.title, "the worktree's path can't be resolved");
+        assert.deepStrictEqual(unread.choices, ["retry", "give up"]);
+        assert.isUndefined(unread.data);
+        NodeFS.renameSync(`${on.cwd}-away`, on.cwd);
+        yield* workflows.answer(runId, "after/2", { choice: "retry" });
+        const back = yield* questionAt(runId, "after/3");
+        assert.deepStrictEqual(back.choices, known);
+        assert.include(back.data!.body, `${EVAL} at src/ui.ts:1`);
+        const ended = yield* answered(runId, "after/3", "let them through");
+        const result = yield* decodeResult(ended.result);
+        assert.equal(result.status, "passed", result.reason);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.live("with no command Alchemi alone is the gate, and a person may let a finding through", () =>
     Effect.gen(function* () {
       const secret = "synthetic-9d2f7c41ab";
@@ -1074,6 +1122,46 @@ describe("Alchemi in the checks gate", () => {
           briefs.find((one) => one.step === "card/2"),
           "the next card started from work that didn't pass",
         );
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a commit that comes to a card's branch after it passed is in no other card", () =>
+    Effect.gen(function* () {
+      let startsFrom = "";
+      const { home, project, git, runtime } = yield* setup((turn) => {
+        if (turn.step === "card/1") turn.commit(module("src/one", BAD));
+        if (turn.step === "card/2") startsFrom = turn.git("rev-parse", "HEAD");
+      });
+      NodeFS.writeFileSync(NodePath.join(home, "workflows", "hold.ts"), HOLD);
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* askedAt(
+          "chain",
+          "a late commit",
+          { project, cards: [{ task: "One" }, { task: "Two" }], alchemi: USED_HERE },
+          "card/1/gate/after/1",
+        );
+        // While the first card waits for a person, another run takes the place the second card's worktree needs.
+        const holder = yield* workflows.start("hold", { project }, { idempotencyKey: "hold" });
+        yield* workflows.waitFor(holder.runId, (one) => one.detail === "let go");
+        yield* workflows.answer(runId, "card/1/gate/after/1", { choice: "let them through" });
+        const queued = yield* workflows.waitFor(
+          runId,
+          (one) => one.endedAt !== null || String(one.detail).startsWith("queue worktrees:"),
+        );
+        assert.equal(queued.status, "waiting", String(queued.detail));
+        // The first card has passed. A process that its agent left behind could still commit there.
+        const tree = NodePath.join(home, "chain", runId, "1");
+        const passed = git(tree, "rev-parse", "HEAD");
+        git(tree, "commit", "-q", "--allow-empty", "-m", "late");
+        yield* workflows.signal({ runId: holder.runId, wait: "let go" }, null, { id: "let go" });
+        const ended = yield* workflows.waitFor(
+          runId,
+          (one) => one.endedAt !== null || one.status === "paused",
+        );
+        assert.equal(ended.status, "completed", String(ended.detail));
+        assert.equal(startsFrom, passed);
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

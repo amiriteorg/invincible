@@ -2,8 +2,9 @@
 
 [Alchemi](https://github.com/amiriteorg/alchemi) reviews commits by static rules, on this machine. It needs no account,
 key or model, and sends no source anywhere. A workflow started with `alchemi` has it review each commit its checks run
-on, and both have to pass. A new finding fails the gate and goes to the agent whose commits brought it in, as its next
-task. It closes only when the same check passes on a later commit.
+on, and both have to pass. Only a team's scaffold is [reviewed later](#limits), with the parts' work. A new finding
+fails the gate and goes to the agent whose commits brought it in, as its next task. It closes only when the same check
+passes on a later commit.
 
 It is the same program CI runs, started as `alchemi gate`. Its own guide is `docs/gate.md` in its repository.
 
@@ -93,7 +94,7 @@ A repair that only makes the finding go away is refused. The finding comes back 
 
 - a test deleted, skipped or loosened, or its data or settings changed, when the finding is about a test;
 - code moved to where Alchemi can't read it;
-- its settings, or a file under `protect`, changed.
+- its settings, or a file under `protect`, changed to anything but what the base has.
 
 ### Secrets in the output
 
@@ -182,6 +183,8 @@ credentials Alchemi knows.
 
 - **It reads the code and runs none of it.** How the code behaves is for `command` to show.
 - **A pass covers the files it reads.** The outcome says how many of the changed ones that was.
+- **A team's scaffold is first reviewed once the parts are merged.** Its stubs aren't implemented and no test imports
+  them yet, which is what two of the rules fail. Until then its only gate is `scaffoldCommand`.
 - **A repaired secret is still in the branch's history.** The finding closes when the code no longer has it, so rotate
   it.
 - **Only what its rule reports leaves the output:** string literals of JavaScript and TypeScript under a name such as
