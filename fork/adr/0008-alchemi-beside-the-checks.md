@@ -34,6 +34,10 @@ the operator who starts a run sets `alchemi`.
   source.
 - **A command's output is cleaned where the command ran,** before the engine sees it, of the credentials that Alchemi
   finds in the work. Output it can't clean isn't kept. In a microVM, then, such a value doesn't leave the machine.
+- **What runs the project's code takes its VM as the sandbox.** Journeys, examples and test runs need more than a commit
+  to read. The broker gives a VM a folder in memory and root's statement about the VM (`scratch` in `vm.conf`), and
+  Alchemi in the image runs them there, with no Docker in the VM and no way out of it but the zone's. Off until root
+  sets it, and no workflow asks for one yet.
 - **A run without `alchemi` has the steps it had,** so the workflows keep their versions, and a run in progress resumes
   over the upgrade.
 
@@ -45,6 +49,8 @@ the operator who starts a run sets `alchemi`.
   CI's.
 - **Alchemi's MCP server, given to each agent.** An agent can ask it while it works, and may still. A gate has to hold
   when the agent doesn't ask.
+- **Docker, or a VM of its own, in the project's VM** for what runs the code. The VM has no root and no capability, and
+  either would need them.
 - **The review on the pull request alone,** as it was. It needs GitHub, and it comes when the parts' threads have ended.
 
 ## Consequences
@@ -65,3 +71,6 @@ the operator who starts a run sets `alchemi`.
 - An agent runs as the server's user, so nothing here keeps it from a binary or a record outside its worktree.
 - The rules are static. A pass says nothing of how the code behaves.
 - A routed project has no gate at all until checks run in its VM (ADR 5), and so no Alchemi.
+- In its VM, an agent and Alchemi's checks are the same user. So an agent could read what a check expects, or change its
+  files while it runs. A check that has to hold against the agent needs another VM, from the same image.
+- What the broker states was tried with Docker's own runtime, not with Kata.

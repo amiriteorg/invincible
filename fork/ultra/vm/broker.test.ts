@@ -46,6 +46,8 @@ if "--send-limit" in opts:
     broker.SEND_LIMIT = float(opts[opts.index("--send-limit") + 1])
 binds = [int(opts[opts.index("--bind-fails") + 1])] if "--bind-fails" in opts else []
 broker.make_private = lambda path: None
+# As its unit sets it (UMask=): a file the VM's user reads is opened up by the broker, or by no one.
+os.umask(0o077)
 if "--tell-lock-waits" in opts:
     # Said before the wait, once the lock is found held: a test knows the broker waits, with no sleep.
     import fcntl
@@ -2879,6 +2881,100 @@ NodeTest.test(
       try {
         NodeFS.chmodSync(t1.conf, mode);
         await refused(t1, { op: "ensure", project: `${t1.projects}/proj` }, why);
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "with scratch in vm.conf, a VM gets a folder in memory for Alchemi's checks and root's statement about it",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const plain = NodeFS.readFileSync(t1.conf, "utf8");
+      const ask = async (op: string, ...settings: ReadonlyArray<string>) => {
+        NodeFS.writeFileSync(t1.conf, [plain, ...settings, ""].join("\n"));
+        const broker = await t1.start();
+        const { reply } = await talk(t1.socketPath, [line({ op, project })], { end: true });
+        await broker.exits;
+        return reply.vm ?? reply.error;
+      };
+      // What the last VM was made with for Alchemi: its folder in memory, and the statement where Alchemi looks for it.
+      const made = () => {
+        const run = t1.runs().at(-1)!.argv;
+        const values = (flag: string) => run.filter((_, i) => run[i - 1] === flag);
+        const [mount, ...more] = values("--mount").filter((one) => one.includes("alchemi"));
+        NodeAssert.deepEqual(more, []);
+        const file = /^type=bind,source=(.+),target=\/etc\/alchemi\/enclosure\.json,readonly$/.exec(
+          mount ?? "",
+        )?.[1];
+        return {
+          memory: values("--tmpfs"),
+          ...(file && {
+            mode: (NodeFS.statSync(file).mode & 0o777).toString(8),
+            says: JSON.parse(NodeFS.readFileSync(file, "utf8")) as unknown,
+          }),
+        };
+      };
+      const says = {
+        version: 1,
+        image: `sha256:${"0".repeat(64)}`,
+        network: "none",
+        scratch: "/run/alchemi",
+        landlock: true,
+      };
+      NodeAssert.equal(await ask("ensure"), "started");
+      NodeAssert.deepEqual(made(), { memory: [] });
+      // A VM made without it is made again, once.
+      NodeAssert.equal(await ask("ensure", "scratch = 256m"), "started");
+      const memory = ["/run/alchemi:rw,nosuid,nodev,size=256m,mode=1777"];
+      NodeAssert.deepEqual(made(), { memory, mode: "644", says });
+      NodeAssert.equal(await ask("ensure", "scratch = 256m"), "running");
+      // Nor does a VM keep a statement that no longer holds.
+      const more = ["node = /opt/node/bin/node", "python = /usr/bin/python3", "network = invz-t1"];
+      NodeAssert.equal(await ask("ensure", "scratch = 256m", more[0]!), "started");
+      NodeAssert.equal(await ask("ensure", "scratch = 256m", ...more), "started");
+      const [node, python] = ["/opt/node/bin/node", "/usr/bin/python3"];
+      NodeAssert.deepEqual(made(), {
+        memory,
+        mode: "644",
+        says: { ...says, network: "allowlist", node, python },
+      });
+      NodeAssert.equal(await ask("ensure", "scratch = 256m"), "started");
+      NodeAssert.deepEqual(made(), { memory, mode: "644", says });
+      // It goes with the VM, whatever vm.conf says by then.
+      const left = () => NodeFS.readdirSync(NodePath.join(t1.dir, "state")).sort();
+      NodeAssert.equal(await ask("stop"), "stopped");
+      NodeAssert.deepEqual(left(), ["docker", "zone.lock"]);
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "run-fails"), "");
+      NodeAssert.match((await ask("ensure", "scratch = 256m"))!, /^docker run: .*didn't start/);
+      NodeAssert.deepEqual(left(), ["docker", "zone.lock"]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "vm.conf's settings for Alchemi's checks are a size and plain paths, and nothing without the size",
+  ONLY_LINUX,
+  async () => {
+    for (const [settings, why] of [
+      [["scratch = 0"], /vm\.conf: scratch is not one$/],
+      [["scratch = 256m,exec"], /vm\.conf: scratch is not one$/],
+      [["scratch = 256m", "node = node"], /vm\.conf: node is not a plain absolute path$/],
+      [["scratch = 256m", "python = /a/../b"], /vm\.conf: python is not a plain absolute path$/],
+      [["node = /opt/node/bin/node"], /vm\.conf: node says nothing without scratch$/],
+      [["python = /usr/bin/python3"], /vm\.conf: python says nothing without scratch$/],
+    ] as const) {
+      const t1 = zone({ settings: [...settings] });
+      try {
+        await refused(t1, { op: "ensure", project: `${t1.projects}/proj` }, why);
+        NodeAssert.deepEqual(t1.runs(), []);
       } finally {
         t1.done();
       }
