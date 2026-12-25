@@ -93,7 +93,7 @@ A repair that only makes the finding go away is refused. The finding comes back 
 
 - a test deleted, skipped or loosened, or its data or settings changed, when the finding is about a test;
 - code moved to where Alchemi can't read it;
-- its settings, or a file under `protect`, changed.
+- its settings, or a file under `protect`, changed to anything but what the base has.
 
 ### Secrets in the output
 
