@@ -483,18 +483,46 @@ NodeTest.test(
 );
 
 NodeTest.test("a question's title has counts alone, and its body the findings", () => {
-  const values = (ask: ReturnType<typeof findingsAsk>) =>
-    ask.choices.map((one) => (typeof one === "string" ? one : one.value));
+  const values = ({ question }: ReturnType<typeof findingsAsk>) =>
+    question.choices.map((one) => (typeof one === "string" ? one : one.value));
   const tasks = [finding({ file: "src/zz-private.ts" })];
   // A person lets findings through only when nothing else failed: it never passes a failing command.
   NodeAssert.deepEqual(values(findingsAsk(tasks, true)), ["retry", LET_THROUGH, "give up"]);
   NodeAssert.deepEqual(values(findingsAsk(tasks, false)), ["retry", "give up"]);
-  NodeAssert.ok(findingsAsk(tasks, true).data?.body.includes("src/zz-private.ts:4"));
+  NodeAssert.ok(findingsAsk(tasks, true).question.data?.body.includes("src/zz-private.ts:4"));
   // Checks that failed alone ask as they did.
-  NodeAssert.deepEqual(findingsAsk([], false), { choices: ["retry", "give up"] });
-  NodeAssert.deepEqual(findingsAsk([], true), { choices: ["retry", "give up"] });
+  const plain = { shown: [], question: { choices: ["retry", "give up"] } };
+  NodeAssert.deepEqual(findingsAsk([], false), plain);
+  NodeAssert.deepEqual(findingsAsk([], true), plain);
   const read = readDecision(ran(1, decision({ decision: "failed", tasks })), at);
   NodeAssert.equal(read.reason, "Alchemi: 1 new finding");
+});
+
+NodeTest.test("a person lets no finding through that the question didn't show them", () => {
+  const says = (tasks: ReadonlyArray<ReturnType<typeof finding>>) => {
+    const { shown, question } = findingsAsk(tasks, true);
+    const through = question.choices.find((one) => typeof one !== "string");
+    NodeAssert.ok(typeof through === "object");
+    return { shown, body: question.data!.body, through: through.description };
+  };
+  const tasks = Array.from({ length: 25 }, (_, n) => finding({ file: `src/f${n + 1}.ts` }));
+  const many = says(tasks);
+  NodeAssert.deepEqual(many.shown, tasks.slice(0, 20));
+  NodeAssert.ok(many.body.includes("src/f20.ts:4"));
+  NodeAssert.ok(!many.body.includes("src/f21.ts"));
+  NodeAssert.ok(
+    many.body.includes("And 5 more, which come once these are repaired or let through."),
+  );
+  NodeAssert.match(many.through, /^The findings shown stay .*\. The other 5 stay open$/);
+  // Long ones fill it sooner, and the first is there however long it is.
+  const long = (kib: number) =>
+    tasks.map((task) => ({ ...task, evidence: "x".repeat(kib * 1024) }));
+  NodeAssert.equal(says(long(10)).shown.length, 3);
+  NodeAssert.equal(says(long(40)).shown.length, 1);
+  const all = says(tasks.slice(0, 20));
+  NodeAssert.equal(all.shown.length, 20);
+  NodeAssert.ok(!all.body.includes("more, which come"));
+  NodeAssert.match(all.through, /^The findings stay .* its checks$/);
 });
 
 NodeTest.test("a fresh attempt is told where each finding was, and given no check to run", () => {

@@ -111,8 +111,9 @@ runner cut one short. When it can't read them all, none of the output is kept, a
 ### When the attempts are spent
 
 A part of a team ends failed, and its fresh attempt is told where the findings were. Any other gate asks a person, as it
-does for a command that still fails, with the findings in the question's body. When nothing but findings failed, there
-is one more answer: **let them through**. The run goes on, and its record keeps them as let through by a person.
+does for a command that still fails, with up to 20 findings in the question's body. When nothing but findings failed,
+there is one more answer: **let them through**. It covers the findings the question shows. Any others stay open, go
+through another round and come in the next question. The run's record keeps each as let through by a person.
 
 The question's title holds counts alone, as it can go on to a push notification, and so does what a pull request says of
 the checks.

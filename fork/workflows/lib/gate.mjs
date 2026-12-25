@@ -310,20 +310,21 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
         }
         break;
       }
-      // Never done on checks that failed or couldn't run: a person says whether to go again, or lets findings on
-      // passing checks through, and the next round goes as any other with those counted apart.
+      // Never done on checks that failed or couldn't run: a person says whether to go again, or lets the findings it
+      // shows on passing checks through, and the next round goes as any other with those counted apart.
       asked += 1;
+      const { shown, question } = findingsAsk(tasks, own.status === "passed");
       const answer = yield* T3.ask(`${prefix}after/${round}`, {
         kind: "checks",
         title:
           verdict.status === "broken"
             ? `The checks couldn't run (${name}): ${verdict.reason}`
             : `The checks still fail after ${verdict.attempts} attempt${verdict.attempts === 1 ? "" : "s"} (${name}: ${verdict.reason})`,
-        ...findingsAsk(tasks, own.status === "passed"),
+        ...question,
         timeout: "3 days",
       });
       if (Option.isSome(answer) && answer.value.choice === LET_THROUGH) {
-        through.push(...tasks.map((task) => task.id));
+        through.push(...shown.map((task) => task.id));
       } else if (Option.isNone(answer) || answer.value.choice !== "retry") break;
     }
     const final = verdict;
