@@ -528,6 +528,13 @@ export async function branchHead({ path, branch }) {
     : null;
 }
 
+/** Whether `branch` holds `commit` and more: work that came after it. */
+export async function isPast({ path, branch, commit }) {
+  const head = await branchHead({ path, branch });
+  if (head === null || head === commit) return false;
+  return yes(path, ["merge-base", "--is-ancestor", commit, head]);
+}
+
 /** The commit the worktree is on and the tree it holds, both null when it has no commit. */
 export async function headAndTree(path) {
   if (!(await yes(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))) {

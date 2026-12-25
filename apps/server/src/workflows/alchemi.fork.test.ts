@@ -1162,6 +1162,39 @@ describe("Alchemi in the checks gate", () => {
         );
         assert.equal(ended.status, "completed", String(ended.detail));
         assert.equal(startsFrom, passed);
+        // Nor does what a person let through on the first card fail the second, which holds it too.
+        const { decision } = yield* reviewAt(runId, "card/2/gate/alchemi/1.1");
+        assert.deepStrictEqual(decision!.tasks, []);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a commit that comes while a card is reviewed stays on its branch, and only there", () =>
+    Effect.gen(function* () {
+      let startsFrom = "";
+      const { home, project, git, runtime } = yield* setup((turn) => {
+        if (turn.step === "card/1") turn.commit(module("src/one", GOOD));
+        if (turn.step === "card/2") startsFrom = turn.git("rev-parse", "HEAD");
+      });
+      // As the first card's review starts, someone commits in its worktree.
+      const beside = NodePath.join(home, "beside");
+      NodeFS.writeFileSync(
+        beside,
+        `#!/bin/sh\ncase " $* " in *" --owner=card-1 "*) git -c commit.gpgsign=false commit -q --allow-empty -m late;; esac\nexec "${ALCHEMI}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      yield* Effect.gen(function* () {
+        const { runId, result } = yield* run("chain", "beside", {
+          project,
+          cards: [{ task: "One" }, { task: "Two" }],
+          alchemi: { ...USED_HERE, binary: beside },
+        });
+        const { decision } = yield* reviewAt(runId, "card/1/gate/alchemi/1.1");
+        const passed = decision!.headCommit;
+        assert.equal(startsFrom, passed);
+        const [first] = result.branches!;
+        assert.equal(git(project, "log", "-1", "--format=%s", first!), "late");
+        assert.equal(git(project, "rev-parse", `${first}~`), passed);
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

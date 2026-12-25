@@ -17,6 +17,7 @@ import {
   changedFiles,
   currentBranch,
   forkPoint,
+  isPast,
   listFiles,
   mergeHead,
   mergeState,
@@ -833,6 +834,26 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("a branch is past a commit only when it holds that one and more", async () => {
+  const { path, head, git, cleanup } = await integration({ integration: "", part: "the part\n" });
+  try {
+    const at = (commit: string, branch = "team/run") => isPast({ path, branch, commit });
+    const before = git(path, "rev-parse", "HEAD");
+    NodeAssert.equal(await at(before), false, "the commit it is at");
+    NodeAssert.equal(await at(head), false, "one on another branch");
+    git(path, "commit", "-q", "--allow-empty", "-m", "later");
+    const later = git(path, "rev-parse", "HEAD");
+    NodeAssert.equal(await at(before), true);
+    NodeAssert.equal(await at(head), false, "both went on from the same commit");
+    git(path, "checkout", "-q", "--detach");
+    git(path, "branch", "-f", "team/run", before);
+    NodeAssert.equal(await at(later), false, "it is behind");
+    NodeAssert.equal(await at(before, "team/none"), false, "no such branch");
+  } finally {
+    cleanup();
+  }
+});
 
 NodeTest.test(
   "the commits a branch no longer holds are named: a part's merge a reset dropped",
