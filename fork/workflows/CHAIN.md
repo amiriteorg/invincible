@@ -35,8 +35,8 @@ invapp workflow start chain --key <key> --input '{"project":"/…","cards":[{"ta
 - A card that fails, or a worktree that can't be made, pauses the run at that card. The cards after it wait. Resuming
   the run runs that card again; stopping it ends the chain there.
 - With `alchemi`, a card's own findings go back to its thread to repair, and its commits are reviewed up to 3 times.
-  What an earlier card brought in stays that card's. The next card starts from the commit that passed. When findings
-  are still open, the run asks whether to try again, let them through or give up. Giving up ends the chain there, as
-  stopped.
+  What an earlier card brought in stays that card's. The next card starts from the commit that passed. What reaches the
+  card's branch after that commit stays on it, reviewed by nobody, and is in no other card. When findings are still
+  open, the run asks whether to try again, let them through or give up. Giving up ends the chain there, as stopped.
 - The worktrees stay when the run ends, under `<home>/chain/<run>/<n>`, so each card's thread keeps its files. The
   branches stay too. The run returns them in order, with `alchemi`'s outcome and evidence when it ran.

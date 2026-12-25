@@ -16,7 +16,14 @@ import {
 } from "./lib/chain.mjs";
 import { gate } from "./lib/gate.mjs";
 import { readTree } from "./lib/run-checks.mjs";
-import { addWorktree, addWorktreeAt, attach, branchHead, worktreePool } from "./lib/worktree.mjs";
+import {
+  addWorktree,
+  addWorktreeAt,
+  attach,
+  branchHead,
+  isPast,
+  worktreePool,
+} from "./lib/worktree.mjs";
 
 const { workflow, step, stop, agent, title, within } = T3;
 
@@ -189,12 +196,17 @@ export default workflow(
         if (verdict.status !== "passed") {
           return yield* stop(`card ${n} didn't pass: ${verdict.reason}`);
         }
-        // A repair may leave the worktree on another branch: the next card starts from the commit that passed.
+        // A repair may leave the worktree on another branch, so the card's is put at the commit that passed. Later work
+        // that is on it by now stays there: the next card starts from the commit all the same.
         yield* step(
           `card/${n}/passed`,
           { returns: Schema.Boolean },
           Effect.tryPromise({
-            try: () => attach({ path, branch, commit: verdict.head! }).then(() => true),
+            try: async () => {
+              const passed = { path, branch, commit: verdict.head! };
+              if (!(await isPast(passed))) await attach(passed);
+              return true;
+            },
             catch: (error) => `card ${n}'s branch couldn't be put at its commit: ${String(error)}`,
           }),
         );
