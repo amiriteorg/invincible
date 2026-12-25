@@ -1570,17 +1570,18 @@ export default workflow(
         }
         if (head !== null) break;
         asks += 1;
+        const { shown, question } = findingsAsk(open, alone);
         const answer = yield* ask(`checks/after/${batch}`, {
           kind: "checks",
           title:
             last?.status === "broken"
               ? `The team's checks couldn't run: ${last.reason}`
               : `The team's checks still fail after ${round} round${round === 1 ? "" : "s"}: ${last?.reason ?? ""}`,
-          ...findingsAsk(open, alone),
+          ...question,
           timeout: "3 days",
         });
         if (Option.isSome(answer) && answer.value.choice === LET_THROUGH) {
-          letThrough.push(...open.map(({ id }) => id));
+          letThrough.push(...shown.map(({ id }: { id: string }) => id));
         } else if (Option.isNone(answer) || answer.value.choice !== "retry") {
           return yield* finish(last?.status === "broken" ? "broken" : "failed", last?.reason ?? "");
         }

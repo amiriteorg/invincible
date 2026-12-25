@@ -108,14 +108,18 @@ src/ui/ui.ts:1:const apiKey = "[credential from src/ui/ui.ts:1]";
 It knows the values its credential rule reports in the scripts the work changed, committed or not, also when a test
 runner cut one short. When it can't read them all, none of the output is kept, and the brief says why.
 
+Of a long output only the last 64 KiB are kept, without the line the cut went through, as part of a secret could be left
+in it. When they are all one line, none of it is kept.
+
 ### When the attempts are spent
 
 A part of a team ends failed, and its fresh attempt is told where the findings were. Any other gate asks a person, as it
-does for a command that still fails, with the findings in the question's body. When nothing but findings failed, there
-is one more answer: **let them through**. The run goes on, and its record keeps them as let through by a person.
+does for a command that still fails, with up to 20 findings in the question's body. When nothing but findings failed,
+there is one more answer: **let them through**. It covers the findings the question shows. Any others stay open, go
+through another round and come in the next question. The run's record keeps each as let through by a person.
 
-The question's title holds counts alone, as it can go on to a push notification, and so does what a pull request says of
-the checks.
+The question's title can go on to a push notification, so it names no finding. It holds counts or, when Alchemi couldn't
+decide, its reason in one line, which can name a file. What a pull request says of the checks holds counts alone.
 
 ## Who is sent what
 
@@ -132,7 +136,8 @@ keeps its id. The run tells Alchemi which commits are whose, and Alchemi says wh
 
 - **A team** routes a finding to the owner it names, with no turn of the integrator's to decide that. The part repairs
   it in its own worktree, its command and Alchemi run there again, and it is merged again. When the part had repaired it
-  and the merged branch has it back, it is the integrator's.
+  and the merged branch has it back, it is the integrator's. Once the team delivers, a finding goes to the thread that
+  makes the delivery's changes, whoever it names.
 - **The base branch's own later commits** aren't the run's: what a delivery takes in from it fails nothing.
 - **A chain** starts a card only from a commit that passed. With `stack: false`, each card is measured from its own
   start.
@@ -151,7 +156,8 @@ prose goes along. Three more rules hold the parts to it:
 - **What others have still to write fails nobody.** A part passes with it, and its card says how much is left to other
   parts.
 - **The whole can show more than the parts did.** An import of a file that is only on another part's branch leads
-  nowhere until both are merged. It goes to its part then, as every finding on the whole does.
+  nowhere until both are merged. It goes to its part then, as every finding on the whole does. It closes once the part
+  no longer has that import, and not because the part's own branch lacks the file.
 - **Each rule can be wrong.** Alchemi publishes how often each was, on projects it wasn't tuned on (`docs/arena.md` in
   its repository). `"advisory": ["parts.open-stub"]` has one report without failing.
 - **A file can stay private after the run.** `alchemi rules boundary` makes a rule of the repository from the findings a

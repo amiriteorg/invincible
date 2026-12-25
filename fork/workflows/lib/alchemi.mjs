@@ -192,21 +192,24 @@ const findingLines = (task, n, binary) => [
   `   Finding ${task.id}, rule digest ${task.ruleDigest}`,
 ];
 
-/** The findings as text, cut to what one brief holds, the rest counted. */
-export function findingsText(tasks, binary = "alchemi") {
+// The findings that one text holds, and the text: the first in any case, then as many as a brief holds, the rest counted.
+const written = (tasks, binary, then) => {
   const out = [];
   let bytes = 0;
   for (const [index, task] of tasks.entries()) {
     const text = findingLines(task, index + 1, binary).join("\n");
     bytes += Buffer.byteLength(text);
-    if (index > 0 && (index === BRIEF_FINDINGS || bytes > BRIEF_BYTES)) {
-      out.push(`And ${tasks.length - index} more, which come once these are repaired.`);
-      break;
-    }
+    if (index > 0 && (index === BRIEF_FINDINGS || bytes > BRIEF_BYTES)) break;
     out.push(text);
   }
-  return out.join("\n\n");
-}
+  const shown = tasks.slice(0, out.length);
+  const left = tasks.length - shown.length;
+  if (left > 0) out.push(`And ${left} more, which come once these are ${then}.`);
+  return { shown, text: out.join("\n\n") };
+};
+
+/** The findings as text, cut to what one brief holds, the rest counted. */
+export const findingsText = (tasks, binary = "alchemi") => written(tasks, binary, "repaired").text;
 
 /**
  * The brief that hands findings to whoever owns them: each with its place, its rule, a check that shows it, and what
@@ -227,16 +230,22 @@ export function findingsBrief(tasks, { binary, attempt, attempts } = {}) {
 
 /**
  * What a question on failing checks offers and shows: the findings in its body, which stays in the run as its title
- * may not, and, when nothing else failed (`alone`), to let them through.
+ * may not, and, when nothing else failed (`alone`), to let them through. `shown` is what an answer to it can speak for:
+ * a longer list comes in several questions.
  */
 export function findingsAsk(tasks, alone) {
+  const { shown, text } = written(tasks, "alchemi", "repaired or let through");
+  const left = tasks.length - shown.length;
   const letThrough = {
     value: LET_THROUGH,
-    description: "The findings stay in the run's record and no longer fail its checks",
+    description: `The findings${left === 0 ? "" : " shown"} stay in the run's record and no longer fail its checks${left === 0 ? "" : `. The other ${left} stay open`}`,
   };
   return {
-    choices: ["retry", ...(alone && tasks.length > 0 ? [letThrough] : []), "give up"],
-    ...(tasks.length === 0 ? {} : { data: { body: fenced("findings", findingsText(tasks)) } }),
+    shown,
+    question: {
+      choices: ["retry", ...(alone && tasks.length > 0 ? [letThrough] : []), "give up"],
+      ...(tasks.length === 0 ? {} : { data: { body: fenced("findings", text) } }),
+    },
   };
 }
 

@@ -162,9 +162,17 @@ export async function runChecks({ command, cwd, timeoutMs, signal, redact }) {
     return { ...ran, output: output.toString("utf8") };
   const cleaned = await runAlchemi({ ...redact, input: output, cwd, signal });
   if (cleaned.exitCode === 0 && cleaned.stdout !== "") {
-    // What a cut leaves of a value can be too short to know, so the line it cut goes whole.
-    const from = cut ? cleaned.stdout.indexOf("\n") + 1 : 0;
-    return { ...ran, output: cleaned.stdout.slice(from) };
+    if (!cut) return { ...ran, output: cleaned.stdout };
+    // What a cut leaves of a value can be too short to know, so the line it cut goes whole, even when that is all.
+    const end = cleaned.stdout.indexOf("\n");
+    const rest = end === -1 ? "" : cleaned.stdout.slice(end + 1);
+    return {
+      ...ran,
+      output:
+        rest === ""
+          ? "The output isn't kept: its last 64 KiB are one line, and where that was cut a part of a secret could be left.\n"
+          : rest,
+    };
   }
   // It could hold a secret then, so none of it is kept.
   const said = cleaned.stderr.split("\n")[0].replace(/^alchemi: /, "");

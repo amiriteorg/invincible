@@ -79,6 +79,11 @@ const module = (name: string, body: string, only = "") => ({
 });
 const GOOD = "JSON.parse(text)";
 const BAD = "eval(text)";
+/** One finding more than a question shows, each in a file of its own. */
+const TOO_MANY: Readonly<Record<string, string>> = Object.assign(
+  {},
+  ...Array.from({ length: 21 }, (_, n) => module(`src/m${String(n + 1).padStart(2, "0")}`, BAD)),
+);
 
 interface Turn {
   readonly step: string;
@@ -295,6 +300,7 @@ const Reviewed = Schema.Struct({
     status: Schema.String,
     decision: Schema.NullOr(
       Schema.Struct({
+        headCommit: Schema.String,
         plan: Schema.optional(Schema.String),
         owners: Schema.Record(Schema.String, Schema.Number),
         waiting: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
@@ -331,13 +337,12 @@ const Result = Schema.Struct({
   decision: Schema.optional(Schema.Json),
 });
 const decodeResult = Schema.decodeUnknownEffect(Result);
-const decodeAsked = Schema.decodeUnknownEffect(
-  Schema.Struct({
-    title: Schema.String,
-    choices: Schema.Array(Schema.String),
-    data: Schema.optional(Schema.Struct({ body: Schema.String })),
-  }),
-);
+const Asked = Schema.Struct({
+  title: Schema.String,
+  choices: Schema.Array(Schema.String),
+  data: Schema.optional(Schema.Struct({ body: Schema.String })),
+});
+const decodeAsked = Schema.decodeUnknownEffect(Asked);
 
 /** A run taken to its end. One that asks a person anything fails the test, saying which question. */
 const run = (name: string, key: string, input: Schema.Json) =>
@@ -359,18 +364,25 @@ const run = (name: string, key: string, input: Schema.Json) =>
     };
   });
 
-/** A run taken to the question `name`, and what it asks there. */
-const askedAt = (workflow: string, key: string, input: Schema.Json, name: string) =>
+/** What a run asks at the question `name`, once it is there. */
+const questionAt = (runId: string, name: string) =>
   Effect.gen(function* () {
     const workflows = yield* Workflows.Workflows;
-    const { runId } = yield* workflows.start(workflow, input, { idempotencyKey: key });
     const waiting = yield* workflows.waitFor(
       runId,
       (one) => one.endedAt !== null || one.status === "paused" || one.detail === name,
     );
     assert.equal(waiting.detail, name, `${waiting.status}: ${String(waiting.detail)}`);
     const { request } = (yield* workflows.get(runId)).questions.find((one) => one.name === name)!;
-    return { runId, asked: yield* decodeAsked(request) };
+    return yield* decodeAsked(request);
+  });
+
+/** A run taken to the question `name`, and what it asks there. */
+const askedAt = (workflow: string, key: string, input: Schema.Json, name: string) =>
+  Effect.gen(function* () {
+    const workflows = yield* Workflows.Workflows;
+    const { runId } = yield* workflows.start(workflow, input, { idempotencyKey: key });
+    return { runId, asked: yield* questionAt(runId, name) };
   });
 
 /** A person's answer there, and how the run ended with it. */
@@ -382,6 +394,29 @@ const answered = (runId: string, name: string, choice: string) =>
       runId,
       (one) => one.endedAt !== null || one.status === "paused",
     );
+  });
+
+/**
+ * How the run ended once a person let the findings of `TOO_MANY` through: the question `first` shows 20 of them, so the
+ * last takes the question `second`.
+ */
+const letThroughInTurns = (
+  runId: string,
+  asked: typeof Asked.Type,
+  [first, second]: readonly [string, string],
+) =>
+  Effect.gen(function* () {
+    assert.include(asked.title, "Alchemi: 21 new findings");
+    assert.include(asked.data!.body, `${EVAL} at src/m20.ts:1`);
+    assert.include(asked.data!.body, "And 1 more");
+    assert.notInclude(asked.data!.body, "src/m21");
+    const workflows = yield* Workflows.Workflows;
+    yield* workflows.answer(runId, first, { choice: "let them through" });
+    const next = yield* questionAt(runId, second);
+    assert.include(next.title, "Alchemi: 1 new finding");
+    assert.include(next.data!.body, `${EVAL} at src/m21.ts:1`);
+    assert.notInclude(next.data!.body, "src/m20");
+    return yield* answered(runId, second, "let them through");
   });
 
 /** What the run's lines in `file` say of Alchemi, in the server's home, where the loop's numbers are read. */
@@ -904,6 +939,28 @@ describe("Alchemi in the checks gate", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  it.live("a person lets the findings through that a question shows, and no other", () =>
+    Effect.gen(function* () {
+      const { runtime, threadOn } = yield* setup(() => undefined);
+      yield* Effect.gen(function* () {
+        const { runId, asked } = yield* askedAt(
+          "checks-gate",
+          "in turns",
+          {
+            ...threadOn(TOO_MANY).on,
+            attempts: 1,
+            alchemi: { ...USED_HERE, base: "origin/main" },
+          },
+          "after/1",
+        );
+        const ended = yield* letThroughInTurns(runId, asked, ["after/1", "after/2"]);
+        const result = yield* decodeResult(ended.result);
+        assert.equal(result.status, "passed", result.reason);
+        assert.include(result.alchemi ?? "", `- ${EVAL} at src/m21.ts:1, from change`);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.live("with no command Alchemi alone is the gate, and a person may let a finding through", () =>
     Effect.gen(function* () {
       const secret = "synthetic-9d2f7c41ab";
@@ -1081,7 +1138,7 @@ describe("Alchemi in the checks gate", () => {
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
-  it.live("a person may let a finding on the whole through, and the record says they did", () =>
+  it.live("a person may let findings on the whole through, and the record says they did", () =>
     Effect.gen(function* () {
       const { home, project, runtime } = yield* setup(({ step, part, commit }) => {
         if (step === "plan") return TWO_PARTS;
@@ -1090,7 +1147,7 @@ describe("Alchemi in the checks gate", () => {
           return NOTES;
         }
         if (step === "wire") {
-          commit(module("src/app", BAD), "the wiring");
+          commit(TOO_MANY, "the wiring");
           return { summary: "Wired." };
         }
         if (step.startsWith("route/")) commit({ [`${step.replaceAll("/", "-")}.md`]: "Tried.\n" });
@@ -1109,21 +1166,20 @@ describe("Alchemi in the checks gate", () => {
           },
           "checks/after/1",
         );
-        assert.include(asked.title, "Alchemi: 1 new finding");
-        assert.notInclude(asked.title, "src/app.ts");
+        assert.notInclude(asked.title, "src/m01.ts");
         assert.deepStrictEqual(asked.choices, ["retry", "let them through", "give up"]);
-        const ended = yield* answered(runId, "checks/after/1", "let them through");
+        const ended = yield* letThroughInTurns(runId, asked, ["checks/after/1", "checks/after/2"]);
         const result = yield* decodeResult(ended.result);
         assert.equal(result.status, "tested", result.reason);
         assert.deepStrictEqual(result.evidence, []);
         assert.include(
           result.alchemi ?? "",
-          `Let through by a person:\n- ${EVAL} at src/app.ts:1, from integration`,
+          `Let through by a person:\n- ${EVAL} at src/m01.ts:1, from integration`,
         );
         assert.deepStrictEqual(countsIn(home, "team.jsonl")[0]?.alchemi, {
           decision: "passed",
           open: 0,
-          accepted: 1,
+          accepted: 21,
           closed: 0,
         });
       }).pipe(Effect.provide(runtime));
@@ -1398,7 +1454,8 @@ describe("Alchemi in the checks gate", () => {
 
   it.live("what only the parts merged together show goes to the one who has to act on it", () =>
     Effect.gen(function* () {
-      const { home, project, briefs, runtime } = yield* setup(({ step, part, commit }) => {
+      const reaching = using("../db/db.ts", "db");
+      const { home, project, git, briefs, runtime } = yield* setup(({ step, part, commit }) => {
         if (step === "plan") {
           return {
             ...TWO_PARTS,
@@ -1415,16 +1472,19 @@ describe("Alchemi in the checks gate", () => {
         if (step === "scaffold") commit({ ...stub("src/db/store"), ...stub("src/item") });
         if (step === "work") {
           // On its own branch the file it takes isn't there yet.
-          if (part === "api") commit(using("../db/db.ts", "db"));
+          if (part === "api") commit(reaching);
           if (part === "db")
             commit({ ...module("src/db/store", GOOD), ...module("src/db/db", GOOD) });
           return NOTES;
         }
         if (step === "wire") return { summary: "Nothing to wire." };
         if (step === "fix") {
-          commit(using("../db/store.ts", "store"), "through the contract");
+          const text = `// It reads the rows itself.\n${reaching["src/api/api.ts"]}`;
+          commit({ "src/api/api.ts": text }, "a comment");
           return NOTES;
         }
+        if (step === "gate/1/fix/1.1")
+          commit(using("../db/store.ts", "store"), "through the contract");
         if (step === "route/1/integration") commit(module("src/item", GOOD), "the item");
       });
       // It keeps each answer as it was given, to hold what the run made of it against.
@@ -1478,6 +1538,21 @@ describe("Alchemi in the checks gate", () => {
         const toPart = turnAt(briefs, "api", "fix").brief;
         assert.include(toPart, `${PRIVATE} at src/api/api.ts:1`);
         assert.notInclude(toPart, PLACEHOLDER);
+        // The part's own branch still lacks that file, and its gate can tell all the same what repairs the import.
+        const routedRun = turnAt(briefs, "api", "fix").runId;
+        const first = (yield* reviewAt(routedRun, "gate/1/alchemi/1.1")).decision!;
+        const second = (yield* reviewAt(routedRun, "gate/1/alchemi/1.2")).decision!;
+        const { id } = whole.tasks.find((one) => one.owner === "api")!;
+        assert.deepStrictEqual(
+          first.tasks.map((one) => [one.id, one.rule, one.line]),
+          [[id, PRIVATE, 2]],
+        );
+        assert.deepStrictEqual(second.tasks, []);
+        const again = turnAt(briefs, "api", "gate/1/fix/1.1").brief;
+        assert.include(again, `${PRIVATE} at src/api/api.ts:2`);
+        const { check } = first.tasks[0]!;
+        assert.equal(exitOf(project, git, check, first.headCommit), 1);
+        assert.equal(exitOf(project, git, check, second.headCommit), 0);
         const toIntegrator = turnAt(briefs, null, "route/1/integration").brief;
         assert.include(toIntegrator, `${PLACEHOLDER} at src/item.ts:2`);
         assert.notInclude(toIntegrator, PRIVATE);
@@ -1495,12 +1570,12 @@ describe("Alchemi in the checks gate", () => {
           .map((one) => JSON.parse(NodeFS.readFileSync(NodePath.join(home, one), "utf8")));
         const workflows = yield* Workflows.Workflows;
         const kept = [];
-        for (const one of [runId, ...partRuns]) {
+        for (const one of [runId, ...partRuns, routedRun]) {
           for (const { name, result: value } of (yield* workflows.get(one)).steps) {
             if (ofAlchemi(name)) kept.push(yield* decodeKept(value));
           }
         }
-        assert.isAbove(kept.length, 4);
+        assert.isAbove(kept.length, 6);
         for (const { value } of kept) {
           assert.isTrue(
             said.some((one) => NodeUtil.isDeepStrictEqual(one, value.decision)),

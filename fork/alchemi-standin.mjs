@@ -79,11 +79,21 @@ if (command === "redact") {
 const head = commitOf(asked.head);
 if (git("merge-base", base, head).trim() !== base) fail("the head does not descend from the base");
 
-const filesAt = (commit) =>
+// A commit never changes, so each question about one goes to git once.
+const once = (read) => {
+  const known = new Map();
+  return (...args) => {
+    const key = args.join(":");
+    if (!known.has(key)) known.set(key, read(...args));
+    return known.get(key);
+  };
+};
+const filesAt = once((commit) =>
   git("ls-tree", "-r", "--name-only", commit)
     .split("\n")
-    .filter((file) => file.endsWith(".ts"));
-const textOf = (commit, file) => git("show", `${commit}:${file}`);
+    .filter((file) => file.endsWith(".ts")),
+);
+const textOf = once((commit, file) => git("show", `${commit}:${file}`));
 
 // The plan of a team: whose scope a file is in, and the contract that names it.
 const planned = asked.plan !== undefined;
@@ -94,6 +104,8 @@ const under = (file, paths) =>
 const holder = (file) => plan.parts.find(({ scope }) => under(file, scope))?.id;
 const contractOf = (file) => plan.contracts.find(({ files }) => under(file, files));
 const isPart = (owner) => plan.parts.some(({ id }) => id === owner);
+// Files of other parts that earlier findings name: the branch of their owner has none of them, and reads as if it had.
+const away = new Set();
 // What breaks the plan, with who has to act on it: `null` for a file no part has to write.
 const unplanned = ({ file, text, to }, lines) => {
   if (!planned) return [];
@@ -101,7 +113,7 @@ const unplanned = ({ file, text, to }, lines) => {
     const theirs = holder(to);
     if (theirs === undefined || theirs === holder(file) || contractOf(to) !== undefined) return [];
     // On its author's own branch such an import can lead nowhere yet.
-    if (!lines.some((one) => one.file === to)) return [];
+    if (!lines.some((one) => one.file === to) && !away.has(to)) return [];
     const says = {
       title: "An import reaches into another part",
       evidence: `This leads to ${to}, which belongs to \`${theirs}\`. No contract names it.`,
@@ -163,7 +175,7 @@ const findingsAt = (commit) => {
     ].map((found) => {
       const which = `${found.rule}:${at.file}`;
       counts[which] = (counts[which] ?? 0) + 1;
-      return { key: `${which}:${counts[which]}`, file: at.file, line: at.line, ...found };
+      return { key: `${which}:${counts[which]}`, ...at, ...found };
     }),
   );
 };
@@ -176,7 +188,9 @@ const named = (list) =>
     return { owner, commit: commitOf(revision) };
   });
 const since = asked.since === undefined ? [] : named([asked.since]);
-const origins = [...named(asked.origin), ...since].map((one) => ({
+const rechecks = asked.recheck !== undefined;
+// A recheck's one is no step of the work: a repair is measured from it.
+const origins = [...(rechecks ? [] : named(asked.origin)), ...since].map((one) => ({
   ...one,
   keys: new Map(freshAt(one.commit).map((found) => [found.key, found])),
 }));
@@ -185,17 +199,32 @@ const owners = new Set([...origins.map((one) => one.owner), asked.owner]);
 // With each part's commit named, it is the whole: what no part has to write is its owner's then, and waits till then.
 const whole = !isPart(asked.owner) && plan.parts.every(({ id }) => owners.has(id));
 const place = (commit, { file, line }) => ({ commit, file, line });
+const has = (commit, file) => filesAt(commit).includes(file);
+const builds = (commit) => git("merge-base", commit, head).trim() === commit;
+// Where a commit has the line of a finding that only the file of another part makes one.
+const wrote = (commit, { file, text }) => {
+  const index = has(commit, file) ? textOf(commit, file).split("\n").indexOf(text) : -1;
+  return index === -1 ? undefined : place(commit, { file, line: index + 1 });
+};
 const policy = hash("policy");
 const scanner = hash("stand-in");
 
 const taskOf = (found, state = "open") => {
-  const origin = origins.find((one) => one.keys.has(found.key));
+  const shown = origins.find((one) => one.keys.has(found.key));
   const owner =
-    asked.recheck !== undefined || (found.owner === null && whole)
+    rechecks || (found.owner === null && whole)
       ? asked.owner
-      : (found.owner ?? origin?.owner ?? asked.owner);
+      : (found.owner ?? shown?.owner ?? asked.owner);
   const seen = found.seen ?? place(head, found);
-  const from = origin === undefined ? seen : place(origin.commit, origin.keys.get(found.key));
+  // Its owner's own commit can't show an import into a file that only another part has, so its check names both.
+  const writer = origins.find((one) => one.owner === owner);
+  const written =
+    found.from ??
+    (shown === undefined && found.private !== undefined && writer !== undefined
+      ? wrote(writer.commit, found)
+      : undefined);
+  const origin = written ?? (shown && place(shown.commit, shown.keys.get(found.key)));
+  const from = written === undefined && origin !== undefined ? origin : seen;
   return {
     id: hash("finding", owner, found.key),
     site: hash("site", found.key),
@@ -208,7 +237,7 @@ const taskOf = (found, state = "open") => {
     line: found.line,
     ...found.says,
     seen,
-    ...(origin === undefined ? {} : { origin: from }),
+    ...(origin === undefined ? {} : { origin }),
     scope: [found.file],
     affected: [],
     ...(found.private === undefined ? {} : { private: found.private }),
@@ -226,6 +255,7 @@ const taskOf = (found, state = "open") => {
       `${found.rule}:${from.file}:${from.line}`,
       "--from",
       from.commit,
+      ...(written === undefined ? [] : ["--origin", `${owner}=${written.commit}`]),
       ...asked.protect.flatMap((path) => ["--protect", path]),
       ...(found.rule.startsWith("parts.") ? ["--plan", asked.plan] : []),
     ],
@@ -240,9 +270,23 @@ const torn = (commit, file) =>
   filesAt(commit).includes(file) && /^<{7} /m.test(textOf(commit, file));
 const unchecked = reviewed.filter((file) => torn(base, file) && torn(head, file));
 
-const here = freshAt(head);
 const prior = asked.prior === undefined ? null : JSON.parse(NodeFS.readFileSync(0, "utf8"));
 if (prior !== null && prior.baseCommit !== base) fail("the earlier decision has another base");
+const followed = (prior?.tasks ?? []).filter((one) => owners.has(one.owner));
+const checking = rechecks ? /^([^:]+):(.+):(\d+)$/.exec(asked.recheck) : null;
+const checkedAt =
+  checking && place(commitOf(asked.from), { file: checking[2], line: Number(checking[3]) });
+const at = (list, rule, { file, line }) =>
+  list.find((one) => one.rule === rule && one.file === file && one.line === line);
+for (const [rule, seen] of [
+  ...followed.map((one) => [one.rule, one.seen]),
+  ...(checking ? [[checking[1], checkedAt]] : []),
+]) {
+  if (rule !== "parts.private-import") continue;
+  const file = at(freshAt(seen.commit), rule, seen)?.private.file;
+  if (file !== undefined && !has(head, file)) away.add(file);
+}
+const here = freshAt(head);
 const waiting = {};
 let tasks = here
   // A placeholder is no less open for a step before that left it.
@@ -250,7 +294,7 @@ let tasks = here
   .flatMap((one) => {
     const task = taskOf(one);
     if (owners.has(task.owner) && (one.owner !== null || whole)) return [task];
-    if (asked.recheck !== undefined) return [task];
+    if (rechecks) return [task];
     waiting[task.owner] = (waiting[task.owner] ?? 0) + 1;
     return [];
   });
@@ -261,24 +305,27 @@ const moved = here
     return { id, rule, owner, file, line, change: "moved" };
   });
 const closed = [];
-const follow = (owner, rule, file, line, id, seen) => {
-  const was = freshAt(seen.commit).find(
-    (one) => one.rule === rule && one.file === file && one.line === line,
-  );
-  if (was === undefined) fail(`no new ${rule} finding at ${file}:${line} in ${seen.commit}`);
-  const still = tasks.find((one) => one.owner === owner && one.site === hash("site", was.key));
-  if (still !== undefined) {
-    still.id = id;
-    still.seen = seen;
+const still = new Set();
+// `from` is where a repair is measured from, when the commit that showed the finding isn't this branch's.
+const follow = (owner, rule, id, seen, from) => {
+  const was = at(freshAt(seen.commit), rule, seen);
+  if (was === undefined)
+    fail(`no new ${rule} finding at ${seen.file}:${seen.line} in ${seen.commit}`);
+  const task = tasks.find((one) => one.owner === owner && one.site === hash("site", was.key));
+  if (task !== undefined) {
+    const { file, line } = task;
+    Object.assign(task, taskOf({ ...was, file, line, owner, seen, from }), { id });
+    still.add(task);
     return;
   }
+  const { commit, file, line } = from ?? seen;
   const tests = (text) => [...text.matchAll(/\btest(?:\.only)?\(/g)].length;
   const about = file.endsWith(".test.ts");
-  const gone = about && !filesAt(head).includes(file);
-  const fewer = about && !gone && tests(textOf(head, file)) < tests(textOf(seen.commit, file));
+  const gone = about && !has(head, file);
+  const fewer = about && !gone && tests(textOf(head, file)) < tests(textOf(commit, file));
   if (gone || fewer) {
     tasks.push({
-      ...taskOf({ ...was, owner, seen }, "refused"),
+      ...taskOf({ ...was, owner, seen, from }, "refused"),
       id,
       action: "Restore what the refusal names, then repair the finding itself.",
       tampered: [{ file, ...(gone ? {} : { line }), what: gone ? "was removed" : "lost a test" }],
@@ -294,21 +341,26 @@ const follow = (owner, rule, file, line, id, seen) => {
     after: { commit: head, result: "passed" },
   });
 };
-if (asked.recheck !== undefined) {
-  const [, rule, file, line] = /^([^:]+):(.+):(\d+)$/.exec(asked.recheck);
-  const seen = { commit: commitOf(asked.from), file, line: Number(line) };
-  const was = freshAt(seen.commit).find((one) => one.rule === rule && one.file === file);
+if (checking !== null) {
+  const [, rule] = checking;
+  const was = at(freshAt(checkedAt.commit), rule, checkedAt);
+  const measured = builds(checkedAt.commit) ? [] : named(asked.origin);
+  const from =
+    measured.length === 0 || was === undefined ? undefined : wrote(measured[0].commit, was);
+  if (measured.length > 0 && from === undefined)
+    fail("the commit of --origin cannot show this finding, so only the parts together can tell");
   tasks = tasks.filter((one) => one.site === hash("site", was?.key));
-  follow(asked.owner, rule, file, seen.line, hash("finding", asked.owner, was?.key), seen);
+  follow(asked.owner, rule, hash("finding", asked.owner, was?.key), checkedAt, from);
 }
-for (const one of prior?.tasks ?? []) {
-  if (!owners.has(one.owner)) continue;
-  // Another branch showed it: this one's own commit of it is where its owner brought it in.
-  const reachable =
-    git("merge-base", one.seen.commit, head).trim() === one.seen.commit || !one.origin;
-  const seen = reachable ? one.seen : one.origin;
-  follow(one.owner, one.rule, seen.file, seen.line, one.id, seen);
+for (const { id, rule, owner, seen, origin } of followed) {
+  // Another branch showed it. This one's own commit of it counts then, and both do if that one lacks the file it names.
+  const own = origin !== undefined && !builds(seen.commit);
+  const file = own ? at(freshAt(origin.commit), rule, origin)?.private?.file : undefined;
+  if (file !== undefined && !has(origin.commit, file)) follow(owner, rule, id, seen, origin);
+  else follow(owner, rule, id, own ? origin : seen);
 }
+// Nobody could check a new one again that this branch doesn't show by itself.
+tasks = tasks.filter((one) => still.has(one) || !away.has(one.private?.file));
 
 const accepted = tasks.filter((one) => asked.accept.includes(one.id));
 const left = tasks.filter((one) => !accepted.includes(one));
