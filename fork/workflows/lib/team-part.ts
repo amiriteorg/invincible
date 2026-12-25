@@ -4,6 +4,8 @@
 // it would be defined twice.
 import * as NodePath from "node:path";
 
+import { Agreed, AlchemiSettings, Decision, Reviewed } from "./alchemi-gate.mjs";
+import { findingsBrief, ledger } from "./alchemi.mjs";
 import { breaker, StallRecord } from "./breaker.mjs";
 import { gate } from "./gate.mjs";
 import { readTree } from "./run-checks.mjs";
@@ -127,6 +129,19 @@ const PartPayload = Schema.Struct({
       stalled: Schema.optional(Schema.String),
     }),
   ),
+  /**
+   * Alchemi beside its own checks (ALCHEMI.md): the run's settings and its base, which every review is measured from,
+   * what the plan says of every part, and the decision it goes on from: the part's last, or the whole's for a fix the
+   * team routes. The part's findings in that one are its to repair.
+   */
+  alchemi: Schema.optional(
+    Schema.Struct({
+      settings: AlchemiSettings,
+      base: Schema.String,
+      plan: Agreed,
+      prior: Schema.optional(Decision),
+    }),
+  ),
   /** The run's time (TEAM.md, "Stalls"): no turn of the part's starts past `deadline`; `cap` is how long it was. */
   clock: Schema.optional(Schema.Struct({ deadline: Schema.Number, cap: Schema.Number })),
   /** Where this attempt's turns stood when its last run ended, for them to count on from there. */
@@ -159,6 +174,8 @@ export const PartResult = Schema.Struct({
   warnings: Schema.Array(Schema.String),
   /** The spend ceiling its thread holds, or null. */
   ceilingUsd: Schema.NullOr(Schema.Number),
+  /** What Alchemi came to in this run of it, when the team's run has it. */
+  alchemi: Schema.optional(Reviewed),
 });
 
 const Scoped = Schema.Struct({
@@ -210,6 +227,29 @@ export default workflow(
     let turns = 0;
     const warnings: Array<string> = [];
     const stall = breaker({ cwd: path, record: payload.stall ?? freshStall() });
+    // Alchemi's side: what the part answers for, from the run's base, with the scaffold's findings the integration's.
+    const { alchemi } = payload;
+    const reviews = ledger(alchemi?.prior);
+    const review = () =>
+      alchemi === undefined
+        ? undefined
+        : {
+            settings: alchemi.settings,
+            base: alchemi.base,
+            plan: alchemi.plan,
+            owner: part.id,
+            prior: reviews.prior,
+            ...(payload.base === alchemi.base
+              ? {}
+              : { since: { owner: "scaffold", commit: payload.base } }),
+          };
+    // Its open findings as a brief, or nothing.
+    const findings = () => {
+      const tasks = (reviews.prior?.tasks ?? []).filter((task) => task.owner === part.id);
+      return tasks.length === 0
+        ? ""
+        : findingsBrief(tasks, { binary: alchemi!.settings.binary ?? "alchemi" });
+    };
     // After each turn the title shows what the part has cost so far, never $0 for what can't be priced.
     const retitle = Effect.gen(function* () {
       turns += 1;
@@ -241,6 +281,7 @@ export default workflow(
         stall: stall.record,
         warnings,
         ceilingUsd: ceiling,
+        ...(alchemi === undefined ? {} : { alchemi: reviews.reviewed }),
       });
     const atCeiling = () =>
       end("stopped", ceilingStop(spentOf(usage === null ? [] : [usage]), ceiling!));
@@ -260,15 +301,17 @@ export default workflow(
         if (line !== null) halt = "stalled";
         return line;
       });
-    // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread, and
-    // asks no person. Its attempts spent, the part ends failed, and the team's fresh retry takes over.
+    // The part's own tests, when the plan names a command for them, and Alchemi, when the run has it: the gate's fix
+    // loop wakes this part's thread, and asks no person. Its attempts spent, the part ends failed, and the team's fresh
+    // retry takes over.
     const checks = (n: number) =>
       gate(
         {
           thread: thread!,
           cwd: path,
-          command: part.tests.command!,
+          command: part.tests.command,
           timeoutMinutes: payload.timeoutMinutes,
+          alchemi: review(),
         },
         {
           runId: run.id,
@@ -376,8 +419,9 @@ export default workflow(
               failures: fix.failures,
               failing: fix.failing ?? "",
               stalled: fix.stalled,
+              findings: findings(),
             })
-          : partFixBrief({ failures: fix.failures });
+          : partFixBrief({ failures: fix.failures, findings: findings() });
       const fixed = yield* agent.try(
         "fix",
         fix.thread === undefined
@@ -433,6 +477,7 @@ export default workflow(
       stopped: string | null;
       fixFailed: boolean;
       warnings: ReadonlyArray<string>;
+      alchemi: typeof Reviewed.Type | null;
     };
     let tested: Tested | null = null;
     let runs = 0;
@@ -441,6 +486,7 @@ export default workflow(
       const ran: Tested = yield* checks(runs);
       tested = ran;
       warnings.push(...ran.warnings);
+      reviews.add(ran.alchemi);
       stall.saw({ checks: failingOf(ran.verdict) });
       yield* retitle;
       return ran;
@@ -455,7 +501,7 @@ export default workflow(
               ran.verdict.reason,
               ran.tail,
             );
-    if (part.tests.command !== undefined) {
+    if (part.tests.command !== undefined || alchemi !== undefined) {
       const ran = yield* test;
       if (ran.verdict.status !== "passed") return yield* failed(ran);
     }

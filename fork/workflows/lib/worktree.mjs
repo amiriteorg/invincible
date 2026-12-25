@@ -502,11 +502,37 @@ export async function currentBranch(path) {
     : null;
 }
 
+/** Where the work checked out in `path` left `ref`, a branch or a commit; null when it names none, or none shared. */
+export async function forkPoint({ path, ref }) {
+  if (!(await yes(path, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) return null;
+  if (!(await yes(path, ["merge-base", ref, "HEAD"]))) return null;
+  return git(path, ["merge-base", ref, "HEAD"]);
+}
+
+/**
+ * The last commit of `ref` that `head` holds, when it is past `base`: where a branch started from `base` took its base
+ * branch in again. Null where it didn't, or there is no such ref.
+ */
+export async function sharedCommit({ path, ref, head, base }) {
+  if (!(await yes(path, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) return null;
+  if (!(await yes(path, ["merge-base", ref, head]))) return null;
+  const shared = await git(path, ["merge-base", ref, head]);
+  const past = shared !== base && (await yes(path, ["merge-base", "--is-ancestor", base, shared]));
+  return past ? shared : null;
+}
+
 /** The commit `branch` points at, or null when there is no such branch. */
 export async function branchHead({ path, branch }) {
   return (await yes(path, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]))
     ? git(path, ["rev-parse", `refs/heads/${branch}^{commit}`])
     : null;
+}
+
+/** Whether `branch` holds `commit` and more: work that came after it. */
+export async function isPast({ path, branch, commit }) {
+  const head = await branchHead({ path, branch });
+  if (head === null || head === commit) return false;
+  return yes(path, ["merge-base", "--is-ancestor", commit, head]);
 }
 
 /** The commit the worktree is on and the tree it holds, both null when it has no commit. */

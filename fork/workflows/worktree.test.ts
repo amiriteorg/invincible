@@ -16,6 +16,8 @@ import {
   branchHead,
   changedFiles,
   currentBranch,
+  forkPoint,
+  isPast,
   listFiles,
   mergeHead,
   mergeState,
@@ -24,6 +26,7 @@ import {
   removeEmptyBranch,
   removeWorktree,
   resetTo,
+  sharedCommit,
   worktreePool,
 } from "./lib/worktree.mjs";
 import { execGit, hostGitEnv, routeOwnerForTests, tooOldForAttributes } from "./lib/host-git.mjs";
@@ -497,6 +500,56 @@ NodeTest.test(
   },
 );
 
+// What a review of a branch measures from (ALCHEMI.md): the commit its work left the base at, and how much of the
+// base's later work a delivery has merged in since, which isn't the branch's to answer for.
+NodeTest.test(
+  "a branch's work starts where it left its base, and what it took in later is the base's",
+  async () => {
+    const { project, git, cleanup } = repository();
+    try {
+      const commit = (file: string) => {
+        NodeFS.writeFileSync(NodePath.join(project, file), `${file}\n`);
+        git(project, "add", file);
+        git(project, "commit", "-qm", file);
+        return git(project, "rev-parse", "HEAD");
+      };
+      const base = git(project, "rev-parse", "HEAD");
+      git(project, "checkout", "-qb", "work");
+      const mine = commit("mine.ts");
+      git(project, "checkout", "-q", "main");
+      const theirs = commit("theirs.ts");
+      const later = commit("later.ts");
+      git(project, "checkout", "-q", "work");
+
+      const path = project;
+      NodeAssert.equal(await forkPoint({ path, ref: "main" }), base);
+      NodeAssert.equal(await forkPoint({ path, ref: base }), base);
+      NodeAssert.equal(await forkPoint({ path, ref: "nowhere" }), null);
+      // The base moved on, and none of it is here: nothing to set apart.
+      const shared = (head: string, ref = "main") => sharedCommit({ path, ref, head, base });
+      NodeAssert.equal(await shared(mine), null);
+      NodeAssert.equal(await shared(mine, "nowhere"), null);
+      // Merged in up to one of its commits, that far is the base's and the rest isn't here.
+      git(project, "merge", "-q", "--no-edit", theirs);
+      const once = git(project, "rev-parse", "HEAD");
+      NodeAssert.equal(await shared(once), theirs);
+      git(project, "merge", "-q", "--no-edit", "main");
+      NodeAssert.equal(await shared(git(project, "rev-parse", "HEAD")), later);
+      // Asked about the commit reviewed, whatever has been merged since.
+      NodeAssert.equal(await shared(once), theirs);
+      NodeAssert.equal(await shared(mine), null);
+
+      // A history that shares nothing with it has no start here.
+      git(project, "checkout", "-q", "--orphan", "apart");
+      git(project, "commit", "-qm", "apart");
+      NodeAssert.equal(await forkPoint({ path, ref: "main" }), null);
+      NodeAssert.equal(await shared(git(project, "rev-parse", "HEAD")), null);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
 NodeTest.test(
   "a failed add leaves a link that was at its path, though it names nothing",
   async () => {
@@ -781,6 +834,26 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("a branch is past a commit only when it holds that one and more", async () => {
+  const { path, head, git, cleanup } = await integration({ integration: "", part: "the part\n" });
+  try {
+    const at = (commit: string, branch = "team/run") => isPast({ path, branch, commit });
+    const before = git(path, "rev-parse", "HEAD");
+    NodeAssert.equal(await at(before), false, "the commit it is at");
+    NodeAssert.equal(await at(head), false, "one on another branch");
+    git(path, "commit", "-q", "--allow-empty", "-m", "later");
+    const later = git(path, "rev-parse", "HEAD");
+    NodeAssert.equal(await at(before), true);
+    NodeAssert.equal(await at(head), false, "both went on from the same commit");
+    git(path, "checkout", "-q", "--detach");
+    git(path, "branch", "-f", "team/run", before);
+    NodeAssert.equal(await at(later), false, "it is behind");
+    NodeAssert.equal(await at(before, "team/none"), false, "no such branch");
+  } finally {
+    cleanup();
+  }
+});
 
 NodeTest.test(
   "the commits a branch no longer holds are named: a part's merge a reset dropped",

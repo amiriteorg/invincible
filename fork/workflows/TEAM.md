@@ -30,6 +30,8 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
     the measurement says otherwise, that is IA, then Claude Code, where the zone has both.
   - **With no default set,** every part has the project's default agent.
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
+- `alchemi`: has Alchemi review the commits of each part and of the whole beside their checks, and sends each finding to
+  the part that brought it in ([ALCHEMI.md](ALCHEMI.md)). `{}` turns it on with its defaults; left out, it doesn't run.
 - `maxParts` (1 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
   (`{ totalUsd?, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part. Less than 1 is refused, and
   so is a `totalUsd` or `partUsd` of $0 or less, or that isn't a finite number (JSON's `1e999` is one), or a `partUsd`
@@ -64,6 +66,12 @@ afterwards, still clean and at the base, and refuses a plan that was made by edi
 - every part's id is letters, digits and `-`, and not `scaffold` or `integration`;
 - every part has an acceptance criterion and a test;
 - every contract has one owner, and a part uses it that doesn't own it.
+
+With `alchemi`, it also has to be a plan that Alchemi can hold the parts to ([ALCHEMI.md](ALCHEMI.md)):
+
+- an id has 100 characters at most, as a finding names a part by it;
+- each file a contract names is a path from the repository's root, and no two owners share one;
+- no path holds a backslash, a colon or a control character.
 
 A plan that fails goes back to the planner once, with the reasons. If it fails again, the run goes on as one part.
 
@@ -102,9 +110,9 @@ its own. A part's run:
   - the agent may change only the contracts this part owns;
   - it commits and doesn't push;
   - a change it needs outside its scope, or to a contract it doesn't own, it doesn't make: it writes it in its notes.
-- runs the gate on the part's own tests, when the plan names a command for them. The gate's fix loop wakes the part's
-  own thread. A part asks no person about its checks: when the fix attempts are spent, it ends failed with its failing
-  output, and the team's fresh retry takes over.
+- runs the gate on the part's own tests, when the plan names a command for them, and has Alchemi review its commits,
+  when the run has it. The gate's fix loop wakes the part's own thread. A part asks no person about its checks: when the
+  fix attempts are spent, it ends failed with its failing output, and the team's fresh retry takes over.
 - reads its tree after the gate's fixes, and sends each problem back to the agent once:
   - changes it left uncommitted, which its head doesn't hold, to commit; a tree still dirty ends the part failed;
   - files changed outside its scope, to undo; any still changed are then recorded for the integrator.
@@ -162,6 +170,10 @@ the team's rounds take their place. A failure is routed:
    failure: the integration takes it, with the checks' output;
 4. then the gate runs again.
 
+With `alchemi`, Alchemi reviews the same head in the same round. Each finding names its owner, so it needs no routing:
+it goes to that part with the part's failures, or to the integrator when the scaffold, the wiring or a merge brought it
+in. A part's finding isn't counted as the integration's. A round where only findings failed skips step 1.
+
 Checks that pass on a tree holding changes, or whose commit moved, go back to the integrator to clean up, as the gate
 sends them, not to routing.
 
@@ -169,7 +181,8 @@ This runs for up to `rounds` rounds. A clean-up, or fixes routed, in the last ro
 nobody is asked about checks that never ran on them; the review's fixes always do.
 
 - **Checks that still fail** become a question to a person, as the gate asks (kind `checks`): retry, for another
-  `rounds`, or give up. Giving up ends the run failed, and its branches stay.
+  `rounds`, or give up. Giving up ends the run failed, and its branches stay. When only findings are left, a third answer
+  lets them through.
 - **Checks that can't run at all** (a missing command, a timeout) ask at once, since no change to the code fixes them.
 - **A conflict** the integrator can't resolve in `rounds` asks too (kind `conflict`).
 
@@ -212,7 +225,8 @@ Every run adds a line to `<T3 home>/team.jsonl`:
 
   A bad split shows up here as conflicts and failures across parts.
 
-- its questions, cost, wall time and outcome.
+- its questions, cost, wall time and outcome;
+- with `alchemi`, its last decision on the whole, and how many findings are open, let through and closed.
 
 `<T3 home>` is the home the server was configured with, which the workflows folder needn't be in (`T3CODE_WORKFLOWS`):
 the engine gives a run's body that home as `run.home`. Its checks' lines go there too (`checks-gate.jsonl`, as the
@@ -228,14 +242,16 @@ All of it is journaled, each with its `Schema`:
 - **Plan:** `{ split, reason, contracts: [{ name, kind, files, shape, owner }], parts: [{ id, title, scope, provides,
   uses, acceptance, tests: { files, command? } }] }`.
 - **Part:** `{ id, state, branch, head, thread, agent, notes: { summary, outOfScope, contractChanges }, outside,
-  usage, failing, reason }`. Its state is `done`, `failed`, `broken`, or `stopped` when a person gave up at a spend
-  question. The team's record keeps each part's rounds and, for a part retried, the attempt that failed.
+  usage, failing, reason, alchemi? }`. Its state is `done`, `failed`, `broken`, or `stopped` when a person gave up at a
+  spend question. The team's record keeps each part's rounds and, for a part retried, the attempt that failed.
 - **Merge:** `{ part, head, conflicted: [file], resolved }`.
 - **Routing:** `{ failures: [{ owner, summary, files }] }`.
 - **Verdict:** the gate's `ChecksResult`.
+- **Decision:** Alchemi's, in a step of its own after each run of the checks, when the run has it.
 - **Result:** `{ status, pr, branch, head, split, parts: [{ id, state, attempts, rounds, agent, cost }], rounds, asks,
-  conflicts, routed: [{ owner, failures }], scopeViolations, cost, reason, warnings }`. Its status is `ready` (a pull
-  request handed over), `tested` (the branch, with `deliver: "branch"`), `failed`, `broken` or `closed`.
+  conflicts, routed: [{ owner, failures }], scopeViolations, cost, reason, warnings, alchemi?, evidence? }`. Its status
+  is `ready` (a pull request handed over), `tested` (the branch, with `deliver: "branch"`), `failed`, `broken` or
+  `closed`.
 
 ## Visibility, questions and spend
 
@@ -243,8 +259,8 @@ All of it is journaled, each with its `Schema`:
   own, such as `Team part 2/4: <title> · <agent> · $0.41`, renamed after each turn, and its state is that run's. Each
   agent's thread opens from its step, as in any workflow.
 - **Questions** come only where bounds run out:
-  - checks still failing after their rounds;
-  - checks that can't run;
+  - checks still failing after their rounds, or findings still open;
+  - checks, or Alchemi, that can't run;
   - a conflict not resolved;
   - a budget spent;
   - a stall;
