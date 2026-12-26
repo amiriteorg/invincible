@@ -6,7 +6,6 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
-  evaluate,
   capture,
   close,
   measure,
@@ -14,6 +13,7 @@ import {
   readConfig,
   SLOTS,
   stage,
+  takeTurn,
   tidy,
   timeLeft,
 } from "./contest.mjs";
@@ -53,9 +53,11 @@ const Prepared = Schema.Struct({
       candidates: Schema.Record(Schema.String, Schema.String),
       rounds: Schema.Number,
       candidateMinutes: Schema.Number,
+      tools: Schema.String,
     }),
   ),
 });
+const Turn = Schema.Struct({ failure: Schema.NullOr(Schema.String), late: Schema.Boolean });
 
 /**
  * A step of the run `runId` of `name` that works outside the engine. The engine lets a step finish once its run is
@@ -135,21 +137,19 @@ export const contest = (name: string, { held = false } = {}) =>
           } catch (error) {
             return { refused: error instanceof Error ? error.message : String(error), begun: null };
           }
-          const { project, run: record, candidates, policy } = readBegun();
+          const { project, run: record, candidates, policy, tools } = readBegun();
           const { rounds, candidateMinutes } = policy;
           const { baseCommit } = record;
           return {
             refused: null,
-            begun: { project, baseCommit, candidates, rounds, candidateMinutes },
+            begun: { project, baseCommit, candidates, rounds, candidateMinutes, tools },
           };
         });
         if (begun === null) return yield* T3.stop(refused ?? "the request couldn't be taken");
         const { project, baseCommit, candidateMinutes } = begun;
-        const evaluator = () => ({
-          tools: readConfig(HOME).tools,
-          adapter: payload.adapter as string,
-        });
+        const evaluator = { tools: begun.tools, adapter: payload.adapter as string };
 
+        let late = false;
         // One that fails keeps its reason and leaves the other's work alone.
         for (const slot of SLOTS) {
           const tree = treeOf(slot);
@@ -162,36 +162,35 @@ export const contest = (name: string, { held = false } = {}) =>
               return null;
             }),
           );
-          const failure = yield* doing(
-            `candidate/${slot}/turn/1`,
-            Schema.NullOr(Schema.String),
-            async (signal) => {
-              const request = { step: "candidate", tree: tree.path, patch: role, baseCommit };
-              const timeoutMs = await timeLeft(evidence, `turn-${slot}`, candidateMinutes);
-              return (await evaluate(evaluator(), request, { timeoutMs, signal })).failure ?? null;
-            },
-          );
+          const turn = yield* doing(`candidate/${slot}/turn/1`, Turn, (signal) => {
+            const request = { step: "candidate", tree: tree.path, patch: role, baseCommit };
+            return takeTurn(evidence, {
+              evaluator,
+              slot,
+              request,
+              minutes: candidateMinutes,
+              signal,
+            });
+          });
+          late = turn.late;
+          if (late) break;
+          const { failure } = turn;
           yield* doing(`candidate/${slot}/captured`, Schema.Array(Schema.String), async () => {
             const kept = await capture(evidence, { slot, role, tree, baseCommit, failure });
             return kept.refused;
           });
         }
 
-        yield* doing("judge/stage", Schema.NullOr(Schema.String), async (signal) => {
-          const timeoutMs = await timeLeft(evidence, "stage", candidateMinutes);
-          const staged = await stage(evidence, {
-            evaluator: evaluator(),
-            begun: readBegun(),
-            work,
-            timeoutMs,
-            signal,
+        if (!late) {
+          yield* doing("judge/stage", Schema.NullOr(Schema.String), async (signal) => {
+            const timeoutMs = await timeLeft(evidence, "stage", candidateMinutes);
+            const input = { evaluator, begun: readBegun(), work, timeoutMs, signal };
+            return (await stage(evidence, input)).failure;
           });
-          return staged.failure;
-        });
-        let late = false;
+        }
         for (let round = 1; round <= begun.rounds && !late; round += 1) {
           late = yield* doing(`judge/round/${round}`, Schema.Boolean, async (signal) => {
-            const input = { evaluator: evaluator(), begun: readBegun(), work, round, signal };
+            const input = { evaluator, begun: readBegun(), work, round, signal };
             return (await measure(evidence, input)).late;
           });
         }

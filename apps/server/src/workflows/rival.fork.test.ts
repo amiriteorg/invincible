@@ -273,8 +273,12 @@ describe("the rival workflow in the engine", () => {
 
   it.live("a contender that fails keeps its reason, and the other is still judged", () =>
     Effect.gen(function* () {
-      const { allow, runtime, payload, manifestOf, branches } = yield* setup();
-      allow('if (asked.patch === "skipped-query") process.exit(7);');
+      const { home, allow, runtime, payload, manifestOf, branches } = yield* setup();
+      // Research is turned off meanwhile too, which is for the next contest and not for this one.
+      allow(`if (asked.patch === "skipped-query") {
+  NodeFS.rmSync(${JSON.stringify(NodePath.join(home, "research.json"))});
+  process.exit(7);
+}`);
       yield* Effect.gen(function* () {
         const { runId } = yield* start(payload);
         const run = yield* ended(runId);

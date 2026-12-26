@@ -157,6 +157,8 @@ test("nothing found is an empty list", () => assert.deepEqual(search(documents, 
 // Nothing of the caller's: no git config, no credential, and no mark of a test runner this was started by.
 const ENVIRONMENT = {
   PATH: process.env.PATH,
+  // The desktop app's own binary runs a script only when told to be Node.
+  ELECTRON_RUN_AS_NODE: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "Fixture",
