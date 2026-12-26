@@ -80,13 +80,18 @@ export const CampaignPayload = checked(
     onFailure: Schema.Literals(["continue", "stop"]).annotate({
       description: "What a contest that fails does to the ones after it.",
     }),
+    nightly: Schema.optional(
+      Schema.Struct({ night: Schema.String, deadline: Schema.Number }),
+    ).annotate({
+      description:
+        "Set by the nightly schedule: its night and when that is over. No contest begins once it is turned off.",
+    }),
   },
   campaignProblems,
 );
 
 const Money = { currency: Schema.String, minor: Schema.Number };
-/** What every campaign of this server shares (lib/campaign.mjs): whose turn it is, and what was held and spent. */
-export const Ledger = Schema.Struct({
+const Ledger = Schema.Struct({
   places: Schema.Array(
     Schema.Struct({
       campaign: Schema.String,
@@ -95,6 +100,8 @@ export const Ledger = Schema.Struct({
       at: Schema.Number,
       deadline: Schema.Number,
       settled: Schema.Boolean,
+      /** Whose switch it goes by, for one of a night's campaign. */
+      nightly: Schema.optional(Schema.NullOr(Schema.String)),
       currency: Schema.NullOr(Schema.String),
       perUsdBp: Schema.NullOr(Schema.Number),
       held: Schema.NullOr(Schema.Number),
@@ -104,6 +111,9 @@ export const Ledger = Schema.Struct({
     }),
   ),
 });
+
+/** What every campaign of this server shares (lib/campaign.mjs): whose turn it is, and what was held and spent. */
+export const LEDGER = T3.store.entry("research/ledger", Ledger);
 
 /** What a campaign came to. A task that never ran is `deferred`, and was measured no more than one that `failed`. */
 export const CampaignResult = Schema.Struct({
@@ -136,4 +146,15 @@ export const CampaignResult = Schema.Struct({
       known: Schema.Boolean,
     }),
   ),
+});
+
+/** Where the nightly campaign is kept in the workflow store. Anything can be put there, so it's checked as it's read. */
+export const NIGHTLY = T3.store.entry("dreamstack/nightly", Schema.Json);
+
+/** A night's report, the same words a person would want of it in the morning. */
+export const NightResult = Schema.Struct({
+  night: Schema.String,
+  summary: Schema.String,
+  /** What the campaign came to, or null when it ended without a result. */
+  campaign: Schema.NullOr(CampaignResult),
 });

@@ -36,8 +36,50 @@ const CAMPAIGN = record({
   },
   onFailure: oneOf(["continue", "stop"]),
 });
-/** What is wrong with a request for a campaign, a line each. */
-export const campaignProblems = (payload) => CAMPAIGN(payload, "");
+const DAY = (value, at) => {
+  const day = typeof value === "string" ? new Date(`${value}T00:00:00Z`) : new Date(NaN);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === value
+    ? []
+    : [`${at} isn't a date such as 2027-01-31`];
+};
+const SCHEDULED = record({ night: DAY, deadline: whole() });
+/** What is wrong with a request for a campaign, a line each. `nightly`, which the schedule sets, may be left out. */
+export const campaignProblems = (payload) => {
+  const { nightly: scheduled, ...rest } = payload ?? {};
+  return [
+    ...(scheduled === undefined ? [] : SCHEDULED(scheduled, "nightly")),
+    ...CAMPAIGN(rest, ""),
+  ];
+};
+
+const NIGHTLY = record({
+  enabled: oneOf([true, false]),
+  timezone: text(64),
+  until: DAY,
+  campaign: (value, at) => CAMPAIGN(value, "").map((problem) => `${at}: ${problem}`),
+});
+/**
+ * Whether the nightly campaign kept in the store may start on `night`, on a server whose clock is in `timezone`: `on`,
+ * `off` where nobody wants one, or `refused`, for one that can't be trusted to be what they want now.
+ */
+export function nightly(value, { night, timezone }) {
+  const refused = (reason) => ({ state: "refused", reason });
+  if (value === null) return { state: "off", reason: "a nightly campaign isn't set up" };
+  if (value.enabled === false) return { state: "off", reason: "nightly campaigns are turned off" };
+  const problems = NIGHTLY(value, "");
+  if (problems.length > 0) return refused(`its setup: ${problems.join("; ")}`);
+  if (value.timezone !== timezone) {
+    return refused(`the server's clock is in ${timezone}, not ${value.timezone}`);
+  }
+  if (night > value.until) return refused(`it was set up until ${value.until}`);
+  return { state: "on", reason: null };
+}
+
+/** Whose switch a night's campaign goes by. Another campaign switched on in its place is no leave for this one. */
+export const switchOf = ({ project, campaign }) => JSON.stringify([project, campaign]);
+/** Whether what the store holds now still lets the campaign `name` (`switchOf`) begin a contest. */
+export const isOn = (value, name) =>
+  value?.enabled === true && value.campaign != null && switchOf(value.campaign) === name;
 
 const two = (value) => String(value).padStart(2, "0");
 /** The night `at` is in, by the day it began, noon to noon on this machine's clock. A night's month is that day's. */
@@ -52,6 +94,18 @@ const KEPT_MS = 70 * 24 * 60 * 60_000;
 const nameOf = (one) => `${one.campaign}/${one.task}`;
 const sum = (values) => values.reduce((total, one) => total + one, 0);
 const costOf = (place) => place.charged ?? place.held ?? 0;
+
+const spentIn = (places, within) =>
+  sum(places.filter((one) => one.night.startsWith(within)).map(costOf));
+/** What is left of `budget` on `night` and in its month, what is held counted as spent; null without a budget. */
+export const leftOf = ({ places }, night, budget) =>
+  budget === null
+    ? null
+    : {
+        currency: budget.currency,
+        nightMinor: Math.max(0, budget.nightMinor - spentIn(places, night)),
+        monthMinor: Math.max(0, budget.monthMinor - spentIn(places, night.slice(0, 7))),
+      };
 
 /** Why a task that may cost up to `bound` can't be paid for, or null. `bound` is null for one that calls no paid model. */
 const unpayable = (places, { night, bound, budget }) => {
@@ -73,6 +127,7 @@ const unpayable = (places, { night, bound, budget }) => {
  */
 export function admitTask(ledger, ask) {
   const { campaign, task, night, at, deadline, contestMinutes, bound, budget } = ask;
+  const { nightly = null } = ask;
   const no = (refused) => ({ ledger, refused, reservation: null });
   const { places } = ledger;
   const before = places.find((one) => one.campaign === campaign && one.task === task);
@@ -94,6 +149,7 @@ export function admitTask(ledger, ask) {
     at,
     deadline: until,
     settled: false,
+    nightly,
     // The rate stays the one it was held at.
     currency: bound === null ? null : budget.currency,
     perUsdBp: bound === null ? null : budget.perUsdBp,
@@ -200,6 +256,68 @@ export const summaryOf = (outcomes) =>
       return `${id}: ${said}${review === null ? "" : `. For you to look at: ${review}`}`;
     })
     .join("\n");
+
+const isWin = (one) => one.winner === "A" || one.winner === "B";
+const stands = (one) => one.standing === "reproduced";
+// What a reader wants first: what held up, ties, what stayed as it was, then all there is no answer for.
+const RANKS = [
+  (one) => isWin(one) && stands(one),
+  isWin,
+  (one) => one.winner === "tie",
+  (one) => one.winner === "baseline",
+  (one) => one.state === "measured",
+  () => true,
+];
+const rankOf = (one) => RANKS.findIndex((fits) => fits(one));
+const spell = ({ currency }, minor) => {
+  const { maximumFractionDigits: digits } = new Intl.NumberFormat("en", {
+    style: "currency",
+    currency,
+  }).resolvedOptions();
+  return `${currency} ${(minor / 10 ** digits).toFixed(digits)}`;
+};
+const lasted = (ms) => {
+  const minutes = Math.round(ms / 60_000);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+};
+/** The one thing worth doing next. */
+const nextOf = (tasks) => {
+  const look = tasks.find((one) => one.review !== null);
+  if (look !== undefined) return `look at ${look.id}: ${look.review}`;
+  const best = tasks.find((one) => isWin(one) && stands(one));
+  if (best !== undefined) {
+    return `read ${best.id}'s change, ${best.evidence}/patches/${best.winner}.patch`;
+  }
+  const waiting = tasks.filter((one) => one.state === "deferred").map((one) => one.id);
+  if (waiting.length > 0) return `ask for ${waiting.join(", ")} again, in a campaign of their own`;
+  const open = tasks.find((one) => one.state !== "measured" || one.winner === "inconclusive");
+  if (open !== undefined) return `run ${open.id} again, or see why it gave no answer`;
+  return "give it new tasks, as nothing here beat the project";
+};
+/** A night's campaign for whoever reads it in the morning, best first, with what it took, what is left and what to do. */
+export function morningOf({ night, tasks, elapsedMs, cost, left }) {
+  const ranked = tasks.toSorted((a, b) => rankOf(a) - rankOf(b));
+  const held = ranked.filter((one) => isWin(one) && stands(one)).length;
+  const paid =
+    cost === null
+      ? "Nothing was paid for"
+      : cost.known
+        ? `It cost ${spell(cost, cost.minor)}`
+        : `It is counted as ${spell(cost, cost.minor)}, as not all of it is known`;
+  const rest =
+    left === null
+      ? ", and paid work is off."
+      : `. ${spell(left, left.nightMinor)} is left for that night and ${spell(left, left.monthMinor)} for its month.`;
+  return [
+    `Night of ${night}: ${held} improvement${held === 1 ? "" : "s"} held up in ${tasks.length} task${tasks.length === 1 ? "" : "s"}.`,
+    ...(ranked.some((one) => one.synthetic)
+      ? ["The times in it were made up, to try this out."]
+      : []),
+    summaryOf(ranked),
+    `It took ${lasted(elapsedMs)}. ${paid}${rest}`,
+    `Next: ${nextOf(ranked)}.`,
+  ].join("\n");
+}
 
 const ENDS_WITHIN_MS = 15_000;
 

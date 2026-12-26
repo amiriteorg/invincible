@@ -16,12 +16,20 @@ import {
   checkAgain,
   chargeOf,
   EMPTY,
+  isOn,
+  leftOf,
+  morningOf,
+  nightly,
   nightOf,
   release,
   settleTask,
   summaryOf,
+  switchOf,
 } from "./lib/campaign.mjs";
 import { claim, digestOf, openRun } from "./lib/evidence.mjs";
+
+// A clock that changes twice a year, wherever this runs.
+process.env.TZ = "Europe/Copenhagen";
 
 const HOUR = 3_600_000;
 // Local times, as a night is the machine's own.
@@ -70,6 +78,8 @@ NodeTest.test("a campaign is one evaluator and up to ten tasks, each with an id 
   NodeAssert.deepEqual(campaignProblems(campaign()), []);
   const many = (count: number) => Array.from({ length: count }, (_, index) => task(`t${index}`));
   NodeAssert.deepEqual(campaignProblems(campaign({ tasks: many(10) })), []);
+  const nightly = { night: "2028-02-29", deadline: 1 };
+  NodeAssert.deepEqual(campaignProblems(campaign({ nightly })), []);
   for (const [over, why] of [
     [{ tasks: [] }, /1 to 10/u],
     [{ tasks: many(11) }, /1 to 10/u],
@@ -82,6 +92,8 @@ NodeTest.test("a campaign is one evaluator and up to ten tasks, each with an id 
     [{ mode: "live" }, /mode/u],
     [{ onFailure: "ask" }, /onFailure/u],
     [{ budget: 5 }, /budget isn't a field/u],
+    [{ nightly: true }, /nightly/u],
+    [{ nightly: { night: "2026-02-29", deadline: 1 } }, /nightly\.night/u],
   ] as const) {
     NodeAssert.match(campaignProblems(campaign(over)).join("; "), why);
   }
@@ -176,6 +188,7 @@ NodeTest.test(
     NodeAssert.equal(nightOf(at(2026, 0, 31, 23)), "2026-01-31");
     NodeAssert.equal(nightOf(at(2026, 1, 1, 7)), "2026-01-31");
     NodeAssert.equal(nightOf(at(2026, 1, 1, 12)), "2026-02-01");
+    NodeAssert.equal(at(2026, 2, 29, 12) - at(2026, 2, 28, 12), 23 * HOUR);
     for (const [month, day] of [
       [2, 28],
       [9, 24],
@@ -232,6 +245,124 @@ NodeTest.test(
     ]);
   },
 );
+
+NodeTest.test(
+  "a night starts only what is switched on, sound, not past its end and on the right clock",
+  () => {
+    const set = {
+      enabled: true,
+      timezone: "Europe/Copenhagen",
+      until: "2027-01-31",
+      campaign: campaign(),
+    };
+    const now = { night: "2026-12-26", timezone: "Europe/Copenhagen" };
+    NodeAssert.deepEqual(nightly(set, now), { state: "on", reason: null });
+    NodeAssert.equal(nightly({ ...set, until: now.night }, now).state, "on");
+    for (const [value, state, why] of [
+      [null, "off", /isn't set up/u],
+      [{ ...set, enabled: false }, "off", /turned off/u],
+      [{ ...set, enabled: "true" }, "refused", /enabled/u],
+      [{ ...set, until: "2026-12-25" }, "refused", /until 2026-12-25/u],
+      [{ ...set, timezone: "UTC" }, "refused", /Europe\/Copenhagen, not UTC/u],
+      [{ ...set, campaign: campaign({ tasks: [] }) }, "refused", /campaign: tasks/u],
+      [{ ...set, until: "2026-99-99" }, "refused", /until isn't a date/u],
+      [{ ...set, until: "2027-02-30" }, "refused", /until isn't a date/u],
+      [
+        { ...set, campaign: campaign({ nightly: { night: now.night, deadline: 1 } }) },
+        "refused",
+        /nightly/u,
+      ],
+      [{ ...set, time: "23:00" }, "refused", /time isn't a field/u],
+      ["on", "refused", /isn't an object/u],
+    ] as const) {
+      const said = nightly(value, now);
+      NodeAssert.equal(said.state, state);
+      NodeAssert.match(said.reason, why);
+    }
+  },
+);
+
+NodeTest.test(
+  "a night's campaign goes by its own switch, not by another's put in its place",
+  () => {
+    const set = { enabled: true, campaign: campaign() };
+    const name = switchOf(set.campaign);
+    NodeAssert.equal(isOn(set, name), true);
+    NodeAssert.equal(isOn({ ...set, campaign: campaign({ tasks: [task("c")] }) }, name), true);
+    for (const other of [
+      null,
+      "on",
+      { enabled: true },
+      { ...set, enabled: false },
+      { ...set, campaign: campaign({ campaign: "other" }) },
+      { ...set, campaign: campaign({ project: "/other" }) },
+    ]) {
+      NodeAssert.equal(isOn(other, name), false);
+    }
+  },
+);
+
+NodeTest.test("the morning report leads with what held up, and ends with one thing to do", () => {
+  const task_ = (id: string, over = {}) => ({
+    ...{ id, state: "measured", reason: null, winner: "B", standing: "reproduced", review: null },
+    ...{ synthetic: false, evidence: `/research/${id}` },
+    ...over,
+  });
+  const night = { night: "2026-12-25", elapsedMs: 5_100_000, cost: null, left: null };
+  const tasks = [
+    task_("late", {
+      state: "deferred",
+      reason: "no time",
+      winner: null,
+      standing: null,
+      evidence: null,
+    }),
+    task_("unsure", { winner: "inconclusive", standing: "final" }),
+    task_("same", { winner: "baseline" }),
+    task_("even", { winner: "tie" }),
+    task_("faster"),
+  ];
+  const lines = morningOf({ ...night, tasks }).split("\n");
+  NodeAssert.deepEqual(lines, [
+    "Night of 2026-12-25: 1 improvement held up in 5 tasks.",
+    "faster: B won, and a fresh run agrees",
+    "even: a tie, and a fresh run agrees",
+    "same: neither beat the project as it is, and a fresh run agrees",
+    "unsure: no decision",
+    "late: deferred, no time",
+    "It took 1 h 25 min. Nothing was paid for, and paid work is off.",
+    "Next: read faster's change, /research/faster/patches/B.patch.",
+  ]);
+  const next = (...some: ReadonlyArray<unknown>) =>
+    morningOf({ ...night, tasks: some })
+      .split("\n")
+      .at(-1);
+  // A person's word comes first, then what held up, what is left and what can't be told.
+  const cut = task_("cut", { standing: "provisional", review: "its fresh run was cut short" });
+  NodeAssert.match(next(...tasks, cut), /look at cut: its fresh run was cut short/u);
+  NodeAssert.match(next(tasks[0], tasks[2]), /ask for late again/u);
+  NodeAssert.match(next(tasks[1], tasks[2]), /run unsure again/u);
+  NodeAssert.match(next(tasks[2]), /new tasks/u);
+  NodeAssert.match(morningOf({ ...night, tasks: [task_("a", { synthetic: true })] }), /made up/u);
+
+  const cost = { currency: "EUR", minor: 135, known: true };
+  const left = { currency: "EUR", nightMinor: 365, monthMinor: 9865 };
+  const paid = (over = {}) => morningOf({ ...night, tasks, cost: { ...cost, ...over }, left });
+  NodeAssert.match(paid(), /It cost EUR 1\.35\. EUR 3\.65 is left for that night and EUR 98\.65/u);
+  NodeAssert.match(paid({ known: false }), /counted as EUR 1\.35, as not all of it is known/u);
+});
+
+NodeTest.test("what is left of a budget is never less than nothing", () => {
+  const { ledger } = admitted(EMPTY, metered());
+  NodeAssert.deepEqual(leftOf(ledger, "2026-01-31", BUDGET), {
+    currency: "EUR",
+    nightMinor: 300,
+    monthMinor: 9800,
+  });
+  const small = { ...BUDGET, nightMinor: 100 };
+  NodeAssert.equal(leftOf(ledger, "2026-01-31", small).nightMinor, 0);
+  NodeAssert.equal(leftOf(ledger, "2026-01-31", null), null);
+});
 
 const home = NodeFS.realpathSync(
   NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-campaign-")),
