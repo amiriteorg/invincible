@@ -1,8 +1,8 @@
 # Research: a contest between two changes
 
 Two candidates change a project, each is measured against the project unchanged, and the result says which is better, or
-that neither is. This is being built in steps, and there is no workflow to start yet. The decisions behind it are in
-[ADR 8](../adr/0008-research-evidence.md).
+that neither is. This is being built in steps: the `rival` workflow runs a contest between two patches that ship with the
+fork, and no agent yet. The decisions behind it are in [ADR 8](../adr/0008-research-evidence.md).
 
 ## What works today
 
@@ -23,7 +23,7 @@ scratch home. Only what a row says was run was run.
 | Spend held before a turn                | Partly, by its code | A run's spend is read before each turn. Only Claude, and invincible-agent through ACP, can hold a ceiling during one ([TEAM.md](TEAM.md)). No paid turn was run             |
 | Spend known afterwards                  | Partly, by its code | A thread that can't be read, or a model with no price, counts as unpriced, never as free                                                                                    |
 
-So a request's `mode` will take only `fixture`: patches that ship with the fork, run by the fork's own tool. A mode that runs an agent's
+So a request's `mode` takes only `fixture`: patches that ship with the fork, run by the fork's own tool. A mode that runs an agent's
 code stays off until a worker that can't reach the evaluator is proven. Nothing else depends on it.
 
 ## A request
@@ -48,6 +48,37 @@ holds. A branch, a tag's id, a commit that would have to be fetched, an unknown 
 installed are each refused, with the reason.
 
 Use a new key for a new request: see "One run for a key" above.
+
+## Start one
+
+It's off until you set it up. No release installs `rival.ts`.
+
+1. Copy `fork/workflows/rival.ts` into the `workflows` folder of the server's home. `lib/` is there already.
+2. Write `research.json` in that home, which only you may be able to change (`chmod 600`). `roots` are the folders a
+   project may be in, `tools` is `fork/research` in a checkout of the fork:
+
+   ```json
+   { "roots": ["/Users/me/research"], "tools": "/Users/me/invincible/fork/research" }
+   ```
+
+3. Make the project, `node fork/research/fixture.mjs --out /Users/me/research/fixture`, and start a run with the path and
+   commit it prints, in the Workflows view or with `invapp workflow start rival --key <key> --input '<request>'`.
+
+A request it can't take ends the run at once, with the reason. Otherwise each candidate gets a worktree and a branch of
+its own from `baseCommit`, and must leave a commit there, with nothing uncommitted, in plain files the adapter lets it
+change. One that doesn't is out with its reason and is never run. The other is still judged.
+
+The evaluator is a process of its own, with copies made from the base and the saved patches. If it crashes, hangs or
+gives an answer that doesn't fit, there is no verdict. A contest still going after two hours ends as `timed_out`.
+
+The run ends with the winner, whether it stands, the reasons, and `evidence`, the folder its report is in:
+`<home>/research/<run id>/`. That stays until you delete it. A cancelled or failed run leaves a report of what it had.
+Afterwards the worktrees go, unless one has work nobody committed, and a branch stays only if it has a commit. Nothing is
+merged, pushed or opened. The times are made up, as in the command below without `--measured`, so a win here shows that
+the contest works, not that a patch is fast.
+
+A server that restarts during a step runs that step again. Cancelling takes a few seconds: what the contest started is
+stopped first.
 
 ## How a contest is judged
 

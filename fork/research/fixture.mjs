@@ -4,6 +4,7 @@
 //   node fork/research/fixture.mjs --out DIR                 the project alone, a git repository at DIR
 //   node fork/research/fixture.mjs --contest DIR [--measured] [--a PATCH] [--b PATCH] [--seed N]
 //   node fork/research/fixture.mjs --export RUN --to DIR [--patches]   a run's report, to give to others
+// It is the evaluator `fixture-v1` too: --evaluate JSON answers one step of a contest (lib/contest.mjs) as JSON.
 // Without --measured the answers are real and the times made up. The patches are this file's own: nothing here would
 // keep one from reading what judges it.
 import * as NodeChildProcess from "node:child_process";
@@ -14,22 +15,13 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-import {
-  ADAPTERS,
-  admit,
-  advance,
-  digestBytes,
-  digestOf,
-  newRun,
-  POLICIES,
-  saveArtifact,
-} from "../workflows/lib/evidence.mjs";
-import { bundle, exportRun } from "../workflows/lib/demo.mjs";
-import { judge, measureOf, mismatchesOf, roundOrder } from "../workflows/lib/rival.mjs";
+import { capture, close, measure, prepare, SLOTS, stage } from "../workflows/lib/contest.mjs";
+import { exportRun } from "../workflows/lib/demo.mjs";
+import { digestBytes, digestOf, POLICIES } from "../workflows/lib/evidence.mjs";
+import { observe } from "../workflows/lib/rival.mjs";
 
 const ADAPTER = "fixture-v1";
 const POLICY = "pilot-v1";
-const SLOTS = ["baseline", "A", "B"];
 const MIB = 1024 * 1024;
 
 const WORDS =
@@ -210,6 +202,15 @@ os.write(3, str(peak if sys.platform == "darwin" else peak * 1024).encode())
 sys.exit(code != 0)
 `;
 
+const running = new Set();
+const killGroup = (pid) => {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // Gone already.
+  }
+};
+
 /**
  * One contestant's round in a process of its own: `warmUp` passes nobody times, then `passes`. Null when it ends early
  * or takes longer than `timeoutMs`, after which nothing of it is left running.
@@ -238,11 +239,9 @@ export async function runRound(folder, { warmUp, passes, timeoutMs }) {
     held = held.slice(end + 1);
     waiting?.(line);
   });
-  const stop = () => {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {}
-  };
+  const { pid } = child;
+  if (pid !== undefined) running.add(pid);
+  const stop = () => pid !== undefined && killGroup(pid);
   const timer = setTimeout(stop, timeoutMs);
   const ask = async (question) => {
     const answer = new Promise((resolve) => (waiting = resolve));
@@ -273,7 +272,8 @@ export async function runRound(folder, { warmUp, passes, timeoutMs }) {
     return null;
   } finally {
     clearTimeout(timer);
-    if (child.pid !== undefined) stop();
+    stop();
+    running.delete(pid);
   }
 }
 
@@ -287,149 +287,100 @@ const check = (folder) => {
   return [{ name: "native", status: ran ? (status === 0 ? "passed" : "failed") : "broken" }];
 };
 
-/** A contest between two of the patches under `out`, with its evidence in `out/run`. */
+const EXPECTED = QUERIES.map((query) => ({ query, ids: expectedOf(query) }));
+const BASE = "c1887453c24549fb94dfc8a9d5fd2614c375b471";
+
+/** Each step of a contest, as asked by lib/contest.mjs. Of the answers it holds, none gets out: only counts and codes. */
+const STEPS = {
+  // A candidate's turn, which for the fixture is one of its patches, committed. Done already when run again.
+  candidate({ tree, patch, baseCommit }) {
+    if (baseCommit !== BASE)
+      throw new Error("this isn't the fixture's project: make one with --out");
+    const files = { "search.mjs": PATCHES[patch].search };
+    if (git(tree, "rev-parse", "HEAD").toString().trim() === baseCommit) commit(tree, files, patch);
+    return {};
+  },
+  stage({ work, project, baseCommit, patches }) {
+    const slots = [{ slot: "baseline", path: null }, ...patches].map(({ slot, path }) => {
+      const folder = NodePath.join(work, slot);
+      git(work, "clone", "--quiet", "--no-hardlinks", "--no-checkout", project, folder);
+      git(folder, "checkout", "--quiet", "--detach", baseCommit);
+      if (path !== null) git(folder, "apply", "--index", path);
+      const digest = digestBytes(NodeFS.readFileSync(NodePath.join(folder, "search.mjs")));
+      return { slot, digest, checks: check(folder) };
+    });
+    const own = [
+      import.meta.filename,
+      NodeURL.fileURLToPath(import.meta.resolve("../workflows/lib/rival.mjs")),
+    ];
+    return {
+      facts: {
+        evaluatorDigest: digestOf(own.map((path) => digestBytes(NodeFS.readFileSync(path)))),
+        corpusDigest: digestOf([DOCUMENTS, EXPECTED]),
+        hostClass: `${process.platform}-${process.arch}, ${NodeOS.cpus()[0]?.model ?? "unknown"}`,
+        toolchain: `node ${process.version}`,
+      },
+      slots,
+    };
+  },
+  async round({ work, slots, compared, measured }) {
+    const seen = [];
+    for (const slot of slots) {
+      const folder = NodePath.join(work, slot);
+      const timing = measured ? { warmUp: 5, passes: 10 } : { warmUp: 0, passes: 1 };
+      const round = await runRound(folder, { ...timing, timeoutMs: 120_000 });
+      if (round !== null && !measured) madeUp(folder, round);
+      seen.push({ slot, observed: observe(EXPECTED, round, compared) });
+    }
+    return { slots: seen };
+  },
+};
+
+// The answers are real, the times and the memory made up: by the patch, told by what it left.
+function madeUp(folder, round) {
+  const search = NodeFS.readFileSync(NodePath.join(folder, "search.mjs"), "utf8");
+  const { ms, mib } = Object.values(PATCHES).find((one) => one.search === search) ?? UNCHANGED;
+  round.peakRssBytes = mib * MIB;
+  for (const pass of round.passes) for (const one of pass.answers) one.us = ms * 1000;
+}
+
+/** A contest between two of the patches under `out`, by the workflow's own steps, with its evidence in `out/run`. */
 export async function contest(out, { a, b, seed = 41, measured = false }) {
   const project = NodePath.join(out, "project");
   const baseCommit = makeProject(project);
-  const { edits } = ADAPTERS[ADAPTER];
-  const request = {
-    project: NodeFS.realpathSync(project),
-    baseCommit,
-    task: "Reduce query latency while preserving every ordered result.",
-    adapter: ADAPTER,
-    mode: "fixture",
-    policy: POLICY,
-    seed,
-    candidateCount: 2,
-  };
-  const admitted = await admit(request, { roots: [out] });
-  const runId = NodeCrypto.randomUUID();
-  let run = newRun({
-    runId,
-    requestKey: `fixture-${runId}`,
-    projectAlias: "fixture",
-    admitted,
-    at: Date.now(),
-  });
   const evidence = NodePath.join(out, "run");
   NodeFS.mkdirSync(evidence, { mode: 0o700 });
-
-  const names = { baseline: null, A: a, B: b };
-  const contestants = Object.fromEntries(
-    SLOTS.map((slot) => {
-      const folder = NodePath.join(out, slot);
-      git(out, "clone", "--quiet", "--no-hardlinks", project, folder);
-      const patch = names[slot] === null ? null : PATCHES[names[slot]];
-      const head =
-        patch === null ? baseCommit : commit(folder, { "search.mjs": patch.search }, names[slot]);
-      const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", baseCommit, head];
-      const changedPaths = git(folder, ...diff, "--name-only", "-z")
-        .toString()
-        .split("\0");
-      return [
-        slot,
-        {
-          folder,
-          head,
-          made: patch ?? UNCHANGED,
-          patch: git(folder, ...diff, "--binary"),
-          changedPaths: changedPaths.filter(Boolean),
-          checks: check(folder),
-        },
-      ];
-    }),
-  );
-  const artifacts = ["A", "B"].map((slot) =>
-    saveArtifact(evidence, `patches/${slot}.patch`, contestants[slot].patch),
-  );
-  run = advance(advance(run, "prepared", Date.now()), "running", Date.now());
-
-  const { policy } = admitted;
-  const timing = { warmUp: 5, passes: 10, timeoutMs: 120_000 };
-  // With made up times each contestant answers for real once, and every round repeats it.
-  const answered = {};
-  if (!measured) {
-    for (const slot of SLOTS) {
-      const { folder, made } = contestants[slot];
-      const real = await runRound(folder, { ...timing, warmUp: 0, passes: 1 });
-      answered[slot] = real && {
-        peakRssBytes: made.mib * MIB,
-        passes: real.passes.map((pass) => ({
-          answers: pass.answers.map((one) => ({ ...one, us: made.ms * 1000 })),
-        })),
-      };
-    }
-  }
-  const rounds = [];
-  for (let round = 1; round <= policy.rounds; round++) {
-    const seen = {};
-    for (const slot of roundOrder(seed, round)) {
-      seen[slot] = measured ? await runRound(contestants[slot].folder, timing) : answered[slot];
-    }
-    rounds.push(seen);
-  }
-  run = advance(run, "verifying", Date.now());
-
-  const expected = QUERIES.map((query) => ({ query, ids: expectedOf(query) }));
-  const verdict = judge({ policy, edits, expected, contestants, rounds });
-  const lib = NodePath.join(import.meta.dirname, "../workflows/lib");
-  const evaluator = [
-    import.meta.filename,
-    NodePath.join(lib, "rival.mjs"),
-    NodePath.join(lib, "evidence.mjs"),
-  ].map((path) => digestBytes(NodeFS.readFileSync(path)));
-  const measurements = rounds.flatMap((seen, index) =>
-    SLOTS.flatMap((slot) => {
-      const measure = measureOf(seen[slot]);
-      if (measure === null) return [];
-      const passes = seen[slot].passes;
-      return {
-        slot,
-        candidateDigest: digestBytes(
-          NodeFS.readFileSync(NodePath.join(contestants[slot].folder, "search.mjs")),
-        ),
-        evaluatorDigest: digestOf(evaluator),
-        corpusDigest: digestOf([DOCUMENTS, expected]),
-        hostClass: `${process.platform}-${process.arch}, ${NodeOS.cpus()[0]?.model ?? "unknown"}`,
-        toolchain: `node ${process.version}`,
-        queryCount: passes.length * QUERIES.length,
-        round: index + 1,
-        order: roundOrder(seed, index + 1).indexOf(slot) + 1,
-        ...measure,
-        mismatchCount: passes.flatMap((pass) =>
-          mismatchesOf(expected, pass.answers, policy.resultsCompared),
-        ).length,
-      };
-    }),
-  );
-  run = advance(advance(run, "reporting", Date.now()), "completed", Date.now());
-  const manifest = {
-    schemaVersion: run.schemaVersion,
-    synthetic: !measured,
-    run,
-    candidates: ["A", "B"].map((slot, index) => ({
-      slot,
-      attempt: 1,
-      threadId: null,
-      environmentId: null,
-      role: names[slot],
-      headCommit: contestants[slot].head,
-      patchDigest: artifacts[index].digest,
-      changedPaths: contestants[slot].changedPaths,
-      checks: contestants[slot].checks,
-      terminalReason: null,
-    })),
-    measurements,
-    usage: [],
-    verdict: {
-      ...verdict,
-      evidence: artifacts.map((one) => one.digest),
-      rerunId: null,
-      reviewStatus: "unreviewed",
+  const runId = NodeCrypto.randomUUID();
+  const begun = await prepare(evidence, {
+    payload: {
+      project: NodeFS.realpathSync(project),
+      baseCommit,
+      task: "Reduce query latency while preserving every ordered result.",
+      adapter: ADAPTER,
+      mode: "fixture",
+      policy: POLICY,
+      seed,
+      candidateCount: 2,
     },
-    artifacts,
-  };
-  return { evidence, manifest: bundle(evidence, manifest) };
+    config: { roots: [out] },
+    runId,
+    requestKey: `fixture-${runId}`,
+    over: { candidates: { A: a, B: b }, synthetic: !measured },
+  });
+  for (const slot of SLOTS) {
+    const path = NodePath.join(out, slot);
+    git(out, "clone", "--quiet", "--no-hardlinks", project, path);
+    const role = begun.candidates[slot];
+    STEPS.candidate({ tree: path, patch: role, baseCommit });
+    await capture(evidence, { slot, role, tree: { path, branch: "main" }, baseCommit });
+  }
+  const evaluator = { tools: import.meta.dirname, adapter: ADAPTER };
+  const work = NodePath.join(out, "work");
+  await stage(evidence, { evaluator, begun, work, timeoutMs: 300_000 });
+  for (let round = 1; round <= begun.policy.rounds; round++) {
+    await measure(evidence, { evaluator, begun, work, round });
+  }
+  return { evidence, manifest: await close(evidence, "completed") };
 }
 
 const share = (part, whole) => `${((part / whole) * 100).toFixed(1)}%`;
@@ -446,7 +397,7 @@ export function described({ evidence, manifest }) {
   );
   const lines = [
     `run ${run.runId}, seed ${run.seed}, base ${run.baseCommit}`,
-    ...SLOTS.map((slot) => {
+    ...["baseline", ...SLOTS].map((slot) => {
       const mine = of(slot);
       const gates = verdict.failedGates.filter((one) => one.slot === slot).map((one) => one.gate);
       const memory = mine.map((one) => (one.peakRssBytes / MIB).toFixed(0));
@@ -471,12 +422,24 @@ async function main() {
       export: { type: "string" },
       to: { type: "string" },
       patches: { type: "boolean", default: false },
+      evaluate: { type: "string" },
       measured: { type: "boolean", default: false },
       a: { type: "string", default: "skipped-query" },
       b: { type: "string", default: "fast-correct" },
       seed: { type: "string", default: "41" },
     },
   });
+  if (values.evaluate !== undefined) {
+    const { step, ...asked } = JSON.parse(values.evaluate);
+    // Stopped by whoever asked: a contestant is in a group of its own, and would run on.
+    process.once("SIGTERM", () => {
+      for (const pid of running) killGroup(pid);
+      process.exit(1);
+    });
+    if (!Object.hasOwn(STEPS, step)) throw new Error(`${step} isn't a step`);
+    process.stdout.write(JSON.stringify(await STEPS[step](asked)));
+    return;
+  }
   if ([values.out, values.contest, values.export].filter(Boolean).length !== 1) {
     throw new Error("say --out DIR, --contest DIR, or --export RUN --to DIR");
   }

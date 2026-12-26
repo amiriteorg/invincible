@@ -35,3 +35,16 @@ export const ContestPayload = Schema.StructWithRest(fields, [
     return problems.length === 0 ? undefined : problems.join("; ");
   }),
 );
+
+/** How a contest ended. Its evidence is a folder of the server's; `fork/workflows/RESEARCH.md` says how to share it. */
+export const ContestResult = Schema.Struct({
+  /** `completed` even when nobody won: how it ended isn't who won. */
+  state: Schema.Literals(["completed", "timed_out"]),
+  winner: Schema.NullOr(Schema.Literals(["A", "B", "tie", "baseline", "inconclusive"])),
+  standing: Schema.NullOr(Schema.Literals(["provisional", "reproduced", "final"])),
+  reasons: Schema.Array(Schema.String),
+  failedGates: Schema.Array(Schema.Struct({ slot: Schema.String, gate: Schema.String })),
+  /** Whether its times were made up. */
+  synthetic: Schema.Boolean,
+  evidence: Schema.String,
+});

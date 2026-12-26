@@ -1,0 +1,299 @@
+/* oxlint-disable effecttsgo/node-builtin-import -- workflow engine test sets up real git repos on disk */
+// fork/workflows/rival.ts in the real engine, with real git and the fixture's evaluator, or one that misbehaves. No agent
+// starts in it, and a test says so.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
+import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
+import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
+import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
+import WorkflowPoolsMigration from "../persistence/Migrations/118_WorkflowPools.ts";
+import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowRunSubject.ts";
+import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
+import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
+import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import { WorkflowAgents } from "./WorkflowAgents.ts";
+import * as WorkflowEngine from "./WorkflowEngine.ts";
+import { WorkflowForge, unavailable } from "./WorkflowForge.ts";
+import { WorkflowHome } from "./WorkflowHome.ts";
+import * as WorkflowRuntime from "./WorkflowRuntime.ts";
+import { type ThreadUsage, WorkflowThreads } from "./WorkflowThreads.ts";
+import * as Workflows from "./Workflows.ts";
+
+const FORK = NodePath.resolve(import.meta.dirname, "../../../../fork");
+const FIXTURE = NodePath.join(FORK, "research/fixture.mjs");
+
+const UNUSED: ThreadUsage = {
+  turns: 0,
+  inputTokens: 0,
+  cachedInputTokens: 0,
+  cacheCreationTokens: 0,
+  outputTokens: 0,
+  reasoningTokens: 0,
+  incompleteTurns: 0,
+  costUsd: 0,
+  pricedUsd: 0,
+  unpricedTokens: 0,
+};
+
+const setup = Effect.fn("rivalForkTest.setup")(function* () {
+  const home = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      NodeFS.realpathSync.native(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rival-fork-"))),
+    ),
+    (dir) => Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+  );
+  const project = NodePath.join(home, "project");
+  NodeChildProcess.execFileSync(process.execPath, [FIXTURE, "--out", project]);
+  const git = (...args: ReadonlyArray<string>) =>
+    NodeChildProcess.execFileSync("git", args, { cwd: project, encoding: "utf8" }).trim();
+
+  const workflowsDir = NodePath.join(home, "workflows");
+  NodeFS.mkdirSync(workflowsDir);
+  NodeFS.copyFileSync(
+    NodePath.join(FORK, "workflows/rival.ts"),
+    NodePath.join(workflowsDir, "rival.ts"),
+  );
+  NodeFS.cpSync(NodePath.join(FORK, "workflows/lib"), NodePath.join(workflowsDir, "lib"), {
+    recursive: true,
+  });
+  /** What the server's owner sets up. `first` runs in the evaluator before the fixture's own, on the request `asked`. */
+  const allow = (first?: string) => {
+    let tools = NodePath.dirname(FIXTURE);
+    if (first !== undefined) {
+      tools = NodePath.join(home, "tools");
+      NodeFS.mkdirSync(tools);
+      NodeFS.writeFileSync(
+        NodePath.join(tools, "fixture.mjs"),
+        `import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+const asked = JSON.parse(process.argv[3]);
+${first}
+NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...process.argv.slice(2)], { stdio: "inherit" });
+`,
+      );
+    }
+    const config = JSON.stringify({ roots: [home], tools });
+    NodeFS.writeFileSync(NodePath.join(home, "research.json"), config, { mode: 0o600 });
+  };
+
+  const database = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
+  yield* Effect.provide(
+    Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
+      Effect.andThen(WorkflowRunTagsMigration),
+      Effect.andThen(WorkflowMailSenderMigration),
+      Effect.andThen(WorkflowPoolsMigration),
+      Effect.andThen(WorkflowRunSubjectMigration),
+      Effect.andThen(WorkflowOpenedRunReceiptsMigration),
+      Effect.andThen(WorkflowRunTagIndexMigration),
+      Effect.andThen(WorkflowRunResultPreviewsMigration),
+    ),
+    database,
+  );
+  const started: Array<string> = [];
+  const runtime = Layer.effectContext(
+    WorkflowRuntime.make(
+      Effect.succeed((definitions) =>
+        WorkflowEngine.layer(definitions).pipe(
+          Layer.provide(
+            Layer.succeed(
+              WorkflowAgents,
+              WorkflowAgents.of({
+                start: ({ origin, key }) =>
+                  Effect.sync(() => {
+                    started.push(origin.step);
+                    return { threadId: "thread", turnId: key };
+                  }),
+                result: () => Effect.succeed({ ending: "failed" as const, detail: "", reply: "" }),
+                interrupt: () => Effect.succeed("stopped" as const),
+              }),
+            ),
+          ),
+          Layer.provide(Layer.succeed(WorkflowForge, WorkflowForge.of(unavailable))),
+          Layer.provide(
+            Layer.succeed(
+              WorkflowThreads,
+              WorkflowThreads.of({
+                usage: () => Effect.succeed(UNUSED),
+                post: () => Effect.void,
+                provider: () => Effect.succeed(null),
+              }),
+            ),
+          ),
+          Layer.provide(Layer.succeed(WorkflowHome, { dir: home })),
+          Layer.provide(database),
+          Layer.provide(NodeCrypto.layer),
+        ),
+      ),
+      workflowsDir,
+      Effect.succeed(true),
+    ),
+  );
+  const payload = {
+    project,
+    baseCommit: git("rev-parse", "HEAD"),
+    task: "Reduce query latency while preserving every ordered result.",
+    adapter: "fixture-v1",
+    mode: "fixture",
+    policy: "pilot-v1",
+    seed: 41,
+    candidateCount: 2,
+  };
+  /** The run's evidence, from its folder. */
+  const manifestOf = (runId: string) =>
+    JSON.parse(
+      NodeFS.readFileSync(NodePath.join(home, "research", runId, "manifest.json"), "utf8"),
+    );
+  const branches = () => git("branch", "--format=%(refname:short)").split("\n");
+  const worktrees = () => git("worktree", "list").split("\n").length;
+  return { home, project, git, allow, runtime, payload, manifestOf, branches, worktrees, started };
+});
+
+const start = (payload: unknown) =>
+  Effect.gen(function* () {
+    const workflows = yield* Workflows.Workflows;
+    return yield* workflows.start("rival", payload, { idempotencyKey: "one" });
+  });
+const ended = (runId: string) =>
+  Effect.gen(function* () {
+    const workflows = yield* Workflows.Workflows;
+    return yield* workflows.waitFor(
+      runId,
+      (one) => one.endedAt !== null || one.status === "paused",
+    );
+  });
+
+describe("the rival workflow in the engine", () => {
+  it.live(
+    "a contest ends with the right patch provisionally ahead, its evidence, and the project as it was",
+    () =>
+      Effect.gen(function* () {
+        const { home, git, allow, runtime, payload, manifestOf, branches, worktrees, started } =
+          yield* setup();
+        allow();
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* start(payload);
+          // Asked for twice, it's one contest.
+          assert.equal((yield* start(payload)).runId, runId);
+          const run = yield* ended(runId);
+          assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
+          assert.deepInclude(run.result as object, {
+            state: "completed",
+            winner: "B",
+            standing: "provisional",
+            synthetic: true,
+          });
+          const manifest = manifestOf(runId);
+          assert.equal(manifest.run.runId, runId);
+          assert.equal(manifest.measurements.length, 15);
+
+          const { steps } = yield* workflows.get(runId);
+          const names = steps.map((one) => one.name);
+          assert.equal(new Set(names).size, names.length);
+          assert.includeMembers(names, ["candidate/A/tree", "candidate/B/tree", "judge/round/5"]);
+          // Neither the answers it was judged by nor the documents they name.
+          assert.notMatch(JSON.stringify({ steps, run }), /"d\d+"|expected/u);
+
+          assert.deepEqual(started, []);
+          assert.equal(git("rev-parse", "HEAD"), payload.baseCommit);
+          assert.equal(git("status", "--porcelain"), "");
+          assert.equal(worktrees(), 1);
+          assert.lengthOf(branches(), 3);
+          assert.isFalse(NodeFS.existsSync(NodePath.join(home, "rival", runId)));
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a contender that fails keeps its reason, and the other is still judged", () =>
+    Effect.gen(function* () {
+      const { allow, runtime, payload, manifestOf, branches } = yield* setup();
+      allow('if (asked.patch === "skipped-query") process.exit(7);');
+      yield* Effect.gen(function* () {
+        const { runId } = yield* start(payload);
+        const run = yield* ended(runId);
+        assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
+        assert.deepInclude(run.result as object, {
+          winner: "B",
+          failedGates: [{ slot: "A", gate: "no_change" }],
+        });
+        const [a, b] = manifestOf(runId).candidates;
+        assert.deepInclude(a, {
+          slot: "A",
+          patchDigest: null,
+          terminalReason: "it ended with 7",
+        });
+        assert.deepInclude(b, { slot: "B", terminalReason: null });
+        // Only the one with a commit is kept.
+        assert.lengthOf(branches(), 2);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a cancelled contest stops what it runs, reports what it had and cleans up", () =>
+    Effect.gen(function* () {
+      const { home, allow, runtime, payload, manifestOf, branches, worktrees } = yield* setup();
+      const pid = NodePath.join(home, "pid");
+      allow(`if (asked.patch === "fast-correct") {
+  NodeFS.writeFileSync(${JSON.stringify(`${pid}.tmp`)}, String(process.pid));
+  NodeFS.renameSync(${JSON.stringify(`${pid}.tmp`)}, ${JSON.stringify(pid)});
+  for (;;) await new Promise((resolve) => setTimeout(resolve, 1000));
+}`);
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* start(payload);
+        yield* Effect.callback<void>((resume) => {
+          const watching = NodeFS.watch(home, (_, name) => {
+            if (name !== "pid") return;
+            watching.close();
+            resume(Effect.void);
+          });
+        });
+        yield* workflows.cancel(runId, "not needed");
+        const run = yield* ended(runId);
+        assert.equal(run.status, "cancelled");
+        assert.throws(() => process.kill(Number(NodeFS.readFileSync(pid, "utf8")), 0));
+        const { run: record, verdict, candidates } = manifestOf(runId);
+        assert.equal(record.state, "cancelled");
+        assert.isNull(verdict);
+        assert.deepEqual(
+          candidates.map((one: { slot: string }) => one.slot),
+          ["A"],
+        );
+        assert.equal(worktrees(), 1);
+        assert.lengthOf(branches(), 2);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a contest nobody set up, or that asks for more, ends before it makes anything", () =>
+    Effect.gen(function* () {
+      const { home, allow, runtime, payload, branches } = yield* setup();
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const refused = yield* ended((yield* start(payload)).runId);
+        assert.equal(refused.status, "stopped", `${refused.status}: ${String(refused.detail)}`);
+        assert.include(String(refused.detail), "research isn't set up here");
+        allow();
+        const other = yield* workflows.start(
+          "rival",
+          { ...payload, baseCommit: "0".repeat(40) },
+          { idempotencyKey: "two" },
+        );
+        assert.equal((yield* ended(other.runId)).status, "stopped");
+        assert.deepEqual(branches(), ["main"]);
+        assert.isFalse(NodeFS.existsSync(NodePath.join(home, "rival")));
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+});
