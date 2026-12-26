@@ -192,7 +192,7 @@ export default workflow(
             if (payload.nightly === true) {
               const kept = Option.getOrNull(yield* NIGHTLY.get) as { enabled?: unknown } | null;
               if (kept?.enabled !== true) {
-                return { refused: "nightly campaigns were turned off", deadline: 0, leftMs: 0 };
+                return { refused: "nightly campaigns were turned off", deadline: 0 };
               }
             }
             const now = Date.now();
