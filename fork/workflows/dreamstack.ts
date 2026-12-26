@@ -16,7 +16,7 @@ import {
   release,
   summaryOf,
 } from "./lib/campaign.mjs";
-import { alone, contest, evidenceOf, HOME, isWorking, stepOf } from "./lib/contest-run.ts";
+import { alone, contest, evidenceOf, HOME, stepOf } from "./lib/contest-run.ts";
 import { readConfig, toolsOf } from "./lib/contest.mjs";
 import { admit, digestOf, openRun, POLICIES } from "./lib/evidence.mjs";
 import { CampaignPayload, CampaignResult, ContestResult, Ledger } from "./lib/research.ts";
@@ -90,11 +90,10 @@ const giveBack = (runId: string) =>
       runId,
     );
     if (open === undefined) return;
-    // A contest that is cancelled still has to stop what it runs.
     const child = yield* contestRun(keyOf(runId, open.task)).pipe(
       Effect.repeat({
         schedule: Schedule.spaced("200 millis"),
-        until: (one) => one === undefined || (one.endedAt !== null && !isWorking(one.id)),
+        until: (one) => one === undefined || one.endedAt !== null,
       }),
     );
     const threads = child === undefined ? [] : threadsOf(child.id);
@@ -109,7 +108,7 @@ const giveBack = (runId: string) =>
 
 /**
  * The place of another campaign that has ended, given back for it. A cancelled one loses its place in the pool at once,
- * so the next campaign is here before that one's contest has stopped.
+ * so the next campaign is here before that one's contest has ended.
  */
 const clearEnded = (runId: string) =>
   Effect.gen(function* () {

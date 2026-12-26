@@ -59,10 +59,24 @@ const Prepared = Schema.Struct({
 });
 const Turn = Schema.Struct({ failure: Schema.NullOr(Schema.String), late: Schema.Boolean });
 
-// The runs with something going outside the engine now. That can outlast a run that is cancelled, by as long as it takes
-// to stop, which the engine tells nobody.
-const working = new Set<string>();
-export const isWorking = (runId: string) => working.has(runId);
+// What goes on outside the engine now, for any contest or campaign of this server. A run gives its place in the pool back
+// as it ends, and what it started can take seconds more to stop. Each workflow file has a copy of this module of its own,
+// so it is kept where they all find it.
+const WORKING = Symbol.for("invincible/research/working");
+const working = ((globalThis as { [WORKING]?: Set<object> })[WORKING] ??= new Set());
+const tracked = async <A>(action: () => Promise<A>) => {
+  const mark = {};
+  working.add(mark);
+  try {
+    return await action();
+  } finally {
+    working.delete(mark);
+  }
+};
+/** Nothing of another contest goes on any more. */
+const quiet = Effect.sync(() => working.size === 0).pipe(
+  Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (is) => is }),
+);
 
 /**
  * A step of the run `runId` of `name` that works outside the engine. The engine lets a step finish once its run is
@@ -79,18 +93,24 @@ export const stepOf = (name: string, runId: string) => {
       { returns },
       Effect.raceFirst(
         Effect.callback<A, string>((resume, signal) => {
-          working.add(runId);
-          const done = action(signal)
-            .finally(() => working.delete(runId))
-            .then(
-              (value) => resume(Effect.succeed(value)),
-              (error) => resume(Effect.fail(String(error))),
-            );
+          const done = tracked(() => action(signal)).then(
+            (value) => resume(Effect.succeed(value)),
+            (error) => resume(Effect.fail(String(error))),
+          );
           return Effect.promise(() => done);
         }),
         Effect.andThen(cancelled, Effect.fail("the run was cancelled")),
       ),
     );
+};
+
+/** What the run made on this machine, taken away again. Safe to repeat. */
+const tidied = (runId: string) => {
+  const { folder, work, evidence, treeOf } = placesOf(runId);
+  const { project, run } = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(evidence, "run.json"), "utf8"),
+  );
+  return tidy({ project, baseCommit: run.baseCommit, folder, work, trees: SLOTS.map(treeOf) });
 };
 
 /** What a step's code may ask of the engine. */
@@ -106,32 +126,25 @@ export const contest = <E = never>(
   workflow(
     name,
     {
-      version: 1,
+      version: 2,
       payload: ContestPayload,
       returns: ContestResult,
       onEnd: (_payload, end) =>
         Effect.tryPromise({
-          try: async () => {
-            const places = placesOf(end.id);
-            const kept = NodePath.join(places.evidence, "run.json");
-            // Refused before it began: nothing was made.
-            if (!NodeFS.existsSync(kept)) return;
-            try {
-              if (end.outcome !== "completed") {
-                await close(places.evidence, end.outcome === "cancelled" ? "cancelled" : "failed");
+          try: () =>
+            tracked(async () => {
+              const { evidence } = placesOf(end.id);
+              // Refused before it began: nothing was made.
+              if (!NodeFS.existsSync(NodePath.join(evidence, "run.json"))) return;
+              try {
+                if (end.outcome !== "completed") {
+                  await close(evidence, end.outcome === "cancelled" ? "cancelled" : "failed");
+                }
+              } finally {
+                // A report that can't be written leaves no worktree behind for it.
+                await tidied(end.id);
               }
-            } finally {
-              // A report that can't be written leaves no worktree behind for it.
-              const { project, run } = JSON.parse(NodeFS.readFileSync(kept, "utf8"));
-              await tidy({
-                project,
-                baseCommit: run.baseCommit,
-                folder: places.folder,
-                work: places.work,
-                trees: SLOTS.map(places.treeOf),
-              });
-            }
-          },
+            }),
           catch: String,
         }),
     },
@@ -150,6 +163,7 @@ export const contest = <E = never>(
       const readBegun = () =>
         JSON.parse(NodeFS.readFileSync(NodePath.join(evidence, "run.json"), "utf8"));
       const body = Effect.gen(function* () {
+        yield* step("quiet", { returns: Schema.Boolean }, quiet);
         // A request that can't be taken won't be on a later try either: it ends the run, with the reason.
         const { refused, begun } = yield* doing("prepare", Prepared, async () => {
           try {
@@ -217,6 +231,13 @@ export const contest = <E = never>(
           });
         }
 
+        // While it still has its place. What fails here is tried again as the run ends.
+        yield* doing("tidy", Schema.Null, () =>
+          tidied(run.id).then(
+            () => null,
+            () => null,
+          ),
+        );
         const state = late ? ("timed_out" as const) : ("completed" as const);
         return yield* doing("evidence/final", ContestResult, async () => {
           const { verdict, synthetic } = await close(evidence, state);
