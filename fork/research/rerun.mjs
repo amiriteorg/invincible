@@ -180,6 +180,8 @@ async function main() {
     // Said below, as for any other line it can't take.
   }
   const { manifest, fresh, id, project } = values;
+  // From here, as the evaluator reads it from another folder.
+  const checkout = project === undefined ? undefined : NodePath.resolve(project);
   const usage =
     "say --manifest RUN/manifest.json, and --verify-only or --fresh [--id ID] [--project DIR]";
   const said =
@@ -187,7 +189,7 @@ async function main() {
     fresh === values["verify-only"] ||
     ((id ?? project) !== undefined && !fresh)
       ? { schemaVersion: SCHEMA, outcome: "refused", problems: [usage] }
-      : await rerun(manifest, { fresh, signal: stopping.signal, id, checkout: project });
+      : await rerun(manifest, { fresh, signal: stopping.signal, id, checkout });
   for (const one of said.problems) console.error(one);
   process.stdout.write(`${JSON.stringify(said)}\n`);
   process.exitCode = EXITS[said.outcome];
