@@ -45,8 +45,6 @@ const Admitted = Schema.Struct({
 const Place = Schema.Struct({
   refused: Schema.NullOr(Schema.String),
   deadline: Schema.Number,
-  /** What was left of it as the place was given. */
-  leftMs: Schema.Number,
 });
 const Checked = Schema.Struct({
   winner: ContestResult.fields.winner,
@@ -63,12 +61,15 @@ const contestRun = (key: string) =>
   Effect.map(T3.runs({ workflow: CONTEST, keyPrefix: key }), (found) =>
     found.find((one) => one.key === key),
   );
+const OUT_OF_TIME = "its time was up";
 const campaignContest = contest(CONTEST, (runId) =>
   Effect.gen(function* () {
     const { places } = Option.getOrElse(yield* ledger.get, () => EMPTY);
     const open = places.find((one) => !one.settled);
-    if (open === undefined) return false;
-    return (yield* contestRun(keyOf(open.campaign, open.task)))?.id === runId;
+    const asked = open && (yield* contestRun(keyOf(open.campaign, open.task)));
+    if (asked?.id !== runId) return "only a campaign starts this one: by hand, start rival";
+    // As after a restart, which can come between the place and the contest.
+    return open!.deadline <= Date.now() ? OUT_OF_TIME : null;
   }),
 );
 // The threads a contest used, or null when that can't be told. Nothing reads what one cost yet, as no mode starts any.
@@ -180,7 +181,7 @@ export default workflow(
           { returns: Place },
           Effect.gen(function* () {
             if (digestOf(POLICIES[policy as keyof typeof POLICIES]) !== terms.policyDigest) {
-              return { refused: "its policy changed since it began", deadline: 0, leftMs: 0 };
+              return { refused: "its policy changed since it began", deadline: 0 };
             }
             yield* clearEnded(run.id);
             const now = Date.now();
@@ -207,7 +208,7 @@ export default workflow(
               deadline = said.reservation?.deadline ?? 0;
               return said.ledger;
             });
-            return { refused, deadline, leftMs: Math.max(0, deadline - now) };
+            return { refused, deadline };
           }),
         );
         if (place.refused !== null) return unmeasured(one.id, "deferred", place.refused);
@@ -225,7 +226,11 @@ export default workflow(
               ),
             ),
             Effect.flatMap(
-              wait(over, { returns: Schema.Null, timeout: Duration.millis(place.leftMs) }),
+              // What is left as the wait opens. It keeps the end it opens with.
+              Effect.suspend(() => {
+                const left = Math.max(0, place.deadline - Date.now());
+                return wait(over, { returns: Schema.Null, timeout: Duration.millis(left) });
+              }),
               (told) =>
                 Option.isSome(told)
                   ? Effect.succeed(false)
@@ -234,7 +239,7 @@ export default workflow(
                       { returns: Schema.Boolean },
                       Effect.gen(function* () {
                         const child = yield* contestRun(key);
-                        if (child !== undefined) yield* T3.cancel(child.id, "its time was up");
+                        if (child !== undefined) yield* T3.cancel(child.id, OUT_OF_TIME);
                         return true;
                       }),
                     ),
@@ -250,7 +255,7 @@ export default workflow(
           outcome = {
             id: one.id,
             state: measured ? "measured" : "timed_out",
-            reason: measured ? null : "its time was up",
+            reason: measured ? null : OUT_OF_TIME,
             ...{ winner, standing, reasons, synthetic, evidence },
             rerunId: null,
             review: null,
@@ -269,7 +274,12 @@ export default workflow(
             outcome = { ...outcome, ...again };
           }
         } else {
-          const state = late ? "timed_out" : ended.outcome === "cancelled" ? "cancelled" : "failed";
+          const isLate = late || ended.reason === OUT_OF_TIME;
+          const state = isLate
+            ? "timed_out"
+            : ended.outcome === "cancelled"
+              ? "cancelled"
+              : "failed";
           outcome = unmeasured(one.id, state, ended.reason);
         }
         yield* step(at("settle"), { returns: Schema.Null }, Effect.as(giveBack(run.id), null));

@@ -201,6 +201,7 @@ if (${at} && NodeFS.existsSync(${JSON.stringify(hold)})) {
       watching.close();
       resume(Effect.void);
     });
+    return Effect.sync(() => watching.close());
   });
   const heldBy = () => Number(NodeFS.readFileSync(pid, "utf8"));
   const isGone = (one: number) => assert.throws(() => process.kill(one, 0));
@@ -489,6 +490,7 @@ describe("the rival workflow in the engine", () => {
             watching.close();
             resume(Effect.void);
           });
+          return Effect.sync(() => watching.close());
         });
         const [, { runId }] = yield* Effect.all([held, start(payload)], {
           concurrency: "unbounded",
@@ -731,6 +733,29 @@ process.on("exit", () => NodeFS.rmSync(${JSON.stringify(busy)}, { recursive: tru
           reason: "there is not enough time left for it",
         });
         assert.lengthOf(yield* contests, 1);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a contest whose time is over before it begins isn't begun", () =>
+    Effect.gen(function* () {
+      const { home, allow, runtime, campaign, workflowsDir } = yield* setup();
+      allow();
+      // As when the server is down between its place and its start.
+      const rules = NodePath.join(workflowsDir, "lib/evidence.mjs");
+      const text = NodeFS.readFileSync(rules, "utf8");
+      assert.include(text, "contestMinutes: 120,");
+      NodeFS.writeFileSync(rules, text.replace("contestMinutes: 120,", "contestMinutes: 0,"));
+      yield* Effect.gen(function* () {
+        const all = outcomes(yield* ended(yield* runCampaign(campaign)));
+        assert.deepEqual(
+          all.map((one) => [one.state, one.reason]),
+          [
+            ["timed_out", "its time was up"],
+            ["timed_out", "its time was up"],
+          ],
+        );
+        assert.isFalse(NodeFS.existsSync(NodePath.join(home, "research")));
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
