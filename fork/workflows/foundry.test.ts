@@ -220,6 +220,13 @@ NodeTest.test("an assignment ends with its time or its run, once", () => {
   const assignment = given();
   NodeAssert.ok(briefOf(assignment, PLANNERS, assignment.until - 1));
   NodeAssert.throws(() => briefOf(assignment, PLANNERS, assignment.until), /has expired/u);
+  // A time nobody can read isn't an endless one.
+  for (const unread of [null, undefined, Number.NaN, Infinity]) {
+    NodeAssert.throws(() => briefOf(assignment, PLANNERS, unread), /has expired/u);
+    for (const over of [{ at: unread }, { minutes: unread }]) {
+      NodeAssert.equal(assign(ask(over)).refused, "when the role would end isn't known");
+    }
+  }
   for (const how of ["completed", "cancelled", "timed_out", "failed"]) {
     const [ended] = retire([assignment], how, 2000);
     NodeAssert.deepEqual(ended.retired, { how, at: 2000 });

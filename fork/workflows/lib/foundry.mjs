@@ -119,6 +119,8 @@ export function assign(ask) {
   const problems = profilesProblems(profiles);
   if (problems.length > 0) return no(problems.join("; "));
   if (!Number.isSafeInteger(left)) return no("what is left of the budget isn't known");
+  const until = [at, minutes].every(Number.isSafeInteger) ? at + minutes * 60_000 : null;
+  if (!Number.isSafeInteger(until)) return no("when the role would end isn't known");
 
   const byId = profiles.toSorted((a, b) => (a.id < b.id ? -1 : 1));
   const first = wanted === null ? [] : byId.filter((one) => one.id === wanted);
@@ -147,7 +149,7 @@ export function assign(ask) {
         policyDigest: digestOf({ needs, launch }),
         version,
         fallback: wanted === null || profile.id === wanted ? null : passed[0],
-        until: at + minutes * 60_000,
+        until,
         retired: null,
       }),
     };
@@ -163,7 +165,8 @@ export function assign(ask) {
 export function briefOf(assignment, parts, at) {
   const { role, slot, version } = assignment;
   if (assignment.retired !== null) throw new Error(`${assignment.id} is retired`);
-  if (at >= assignment.until) throw new Error(`${assignment.id} has expired`);
+  if (!(Number.isSafeInteger(at) && at < assignment.until))
+    throw new Error(`${assignment.id} has expired`);
   const { receives, told, version: now } = ROLES[role];
   if (version !== now) throw new Error(`${assignment.id} was made for other instructions`);
   for (const part of parts) {
