@@ -17,11 +17,12 @@ import * as NodeUtil from "node:util";
 
 import { capture, close, measure, prepare, SLOTS, stage } from "../workflows/lib/contest.mjs";
 import { exportRun } from "../workflows/lib/demo.mjs";
-import { digestBytes, digestOf, POLICIES } from "../workflows/lib/evidence.mjs";
+import { ADAPTERS, digestBytes, digestOf, POLICIES } from "../workflows/lib/evidence.mjs";
 import { observe } from "../workflows/lib/rival.mjs";
 
 const ADAPTER = "fixture-v1";
 const POLICY = "pilot-v1";
+const BASE = ADAPTERS[ADAPTER].base;
 const MIB = 1024 * 1024;
 
 const WORDS =
@@ -288,7 +289,6 @@ const check = (folder) => {
 };
 
 const EXPECTED = QUERIES.map((query) => ({ query, ids: expectedOf(query) }));
-const BASE = "c1887453c24549fb94dfc8a9d5fd2614c375b471";
 
 /** Each step of a contest, as asked by lib/contest.mjs. Of the answers it holds, none gets out: only counts and codes. */
 const STEPS = {
@@ -299,6 +299,16 @@ const STEPS = {
     const files = { "search.mjs": PATCHES[patch].search };
     if (git(tree, "rev-parse", "HEAD").toString().trim() === baseCommit) commit(tree, files, patch);
     return {};
+  },
+  // For a rerun, which has the patches and not the project.
+  project({ project }) {
+    makeProject(project);
+    const ships = Object.values(PATCHES).map(({ search }) =>
+      NodeCrypto.createHash("sha1")
+        .update(`blob ${Buffer.byteLength(search)}\0${search}`)
+        .digest("hex"),
+    );
+    return { ships };
   },
   stage({ work, project, baseCommit, patches }) {
     const slots = [{ slot: "baseline", path: null }, ...patches].map(({ slot, path }) => {

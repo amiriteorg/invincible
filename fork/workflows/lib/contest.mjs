@@ -18,7 +18,10 @@ import {
   newRun,
   openRun,
   readGit,
+  loadArtifact,
+  POLICIES,
   readOwn,
+  rerunOf,
   saveArtifact,
   writeOnce,
 } from "./evidence.mjs";
@@ -225,6 +228,74 @@ export const capture = (root, { slot, role, tree, baseCommit, failure = null }) 
     };
   });
 
+// What keeps a candidate from being taken by how it was left, which its patch can't show.
+const REFUSALS = ["no_change", "uncommitted", "not_from_base", "off_branch", "not_a_file"];
+
+/** The policy a run was judged by, where it's still one of ours as it was then. */
+export const policyOf = (run) =>
+  Object.values(POLICIES).find((policy) => digestOf(policy) === run.policyDigest) ?? null;
+
+/** A rerun's record begun, of the ended contest `first`, on a new copy of its project. */
+export const prepareAgain = (root, { first, runId, project }) =>
+  keep(root, "run.json", () => {
+    const at = Date.now();
+    return {
+      run: rerunOf(first.run, { runId, requestKey: `rerun-${runId}`, at }),
+      project,
+      policy: policyOf(first.run),
+      edits: ADAPTERS[first.run.adapterVersion].edits,
+      candidates: Object.fromEntries(first.candidates.map((one) => [one.slot, one.role])),
+      synthetic: first.synthetic,
+      preparedAt: at,
+    };
+  });
+
+/**
+ * A candidate of `first`, whose folder is `from`, taken again from its saved patch. What the patch changes is read from
+ * git's index in `project`, not from what the report says, before any of it is a file. It throws for a patch that
+ * doesn't fit the base, or would run something that isn't one of `ships`.
+ */
+export const takeAgain = (root, { first, from, slot, project, ships }) =>
+  keep(root, `candidates/${slot}.json`, async () => {
+    const { baseCommit } = first.run;
+    const before = first.candidates.findLast((one) => one.slot === slot);
+    const refused = first.verdict.failedGates
+      .filter((one) => one.slot === slot && REFUSALS.includes(one.gate))
+      .map((one) => one.gate);
+    let patch = null;
+    let changedPaths = [];
+    if (before.patchDigest !== null) {
+      const name = `patches/${slot}.patch`;
+      const listed = first.artifacts.find((one) => one.name === name);
+      patch = saveArtifact(root, name, loadArtifact(from, listed));
+      const inIndex = async (...args) => {
+        const said = await readGit(project, args);
+        if (said === null) throw new Error(`${slot}'s patch doesn't fit ${baseCommit}`);
+        return said;
+      };
+      await inIndex("read-tree", baseCommit);
+      await inIndex("apply", "--cached", NodePath.join(root, name));
+      const tree = await inIndex("write-tree");
+      changedPaths = await changedFiles({ path: project, base: baseCommit, head: tree });
+      const { edits } = ADAPTERS[first.run.adapterVersion];
+      if (refused.length === 0 && changedPaths.every((path) => edits.includes(path))) {
+        for (const path of changedPaths) {
+          if (!ships.includes(await inIndex("rev-parse", `${tree}:${path}`))) {
+            throw new Error(
+              `${slot}'s patch isn't one that ships with ${first.run.adapterVersion}`,
+            );
+          }
+        }
+      }
+    }
+    return {
+      at: Date.now(),
+      refused,
+      patch,
+      candidate: { ...before, threadId: null, environmentId: null, changedPaths, checks: [] },
+    };
+  });
+
 /** Whether a candidate may be run at all: nobody runs one that changed what it may not. */
 const mayRun = ({ edits }, found) =>
   found !== null &&
@@ -282,6 +353,12 @@ export const measure = (root, { evaluator, begun, work, round, signal }) =>
 const LIB = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 // The files here that decide: with the evaluator's own, what a rerun must have the same.
 const DECIDES = ["rival.mjs", "evidence.mjs", "contest.mjs"];
+/** The digest of all that decides a contest, given what the evaluator says of its own. */
+export const evaluatorOf = (facts) =>
+  digestOf([
+    facts?.evaluatorDigest ?? null,
+    ...DECIDES.map((name) => digestBytes(NodeFS.readFileSync(NodePath.join(LIB, name)))),
+  ]);
 
 /**
  * Ends the run in `state` with its report, from the files its steps kept: what a stopped run has so far, a completed
@@ -333,10 +410,7 @@ export async function close(root, state) {
       : null;
   const artifacts = SLOTS.flatMap((slot) => found[slot]?.patch ?? []);
   const facts = staged?.answer?.facts;
-  const evaluatorDigest = digestOf([
-    facts?.evaluatorDigest ?? null,
-    ...DECIDES.map((name) => digestBytes(NodeFS.readFileSync(NodePath.join(LIB, name)))),
-  ]);
+  const evaluatorDigest = evaluatorOf(facts);
   return bundle(root, {
     schemaVersion: run.schemaVersion,
     synthetic: begun.synthetic,

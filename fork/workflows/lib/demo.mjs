@@ -120,14 +120,18 @@ function viewOf({ manifest, measurements, problems }) {
   const winner = verdict?.winner;
   const won = winner === "A" || winner === "B";
   const whole = problems.length === 0;
+  const again = verdict?.standing === "reproduced";
   const decision = () => {
     if (!whole) return ["Incomplete", "This report is incomplete, so it backs no verdict"];
     if (run.state !== "completed") return [STATES[run.state] ?? run.state, "No verdict"];
-    if (won && verdict.standing === "reproduced") return ["Reproduced", `${nameOf(winner)} wins`];
-    if (won) return ["Provisional", `${nameOf(winner)} wins, for now`];
-    if (winner === "tie") return ["Tie", "A and B are too close to call"];
+    if (won && !again) return ["Provisional", `${nameOf(winner)} wins, for now`];
+    if (won) return ["Reproduced", `${nameOf(winner)} wins`];
+    if (winner === "tie") return [again ? "Reproduced" : "Tie", "A and B are too close to call"];
     if (winner === "baseline")
-      return ["Unchanged", "Keep the project as it is: neither change is good enough"];
+      return [
+        again ? "Reproduced" : "Unchanged",
+        "Keep the project as it is: neither change is good enough",
+      ];
     return ["Inconclusive", "No verdict"];
   };
   const [state, headline] = decision();
@@ -341,6 +345,13 @@ export function bundle(root, manifest) {
   const sealed = { ...manifest, artifacts: [...manifest.artifacts, ...made] };
   sealRun(root, sealed);
   return sealed;
+}
+
+/** The report of the run `manifest` tells of, with the verdict a rerun left it, as files under `folder` of `root`. */
+export function reportAgain(root, folder, manifest) {
+  const shared = publicOf(manifest);
+  const seen = { manifest: shared, measurements: shared.measurements, problems: [] };
+  for (const [name, bytes] of filesOf(seen)) saveArtifact(root, `${folder}/${name}`, bytes);
 }
 
 const tried = (action) => {
