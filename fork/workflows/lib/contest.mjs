@@ -107,7 +107,7 @@ export const prepare = (root, { payload, config, runId, requestKey, over = {} })
  * What the evaluator `adapter` answers to `request`, `{ step, … }`, or why it didn't. It throws only once `signal` stopped
  * it: a server that restarts says nothing about a candidate, so nothing is kept and the step is run again.
  */
-export function ask({ tools, adapter }, request, { timeoutMs, signal } = {}) {
+export function evaluate({ tools, adapter }, request, { timeoutMs, signal } = {}) {
   return new Promise((resolve, reject) => {
     let said = "";
     let why = null;
@@ -249,7 +249,10 @@ export const stage = (root, { evaluator, begun, work, timeoutMs, signal }) =>
       baseCommit: begun.run.baseCommit,
       patches,
     };
-    const { answer = null, failure = null } = await ask(evaluator, request, { timeoutMs, signal });
+    const { answer = null, failure = null } = await evaluate(evaluator, request, {
+      timeoutMs,
+      signal,
+    });
     return { at: Date.now(), answer, failure };
   });
 
@@ -269,7 +272,10 @@ export const measure = (root, { evaluator, begun, work, round, signal }) =>
       compared: begun.policy.resultsCompared,
       measured: !begun.synthetic,
     };
-    const { answer, failure = null } = await ask(evaluator, request, { timeoutMs: left, signal });
+    const { answer, failure = null } = await evaluate(evaluator, request, {
+      timeoutMs: left,
+      signal,
+    });
     return { at: Date.now(), order, slots: answer?.slots ?? [], failure, late: false };
   });
 

@@ -9,7 +9,16 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import { makeProject, PATCHES } from "../research/fixture.mjs";
-import { ask, capture, close, measure, prepare, readConfig, stage, tidy } from "./lib/contest.mjs";
+import {
+  capture,
+  close,
+  evaluate,
+  measure,
+  prepare,
+  readConfig,
+  stage,
+  tidy,
+} from "./lib/contest.mjs";
 import { openRun } from "./lib/evidence.mjs";
 import { addWorktreeAt } from "./lib/worktree.mjs";
 
@@ -234,7 +243,7 @@ NodeTest.test(
     const tools = folder(t);
     const answers = async (script: string, timeoutMs = 20_000) => {
       write(tools, "fixture.mjs", script);
-      return ask({ tools, adapter: "fixture-v1" }, { step: "candidate" }, { timeoutMs });
+      return evaluate({ tools, adapter: "fixture-v1" }, { step: "candidate" }, { timeoutMs });
     };
     process.env.CONTEST_TEST_TOKEN = "made up";
     t.after(() => delete process.env.CONTEST_TEST_TOKEN);

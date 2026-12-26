@@ -5,7 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
-  ask,
+  evaluate,
   capture,
   close,
   measure,
@@ -147,7 +147,7 @@ export default workflow(
         async (signal) => {
           const request = { step: "candidate", tree: tree.path, patch: role, baseCommit };
           const timeoutMs = begun.candidateMinutes * 60_000;
-          return (await ask(evaluator(), request, { timeoutMs, signal })).failure ?? null;
+          return (await evaluate(evaluator(), request, { timeoutMs, signal })).failure ?? null;
         },
       );
       yield* doing(`candidate/${slot}/captured`, Schema.Array(Schema.String), async () => {
