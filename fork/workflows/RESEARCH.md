@@ -2,7 +2,8 @@
 
 Two candidates change a project, each is measured against the project unchanged, and the result says which is better, or
 that neither is. This is being built in steps: the `rival` workflow runs a contest between two patches that ship with the
-fork, and no agent yet. The decisions behind it are in [ADR 8](../adr/0008-research-evidence.md).
+fork, and `dreamstack` runs several in a row. No agent takes part yet. The decisions behind it are in
+[ADR 8](../adr/0008-research-evidence.md) and [ADR 9](../adr/0009-research-campaigns.md).
 
 ## What works today
 
@@ -85,7 +86,7 @@ A server that restarts during a step runs that step again. Cancelling takes a fe
 stopped first.
 
 To turn it off, remove `research.json`: a new request then ends at once and says why. To take it out, remove `rival.ts`
-too. Neither needs a restart, a contest already going finishes, and the reports stay. The server never puts `rival.ts`
+too, and `dreamstack.ts`. Neither needs a restart, a contest already going finishes, and the reports stay. The server never puts `rival.ts`
 back, nor changes your copy, so copy it again after an update.
 
 ## How a contest is judged
@@ -136,6 +137,63 @@ was rewritten with matching digests still looks sound to `--verify-only`; that t
 copy has no manifest, so it can't be run again.
 
 Replaying a workflow's trace (`invapp workflow replay`) checks its steps and measures nothing. It never makes a win stand.
+
+## Several in a row
+
+A campaign is up to ten contests on one project, one after another. Each win, tie or baseline is run again at once, so by
+the end it stands, or it doesn't. Copy `dreamstack.ts` into the `workflows` folder too, beside `rival.ts` or without it, and
+start one in the Workflows view or with `invapp workflow start dreamstack --key <key> --input '<request>'`:
+
+```json
+{
+  "campaign": "first-night",
+  "project": "/Users/me/research/fixture",
+  "baseCommit": "0123456789abcdef0123456789abcdef01234567",
+  "adapter": "fixture-v1",
+  "mode": "fixture",
+  "policy": "pilot-v1",
+  "tasks": [
+    {
+      "id": "latency",
+      "task": "Reduce query latency while preserving every ordered result.",
+      "seed": 41
+    },
+    { "id": "latency-again", "task": "The same, timed in another order.", "seed": 42 }
+  ],
+  "onFailure": "continue"
+}
+```
+
+The list of workflows has `dreamstack-contest` too. That is a campaign's own: by hand, start `rival`.
+
+It has eight hours from its start, and a contest with its fresh run two of them. A restart moves neither. A contest that
+couldn't fit in what is left isn't begun. Its result begins with a `summary`, a line a task, and then says of each:
+
+| `state`     | Meaning                                                                                       |
+| ----------- | --------------------------------------------------------------------------------------------- |
+| `measured`  | The contest finished: see `winner`, `standing` and `reasons`. No winner is a result too       |
+| `timed_out` | Its two hours were up. One that was paused, or never answered, is cancelled then              |
+| `failed`    | It ended itself, with the reason, as when `research.json` is gone                             |
+| `cancelled` | A person ended that contest                                                                   |
+| `deferred`  | It never began: no time left, another campaign's contest still open, or `"onFailure": "stop"` |
+
+Only `measured` tasks were measured. After one that failed, was cancelled or ran out of time, `"continue"` goes on to the
+next, and `"stop"` defers the rest. `review` says when a person has to look: a fresh run that a restart, a cancel or its
+time cut short is never begun a second time by itself. The win stays `provisional`, and you can run `rerun.mjs` as above.
+
+Two campaigns at once take turns, a task each. Cancelling one stops its contest first. A campaign that is paused keeps its
+place, as its contest may still be going: resume or cancel it, or any other campaign defers all it has left.
+
+Paid work is off: no mode calls a model, so a campaign's `cost` is null. The accounting for it is there and tested. The
+most a contest may cost is held before it starts, each thread is counted once, and a cost nobody can tell keeps what was
+held and stops more paid work. It needs limits in `research.json`, in the currency's smallest unit, with what a dollar
+is worth in 1/10,000. Without them paid work is refused:
+
+```json
+{ "budget": { "currency": "EUR", "nightMinor": 500, "monthMinor": 10000, "perUsdBp": 9000 } }
+```
+
+A night runs from noon to noon by the server's clock and counts in the month it began in.
 
 ## Try it
 
