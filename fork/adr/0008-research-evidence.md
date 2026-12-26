@@ -1,6 +1,6 @@
 # 8. A research run's evidence: fixed inputs, an evaluator out of reach, files on disk
 
-- **Status:** Proposed.
+- **Status:** Accepted: #374 carried it, merged 26 Dec 2026 at 01:13 UTC.
 - **Decided:** 26 Dec 2026, for the research docket's first slice (IV-00, IV-01, RV-01).
 
 ## Context
