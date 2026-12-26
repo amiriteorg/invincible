@@ -341,6 +341,8 @@ NodeTest.test("only a fresh rerun of the same contest that agrees makes a win st
     "B",
     "provisional",
   ]);
+  const roundless = finished("inconclusive", again, { measurements: [] });
+  NodeAssert.equal(confirm(first, roundless).standing, "provisional");
 
   const other = {
     measurements: first.measurements.map((one) => ({ ...one, corpusDigest: digest("f") })),
@@ -356,13 +358,23 @@ NodeTest.test("only a fresh rerun of the same contest that agrees makes a win st
     finished("B", { ...again, inputDigest: digest("9") }),
     finished("B", { ...again, state: "failed" }),
     finished("B", again, other),
+    finished("inconclusive", again, other),
     finished("B", again, patched),
     finished("B", again, { synthetic: false }),
     finished("B", again, { measurements: [] }),
   ]) {
     NodeAssert.throws(() => confirm(first, unlike), /isn't a fresh rerun of/u);
   }
-  NodeAssert.throws(() => confirm(finished("tie"), finished("tie", again)), /no provisional win/u);
+
+  // A tie or a baseline that stays is a decision as much as a win; no verdict is none.
+  for (const winner of ["tie", "baseline"]) {
+    const same = confirm(finished(winner), finished(winner, again));
+    NodeAssert.deepEqual(outcome(same), [winner, "reproduced"]);
+    NodeAssert.equal(confirm(finished(winner), finished("B", again)).winner, "inconclusive");
+  }
+  for (const none of [finished("inconclusive"), { ...first, verdict: null }]) {
+    NodeAssert.throws(() => confirm(none, finished("B", again)), /no decision to check/u);
+  }
 });
 
 const folder = (t: NodeTest.TestContext) => {

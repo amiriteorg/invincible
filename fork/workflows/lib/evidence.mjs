@@ -22,13 +22,14 @@ const frozen = (value) => {
 
 /**
  * The evaluators a request may name: the script in the server's research tools that is one, the files of the project a
- * candidate may change, and, for the fixture, the patch each slot is.
+ * candidate may change, and, for the fixture, its project's one commit and the patch each slot is.
  */
 export const ADAPTERS = frozen({
   "fixture-v1": {
     tool: "fixture.mjs",
     modes: ["fixture"],
     edits: ["search.mjs"],
+    base: "c1887453c24549fb94dfc8a9d5fd2614c375b471",
     candidates: { A: "skipped-query", B: "fast-correct" },
   },
 });
@@ -348,6 +349,8 @@ const FACTS = record({
 /** What an evaluator may answer, by what it was asked: a process of its own, so checked like any other's word. */
 const ANSWERS = {
   candidate: record({}),
+  // The project made again, and the git ids of what its own patches make of the files they change.
+  project: record({ ships: listOf(COMMIT) }),
   stage: record({
     facts: FACTS,
     slots: listOf(record({ slot: oneOf(CONTESTANTS), digest: DIGEST, checks: CHECKS })),

@@ -98,6 +98,35 @@ stopped first.
 A win is `provisional` until a fresh run of the same contest agrees. If that run has any other outcome, the result is
 `inconclusive`, and both runs are kept. If it couldn't tell, the win stays provisional.
 
+## Run it again
+
+A win is one run's word. `fork/research/rerun.mjs` checks a finished run without a server or a model:
+
+```sh
+node fork/research/rerun.mjs --manifest <run>/manifest.json --verify-only   # its files and versions; launches nothing
+node fork/research/rerun.mjs --manifest <run>/manifest.json --fresh         # makes the project again and measures it
+```
+
+A fresh run gets an id and a folder of its own beside the first, which stays as it was, and names it as its parent. Its
+`checked/` holds the first run's report again, with what the two came to together.
+
+| Exit | `outcome`                        | Meaning                                                                          |
+| ---- | -------------------------------- | -------------------------------------------------------------------------------- |
+| 0    | `verified`, `agrees`             | The files are sound, or the decision came out the same: a win, a tie, a baseline |
+| 1    | `disagrees`                      | It came out differently, so there is no winner                                   |
+| 2    | `undecided`, `refused`, `failed` | The new run couldn't tell, the input isn't taken, or something broke             |
+
+It says one line of JSON on stdout, and why on stderr. It refuses a run judged by another version of the evaluator, so use
+the release that made it. Another machine or Node is only noted, under `drift`: each round is compared with the
+baseline's on the same machine.
+
+A run's folder can come from anyone, so nothing in it is believed that can be worked out: not the paths it says a patch
+changes, and no command or project path in it is used. Only patches that ship with the fixture are run. A manifest that
+was rewritten with matching digests still looks sound to `--verify-only`; that takes a fresh run to notice. An exported
+copy has no manifest, so it can't be run again.
+
+Replaying a workflow's trace (`invapp workflow replay`) checks its steps and measures nothing. It never makes a win stand.
+
 ## Try it
 
 It needs git and Node, and `python3` to read a contestant's memory. Nothing leaves the machine.

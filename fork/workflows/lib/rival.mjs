@@ -146,7 +146,7 @@ export function judge({ policy, edits, contestants, rounds }) {
 }
 
 // What a contest was, apart from how it came out: a rerun is of the same contest only where all of it is the same.
-const contestOf = ({ synthetic, run, candidates, measurements }) =>
+const contestOf = ({ synthetic, run, candidates }) =>
   JSON.stringify([
     synthetic,
     run.inputDigest,
@@ -155,19 +155,28 @@ const contestOf = ({ synthetic, run, candidates, measurements }) =>
     run.policyDigest,
     run.seed,
     SLOTS.map((slot) => candidates.findLast((one) => one.slot === slot)?.patchDigest ?? null),
-    [...new Set(measurements.map((one) => [one.evaluatorDigest, one.corpusDigest].join()))],
   ]);
+const evaluatorsOf = ({ measurements }) =>
+  [...new Set(measurements.map((one) => `${one.evaluatorDigest} ${one.corpusDigest}`))].join();
 
 /**
- * What a provisional win comes to once it was run again, from both runs' manifests, neither of which it changes. A
- * rerun that agrees makes it stand; one with any other outcome takes it back; one that couldn't tell does neither.
+ * What a decision (a win, a tie, or a baseline that stays) comes to once it was run again, from both runs' manifests,
+ * neither of which it changes. A rerun that agrees makes it stand; one with any other outcome takes it back; one that
+ * couldn't tell does neither.
  */
 export function confirm(first, rerun) {
-  if (first.verdict?.standing !== "provisional") {
-    throw new Error(`${first.run.runId} has no provisional win to confirm`);
+  if ((first.verdict?.winner ?? "inconclusive") === "inconclusive") {
+    throw new Error(`${first.run.runId} has no decision to check`);
   }
   const fresh = rerun.run.parentId === first.run.runId && rerun.run.runId !== first.run.runId;
-  if (!fresh || rerun.run.state !== "completed" || contestOf(first) !== contestOf(rerun)) {
+  // One that finished no round names no evaluator, and claims nothing.
+  const claims = rerun.verdict?.winner !== "inconclusive" || rerun.measurements.length > 0;
+  if (
+    !fresh ||
+    rerun.run.state !== "completed" ||
+    contestOf(first) !== contestOf(rerun) ||
+    (claims && evaluatorsOf(first) !== evaluatorsOf(rerun))
+  ) {
     throw new Error(`${rerun.run.runId} isn't a fresh rerun of ${first.run.runId}`);
   }
   const rerunId = rerun.run.runId;

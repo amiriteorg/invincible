@@ -10,9 +10,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { readTrace, replay, reportLines } from "../fork/workflowReplay.ts";
+import { makeTraces, WorkflowTraces } from "../fork/workflowTrace.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
@@ -100,6 +103,17 @@ NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...
     ),
     database,
   );
+  // The engine journals a step after its effects land: this says when a run's trace has its end.
+  const traces = NodePath.join(home, "traces");
+  const written = yield* makeTraces(traces);
+  const traced = yield* Deferred.make<void>();
+  const recorder = WorkflowTraces.of({
+    ...written,
+    record: (runId, line) =>
+      Effect.tap(written.record(runId, line), () =>
+        line.kind === "end" ? Deferred.succeed(traced, undefined) : Effect.void,
+      ),
+  });
   const started: Array<string> = [];
   const runtime = Layer.effectContext(
     WorkflowRuntime.make(
@@ -130,6 +144,7 @@ NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...
               }),
             ),
           ),
+          Layer.provide(Layer.succeed(WorkflowTraces, recorder)),
           Layer.provide(Layer.succeed(WorkflowHome, { dir: home })),
           Layer.provide(database),
           Layer.provide(NodeCrypto.layer),
@@ -156,7 +171,20 @@ NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...
     );
   const branches = () => git("branch", "--format=%(refname:short)").split("\n");
   const worktrees = () => git("worktree", "list").split("\n").length;
-  return { home, project, git, allow, runtime, payload, manifestOf, branches, worktrees, started };
+  return {
+    home,
+    project,
+    git,
+    allow,
+    runtime,
+    payload,
+    manifestOf,
+    branches,
+    worktrees,
+    started,
+    traces,
+    traced,
+  };
 });
 
 const start = (payload: unknown) =>
@@ -213,6 +241,34 @@ describe("the rival workflow in the engine", () => {
           assert.isFalse(NodeFS.existsSync(NodePath.join(home, "rival", runId)));
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a replay of a contest's trace measures nothing, and leaves its win provisional", () =>
+    Effect.gen(function* () {
+      const { home, allow, runtime, payload, manifestOf, traces, traced } = yield* setup();
+      const asked = NodePath.join(home, "asked");
+      allow(`NodeFS.appendFileSync(${JSON.stringify(asked)}, asked.step + "\\n");`);
+      const runId = yield* Effect.gen(function* () {
+        const { runId } = yield* start(payload);
+        assert.equal((yield* ended(runId)).status, "completed");
+        yield* Deferred.await(traced);
+        return runId;
+      }).pipe(Effect.provide(runtime));
+      const count = () => NodeFS.readFileSync(asked, "utf8").trim().split("\n").length;
+      const before = manifestOf(runId);
+      // Two turns, the checks and five rounds.
+      assert.equal(count(), 8);
+
+      const [definition] = yield* WorkflowRuntime.loadDefinitions(
+        NodePath.join(home, "workflows/rival.ts"),
+      );
+      const report = yield* replay(definition!, yield* readTrace(traces, runId));
+      assert.isTrue(report.same, reportLines(report).join("\n"));
+      assert.equal(count(), 8);
+      assert.deepEqual(manifestOf(runId), before);
+      assert.equal(before.verdict.standing, "provisional");
+      assert.deepEqual(NodeFS.readdirSync(NodePath.join(home, "research")), [runId]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it.live("a contender that fails keeps its reason, and the other is still judged", () =>
