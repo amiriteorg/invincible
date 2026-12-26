@@ -394,13 +394,14 @@ NodeTest.test(
       const tree = git(NodePath.join(out, slot), "rev-parse", `${headCommit}^{tree}`);
       NodeAssert.equal(git(again, "write-tree"), tree);
     }
-    // What it asked, and the answers it wanted, are in none of the run's files.
+    // What it asked, and the answers it wanted, are in none of the run's files. An id stands alone there:
+    // inside a digest, the same characters are chance.
     const files = NodeFS.readdirSync(done.evidence, { recursive: true, encoding: "utf8" })
       .map((name) => NodePath.join(done.evidence, name))
       .filter((path) => NodeFS.statSync(path).isFile());
     NodeAssert.ok(files.length > 7);
     for (const path of files)
-      NodeAssert.doesNotMatch(NodeFS.readFileSync(path, "utf8"), /zephyr|d00\d\d/u);
+      NodeAssert.doesNotMatch(NodeFS.readFileSync(path, "utf8"), /zephyr|\bd00\d\d\b/u);
   },
 );
 
