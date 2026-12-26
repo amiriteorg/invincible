@@ -74,7 +74,8 @@ change. One that doesn't, or whose turn failed, is out with its reason and is ne
 
 The evaluator is a process of its own, with copies made from the base and the saved patches. If it crashes, hangs or
 gives an answer that doesn't fit, there is no verdict. A contest still going after two hours ends as `timed_out`, and a
-restart gives it no more time. One contest goes at a time on a server, and the next waits, as two would slow each other.
+restart gives it no more time. It ends that way too when the server was down for so long that a candidate's turn ran out:
+that isn't the candidate's failure. One contest goes at a time on a server, and the next waits, as two would slow each other.
 
 The run ends with the winner, whether it stands, the reasons, and `evidence`, the folder its report is in:
 `<home>/research/<run id>/`. That stays until you delete it. A cancelled or failed run leaves a report of what it had.
