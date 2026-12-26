@@ -53,8 +53,8 @@ version. A cost that isn't fully known says so, and is never shown as a total.
 ## Consequences
 
 - The contest can be built and proven now, with no model, container or remote machine. A live contest can't run yet.
-- The records are checked by plain JavaScript (`fork/workflows/lib/evidence.mjs`), so a tool can verify a run's folder
-  with no server.
+- The records will be checked by plain JavaScript in `fork/workflows/lib/`, so a tool can verify a run's folder with no
+  server.
 - Runs take disk space until someone deletes them.
 
 ## Known limits
