@@ -288,11 +288,14 @@ const check = (folder) => {
   return [{ name: "native", status: ran ? (status === 0 ? "passed" : "failed") : "broken" }];
 };
 
-// What decides here, as one digest: a contest is one version's from its first step to its last.
-const evaluatorDigest = () => {
-  const rival = NodeURL.fileURLToPath(import.meta.resolve("../workflows/lib/rival.mjs"));
-  return digestOf([import.meta.filename, rival].map((p) => digestBytes(NodeFS.readFileSync(p))));
-};
+// What decides here, as one digest: a contest is one version's from its first step to its last. Read as this loads,
+// not once a step is done: the files may have changed since, and what ran is what was loaded.
+const EVALUATOR_DIGEST = digestOf(
+  [
+    import.meta.filename,
+    NodeURL.fileURLToPath(import.meta.resolve("../workflows/lib/rival.mjs")),
+  ].map((path) => digestBytes(NodeFS.readFileSync(path))),
+);
 
 const EXPECTED = QUERIES.map((query) => ({ query, ids: expectedOf(query) }));
 
@@ -329,7 +332,7 @@ const STEPS = {
     });
     return {
       facts: {
-        evaluatorDigest: evaluatorDigest(),
+        evaluatorDigest: EVALUATOR_DIGEST,
         corpusDigest: digestOf([DOCUMENTS, EXPECTED]),
         hostClass: `${process.platform}-${process.arch}, ${NodeOS.cpus()[0]?.model ?? "unknown"}`,
         toolchain: `node ${process.version}`,
@@ -346,7 +349,7 @@ const STEPS = {
       if (round !== null && !measured) madeUp(folder, round);
       seen.push({ slot, observed: observe(EXPECTED, round, compared) });
     }
-    return { evaluatorDigest: evaluatorDigest(), slots: seen };
+    return { evaluatorDigest: EVALUATOR_DIGEST, slots: seen };
   },
 };
 
