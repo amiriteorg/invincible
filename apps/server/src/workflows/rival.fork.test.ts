@@ -639,10 +639,10 @@ process.on("exit", () => NodeFS.rmSync(${JSON.stringify(busy)}, { recursive: tru
   it.live("a campaign's end holds: no contest that can't fit, and a fresh run cut off by it", () =>
     Effect.gen(function* () {
       const { allow, runtime, campaign, workflowsDir } = yield* setup();
-      // Fifteen seconds a task and twenty in all, for two hours and eight.
+      // Forty seconds a task and sixty in all, for two hours and eight.
       for (const [file, from, to] of [
-        ["lib/evidence.mjs", "contestMinutes: 120,", "contestMinutes: 15 / 60,"],
-        ["lib/campaign.mjs", "campaignMinutes: 480,", "campaignMinutes: 20 / 60,"],
+        ["lib/evidence.mjs", "contestMinutes: 120,", "contestMinutes: 40 / 60,"],
+        ["lib/campaign.mjs", "campaignMinutes: 480,", "campaignMinutes: 1,"],
       ] as const) {
         const path = NodePath.join(workflowsDir, file);
         const text = NodeFS.readFileSync(path, "utf8");
