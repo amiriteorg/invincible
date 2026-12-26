@@ -63,7 +63,9 @@ It's off until you set it up. No release installs `rival.ts`.
    ```
 
 3. Make the project, `node fork/research/fixture.mjs --out /Users/me/research/fixture`, and start a run with the path and
-   commit it prints, in the Workflows view or with `invapp workflow start rival --key <key> --input '<request>'`.
+   commit it prints, in the Workflows view or with `invapp workflow start rival --key <key> --input '<request>'`. The
+   view's form lists only projects the app has: run `invapp project add /Users/me/research/fixture` first, or paste the
+   request under **Edit as JSON**.
 
 A request it can't take ends the run at once, with the reason. Otherwise each candidate gets a worktree and a branch of
 its own from `baseCommit`, and must leave a commit there, with nothing uncommitted, in plain files the adapter lets it
@@ -80,6 +82,10 @@ the contest works, not that a patch is fast.
 
 A server that restarts during a step runs that step again. Cancelling takes a few seconds: what the contest started is
 stopped first.
+
+To turn it off, remove `research.json`: a new request then ends at once and says why. To take it out, remove `rival.ts`
+too. Neither needs a restart, a contest already going finishes, and the reports stay. The server never puts `rival.ts`
+back, nor changes your copy, so copy it again after an update.
 
 ## How a contest is judged
 
