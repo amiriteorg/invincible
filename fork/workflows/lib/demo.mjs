@@ -50,6 +50,7 @@ const GATES = {
   uncommitted: "left work it hadn't committed",
   not_from_base: "isn't built on the commit it was given",
   off_branch: "left its own branch",
+  turn_failed: "its turn didn't end well",
   not_a_file: "changed something that isn't a plain file",
   checks_failed: "failed the project's own checks",
   checks_broken: "the project's checks couldn't run",

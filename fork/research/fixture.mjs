@@ -288,6 +288,12 @@ const check = (folder) => {
   return [{ name: "native", status: ran ? (status === 0 ? "passed" : "failed") : "broken" }];
 };
 
+// What decides here, as one digest: a contest is one version's from its first step to its last.
+const evaluatorDigest = () => {
+  const rival = NodeURL.fileURLToPath(import.meta.resolve("../workflows/lib/rival.mjs"));
+  return digestOf([import.meta.filename, rival].map((p) => digestBytes(NodeFS.readFileSync(p))));
+};
+
 const EXPECTED = QUERIES.map((query) => ({ query, ids: expectedOf(query) }));
 
 /** Each step of a contest, as asked by lib/contest.mjs. Of the answers it holds, none gets out: only counts and codes. */
@@ -316,16 +322,14 @@ const STEPS = {
       git(work, "clone", "--quiet", "--no-hardlinks", "--no-checkout", project, folder);
       git(folder, "checkout", "--quiet", "--detach", baseCommit);
       if (path !== null) git(folder, "apply", "--index", path);
-      const digest = digestBytes(NodeFS.readFileSync(NodePath.join(folder, "search.mjs")));
+      const search = NodePath.join(folder, "search.mjs");
+      // One a candidate took away is one its checks fail for, not one that stops the others'.
+      const digest = digestBytes(NodeFS.existsSync(search) ? NodeFS.readFileSync(search) : "");
       return { slot, digest, checks: check(folder) };
     });
-    const own = [
-      import.meta.filename,
-      NodeURL.fileURLToPath(import.meta.resolve("../workflows/lib/rival.mjs")),
-    ];
     return {
       facts: {
-        evaluatorDigest: digestOf(own.map((path) => digestBytes(NodeFS.readFileSync(path)))),
+        evaluatorDigest: evaluatorDigest(),
         corpusDigest: digestOf([DOCUMENTS, EXPECTED]),
         hostClass: `${process.platform}-${process.arch}, ${NodeOS.cpus()[0]?.model ?? "unknown"}`,
         toolchain: `node ${process.version}`,
@@ -342,7 +346,7 @@ const STEPS = {
       if (round !== null && !measured) madeUp(folder, round);
       seen.push({ slot, observed: observe(EXPECTED, round, compared) });
     }
-    return { slots: seen };
+    return { evaluatorDigest: evaluatorDigest(), slots: seen };
   },
 };
 

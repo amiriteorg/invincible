@@ -332,7 +332,7 @@ const USAGE = record({
   costStatus: oneOf(["priced", "partly_priced", "unpriced"]),
 });
 const CHECKS = listOf(record({ name: text(128), status: oneOf(["passed", "failed", "broken"]) }));
-const OBSERVED = record({
+const OBSERVED_FIELDS = record({
   passes: whole(1),
   queryCount: whole(1),
   mismatchCount: whole(),
@@ -340,6 +340,18 @@ const OBSERVED = record({
   p95Us: orNull(whole(1)),
   peakRssBytes: orNull(whole(1)),
 });
+const OBSERVED = (value, at) => {
+  const problems = OBSERVED_FIELDS(value, at);
+  if (problems.length > 0) return problems;
+  return [
+    ...((value.p95Us === null) === (value.peakRssBytes === null)
+      ? []
+      : [`${at} has a time or a size, one without the other`]),
+    ...((value.mismatchCount === 0) === (value.gates.length === 0)
+      ? []
+      : [`${at} says both right and wrong`]),
+  ];
+};
 const FACTS = record({
   evaluatorDigest: DIGEST,
   corpusDigest: DIGEST,
@@ -356,11 +368,26 @@ const ANSWERS = {
     slots: listOf(record({ slot: oneOf(CONTESTANTS), digest: DIGEST, checks: CHECKS })),
   }),
   round: record({
+    // Of who measured it, to tell from who staged it.
+    evaluatorDigest: DIGEST,
     slots: listOf(record({ slot: oneOf(CONTESTANTS), observed: orNull(OBSERVED) })),
   }),
 };
-/** What is wrong with an evaluator's answer to `step`, a line each. */
-export const answerProblems = (step, answer) => ANSWERS[step](answer, "it");
+/** Who a request is about, for the steps whose answer is about each. */
+const ASKED = {
+  stage: ({ patches }) => ["baseline", ...patches.map((one) => one.slot)],
+  round: ({ slots }) => slots,
+};
+/** What is wrong with an evaluator's answer to `request`, a line each. */
+export function answerProblems(request, answer) {
+  const { step } = request;
+  const problems = ANSWERS[step](answer, "it");
+  if (problems.length > 0 || !Object.hasOwn(ASKED, step)) return problems;
+  const about = (slots) => slots.toSorted().join();
+  return about(answer.slots.map((one) => one.slot)) === about(ASKED[step](request))
+    ? []
+    : ["it isn't what was asked"];
+}
 
 const VERDICT = record({
   winner: oneOf(["A", "B", "tie", "baseline", "inconclusive"]),

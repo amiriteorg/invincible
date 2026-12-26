@@ -27,13 +27,7 @@ import {
 } from "./evidence.mjs";
 import { judge, roundOrder } from "./rival.mjs";
 import { environment, readTree } from "./run-checks.mjs";
-import {
-  branchHead,
-  changedFiles,
-  currentBranch,
-  missingFrom,
-  removeWorktree,
-} from "./worktree.mjs";
+import { branchHead, changedFiles, currentBranch, missingFrom } from "./worktree.mjs";
 
 export const SLOTS = CONTESTANTS.filter((slot) => slot !== "baseline");
 const CONFIG = "research.json";
@@ -86,7 +80,11 @@ export const prepare = (root, { payload, config, runId, requestKey, over = {} })
   keep(root, "run.json", async () => {
     const at = Date.now();
     const admitted = await admit(payload, { roots: config.roots });
-    const { edits, candidates } = ADAPTERS[payload.adapter];
+    const { edits, candidates, base } = ADAPTERS[payload.adapter];
+    // Its checks run the project's code: only the project it was made for, whose code we know.
+    if (admitted.baseCommit !== base) {
+      throw new Error(`${admitted.baseCommit} isn't ${payload.adapter}'s project`);
+    }
     return {
       run: newRun({
         runId,
@@ -137,7 +135,11 @@ export function evaluate({ tools, adapter }, request, { timeoutMs, signal } = {}
     const stop = (reason) => {
       why ??= reason;
       kill("SIGTERM");
-      last ??= setTimeout(() => kill("SIGKILL"), 2000);
+      last ??= setTimeout(() => {
+        kill("SIGKILL");
+        // What it left running in another group may hold this open for good.
+        child.stdout.destroy();
+      }, 2000);
     };
     const timer = setTimeout(() => stop("it took too long"), timeoutMs);
     const abort = () => stop("the step was stopped");
@@ -159,7 +161,7 @@ export function evaluate({ tools, adapter }, request, { timeoutMs, signal } = {}
       } catch {
         return resolve({ failure: "its answer isn't JSON" });
       }
-      const [problem] = answerProblems(request.step, answer);
+      const [problem] = answerProblems(request, answer);
       return resolve(
         problem === undefined ? { answer } : { failure: `its answer doesn't fit: ${problem}` },
       );
@@ -195,6 +197,7 @@ export const capture = (root, { slot, role, tree, baseCommit, failure = null }) 
       ...(clean ? [] : ["uncommitted"]),
       ...(ours ? [] : ["not_from_base"]),
       ...((await currentBranch(path)) === branch ? [] : ["off_branch"]),
+      ...(failure === null ? [] : ["turn_failed"]),
     ];
     let changedPaths = [];
     let patch = null;
@@ -229,7 +232,14 @@ export const capture = (root, { slot, role, tree, baseCommit, failure = null }) 
   });
 
 // What keeps a candidate from being taken by how it was left, which its patch can't show.
-const REFUSALS = ["no_change", "uncommitted", "not_from_base", "off_branch", "not_a_file"];
+const REFUSALS = [
+  "no_change",
+  "uncommitted",
+  "not_from_base",
+  "off_branch",
+  "turn_failed",
+  "not_a_file",
+];
 
 /** The policy a run was judged by, where it's still one of ours as it was then. */
 export const policyOf = (run) =>
@@ -330,9 +340,11 @@ export const stage = (root, { evaluator, begun, work, timeoutMs, signal }) =>
 /** Round `round`: each contestant measured in turn, as counts and codes. Past the contest's time, it isn't begun. */
 export const measure = (root, { evaluator, begun, work, round, signal }) =>
   keep(root, `rounds/${round}.json`, async () => {
-    const staged = read(root, "stage.json")?.answer?.slots.map((one) => one.slot) ?? [];
+    const { facts, slots = [] } = read(root, "stage.json")?.answer ?? {};
+    const staged = slots.map((one) => one.slot);
     const order = roundOrder(begun.run.seed, round);
-    const left = begun.run.timestamps.accepted + begun.policy.contestMinutes * 60_000 - Date.now();
+    const until = begun.run.timestamps.accepted + begun.policy.contestMinutes * 60_000;
+    const left = until - Date.now();
     if (left <= 0) return { at: Date.now(), order, slots: [], failure: null, late: true };
     if (staged.length === 0)
       return { at: Date.now(), order, slots: [], failure: null, late: false };
@@ -347,7 +359,14 @@ export const measure = (root, { evaluator, begun, work, round, signal }) =>
       timeoutMs: left,
       signal,
     });
-    return { at: Date.now(), order, slots: answer?.slots ?? [], failure, late: false };
+    const at = Date.now();
+    if (failure !== null) return { at, order, slots: [], failure, late: at >= until };
+    // The tools can be replaced while a contest goes on.
+    if (answer.evaluatorDigest !== facts.evaluatorDigest) {
+      const other = "it was measured by another version of the evaluator";
+      return { at, order, slots: [], failure: other, late: false };
+    }
+    return { at, order, slots: answer.slots, failure, late: false };
   });
 
 const LIB = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
@@ -459,7 +478,8 @@ export async function tidy({ project, baseCommit, folder, work, trees }) {
   for (const { path, branch } of trees) {
     if (NodeFS.existsSync(path)) {
       if (!(await readTree(path)).clean || (await currentBranch(path)) !== branch) continue;
-      await removeWorktree({ project, path });
+      // Not by force: git keeps one that was written to since.
+      if ((await readGit(project, ["worktree", "remove", path])) === null) continue;
     }
     if ((await branchHead({ path: project, branch })) === baseCommit) {
       await readGit(project, ["branch", "--quiet", "-D", branch]);
