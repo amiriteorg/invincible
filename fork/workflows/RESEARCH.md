@@ -25,3 +25,26 @@ scratch home. Only what a row says was run was run.
 
 So a request's `mode` will take only `fixture`: patches that ship with the fork, run by the fork's own tool. A mode that runs an agent's
 code stays off until a worker that can't reach the evaluator is proven. Nothing else depends on it.
+
+## A request
+
+`lib/research.ts` holds the schema a Start form is made from, `lib/evidence.mjs` the check itself:
+
+```json
+{
+  "project": "/absolute/path/to/fixture",
+  "baseCommit": "0123456789abcdef0123456789abcdef01234567",
+  "task": "Reduce query latency while preserving every ordered result.",
+  "adapter": "fixture-v1",
+  "mode": "fixture",
+  "policy": "pilot-v1",
+  "seed": 41,
+  "candidateCount": 2
+}
+```
+
+The project must be a repository's own folder under a configured root, and `baseCommit` a full commit id it already
+holds. A branch, a tag's id, a commit that would have to be fetched, an unknown field and an evaluator that isn't
+installed are each refused, with the reason.
+
+Use a new key for a new request: see "One run for a key" above.
