@@ -48,3 +48,41 @@ holds. A branch, a tag's id, a commit that would have to be fetched, an unknown 
 installed are each refused, with the reason.
 
 Use a new key for a new request: see "One run for a key" above.
+
+## How a contest is judged
+
+`lib/rival.mjs` decides, by the policy `pilot-v1`:
+
+1. The baseline must pass its own checks and give every right answer. Otherwise there is no verdict.
+2. A candidate that fails the project's checks, changes a file it may not, or gets one answer wrong in one pass is out,
+   however fast. An answer is wrong when it is missing, given twice, has another number of results, or differs in its
+   first ten, their order included.
+3. A round, time or check that is missing for the baseline, or for a candidate still in, means no verdict. So does a
+   baseline whose p95 varies by more than 5% over the five rounds.
+4. A candidate qualifies by a p95 at least 15% under the baseline's of the same round, in four rounds of five, and a
+   peak memory of at most 105% of it in every round.
+5. When both qualify, the lower median p95 wins, unless they are within 5% of each other: a tie. When none does, the
+   baseline stays.
+
+A win is `provisional` until a fresh run of the same contest agrees. If that run has any other outcome, the result is
+`inconclusive`, and both runs are kept. If it couldn't tell, the win stays provisional.
+
+## Try it
+
+It needs git and Node, and `python3` to read a contestant's memory. Nothing leaves the machine.
+
+```sh
+node fork/research/fixture.mjs --out /tmp/fixture                # the project alone, with its path and commit
+node fork/research/fixture.mjs --contest /tmp/contest            # real answers, made-up times
+node fork/research/fixture.mjs --contest /tmp/timed --measured   # real times, about ten seconds
+```
+
+By default A skips queries of several words and B is right. A passes the project's own tests, which ask for one word at a
+time, and loses. `--a` and `--b` take `fast-correct`, `skipped-query` or `equal-speed`. The verdict, the measurements and
+both patches are in `run/` under the folder you named.
+
+Four measured contests on the MacBook of the table above, at a load of about 5: the baseline's p95 varied by 0.6%, 2.8%
+and 3.6% in three, and B won each. It varied by 22% in the first, which was inconclusive. Run again when that happens. The
+limit isn't there to be raised.
+
+The fixture runs its own patches as you, with nothing to keep them from the evaluator. Don't put anyone else's in it.
