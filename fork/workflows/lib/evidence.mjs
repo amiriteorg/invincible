@@ -109,7 +109,10 @@ const IN_REPOSITORY = when(
 const SLOTS = ["A", "B"];
 export const CONTESTANTS = ["baseline", ...SLOTS];
 
-const PAYLOAD = record({
+/** The checks a record is made of, for another request to be checked as these are. */
+export const FIELDS = { ID, listOf, matching, oneOf, record, text, whole };
+
+export const PAYLOAD_FIELDS = {
   project: ABSOLUTE,
   baseCommit: COMMIT,
   task: text(8000),
@@ -119,7 +122,8 @@ const PAYLOAD = record({
   policy: oneOf(Object.keys(POLICIES)),
   seed: whole(0, 2 ** 31 - 1),
   candidateCount: whole(2, 2),
-});
+};
+const PAYLOAD = record(PAYLOAD_FIELDS);
 
 /** What is wrong with a request for a contest, a line each; none for one that can be admitted. */
 export const payloadProblems = (payload) =>

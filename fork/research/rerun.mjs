@@ -2,6 +2,7 @@
 // A finished contest checked again (fork/workflows/RESEARCH.md), with no server and no model:
 //   node fork/research/rerun.mjs --manifest RUN/manifest.json --verify-only   its files and versions, launching nothing
 //   node fork/research/rerun.mjs --manifest RUN/manifest.json --fresh         measured again, in a new run beside it
+//                                                                   (--id ID names that run, so it can be looked for)
 // It says one line of JSON on stdout, and what went wrong on stderr. It exits 0 for a sound bundle or a decision that
 // came out the same, 1 for one that didn't, and 2 where it can't tell: inputs it won't take, or a run that failed.
 // A report can come from anyone: the evaluator is this folder's own, and no command, path or code in a report is used.
@@ -23,7 +24,7 @@ import {
   takeAgain,
 } from "../workflows/lib/contest.mjs";
 import { reportAgain } from "../workflows/lib/demo.mjs";
-import { ADAPTERS, openRun } from "../workflows/lib/evidence.mjs";
+import { ADAPTERS, FIELDS, openRun } from "../workflows/lib/evidence.mjs";
 import { confirm } from "../workflows/lib/rival.mjs";
 
 const SCHEMA = "invincible-research/rerun@1";
@@ -99,8 +100,11 @@ async function again({ first, from, root, runId, scratch, signal, drift }) {
   return close(root, "completed");
 }
 
-/** What checking the run at `path` came to. `fresh` measures it again; otherwise nothing is launched or written. */
-export async function rerun(path, { fresh, signal }) {
+/**
+ * What checking the run at `path` came to. `fresh` measures it again, as the run `id`; otherwise nothing is launched or
+ * written.
+ */
+export async function rerun(path, { fresh, signal, id = NodeCrypto.randomUUID() }) {
   const said = {
     schemaVersion: SCHEMA,
     outcome: "refused",
@@ -119,7 +123,8 @@ export async function rerun(path, { fresh, signal }) {
     if ((first.verdict?.winner ?? "inconclusive") === "inconclusive" || !first.measurements[0]) {
       refuse("it came to no decision to check: start a new contest instead");
     }
-    const runId = NodeCrypto.randomUUID();
+    if (FIELDS.ID(id, "--id").length > 0) refuse(FIELDS.ID(id, "--id")[0]);
+    const runId = id;
     const root = NodePath.join(NodePath.dirname(from), runId);
     NodeFS.mkdirSync(root, { mode: 0o700 });
     Object.assign(said, { rerunId: runId, evidence: root });
@@ -166,17 +171,18 @@ async function main() {
         manifest: { type: "string" },
         "verify-only": { type: "boolean", default: false },
         fresh: { type: "boolean", default: false },
+        id: { type: "string" },
       },
     }));
   } catch {
     // Said below, as for any other line it can't take.
   }
-  const { manifest, fresh } = values;
-  const usage = "say --manifest RUN/manifest.json, and --verify-only or --fresh";
+  const { manifest, fresh, id } = values;
+  const usage = "say --manifest RUN/manifest.json, and --verify-only or --fresh [--id ID]";
   const said =
-    manifest === undefined || fresh === values["verify-only"]
+    manifest === undefined || fresh === values["verify-only"] || (id !== undefined && !fresh)
       ? { schemaVersion: SCHEMA, outcome: "refused", problems: [usage] }
-      : await rerun(manifest, { fresh, signal: stopping.signal });
+      : await rerun(manifest, { fresh, signal: stopping.signal, id });
   for (const one of said.problems) console.error(one);
   process.stdout.write(`${JSON.stringify(said)}\n`);
   process.exitCode = EXITS[said.outcome];

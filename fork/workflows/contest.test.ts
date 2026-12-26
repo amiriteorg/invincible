@@ -18,6 +18,7 @@ import {
   readConfig,
   stage,
   tidy,
+  timeLeft,
 } from "./lib/contest.mjs";
 import { openRun } from "./lib/evidence.mjs";
 import { addWorktreeAt } from "./lib/worktree.mjs";
@@ -117,6 +118,18 @@ NodeTest.test(
     ] as const) {
       set(config);
       NodeAssert.throws(() => readConfig(home), why);
+    }
+    const budget = { currency: "EUR", nightMinor: 500, monthMinor: 10_000, perUsdBp: 9000 };
+    set({ ...sound, budget });
+    NodeAssert.deepEqual(readConfig(home), { ...sound, budget });
+    for (const over of [
+      { nightMinor: 0.5 },
+      { currency: "€" },
+      { perUsdBp: 0 },
+      { weekMinor: 1 },
+    ]) {
+      set({ ...sound, budget: { ...budget, ...over } });
+      NodeAssert.throws(() => readConfig(home), /budget\./u);
     }
     set(sound, 0o622);
     NodeAssert.throws(() => readConfig(home), /can be written by others/u);
@@ -444,6 +457,28 @@ NodeTest.test(
     const round = await measure(slow.root, { ...slow.input, begun, round: 1 });
     NodeAssert.deepEqual([round.late, round.slots], [true, []]);
     NodeAssert.equal((await close(slow.root, "timed_out")).verdict, null);
+  },
+);
+
+NodeTest.test(
+  "a part of a run begun again after a restart gets only the time it had left, within the contest's",
+  async (t) => {
+    const { root, begun } = await begin(t);
+    const accepted = begun.run.timestamps.accepted;
+    t.mock.timers.enable({ apis: ["Date"], now: accepted });
+    const minutes = (part: string) => timeLeft(root, part, 45).then((ms) => ms / 60_000);
+    NodeAssert.equal(await minutes("turn-A"), 45);
+    t.mock.timers.setTime(accepted + 40 * 60_000);
+    NodeAssert.equal(await minutes("turn-A"), 5);
+    t.mock.timers.setTime(accepted + 100 * 60_000);
+    NodeAssert.equal(await minutes("stage"), 20);
+    // With none left, nothing is launched: there are no tools there.
+    const late = await evaluate(
+      { ...evaluator, tools: "/nowhere" },
+      { step: "candidate" },
+      { timeoutMs: await minutes("turn-A") },
+    );
+    NodeAssert.deepEqual(late, { failure: "it took too long" });
   },
 );
 

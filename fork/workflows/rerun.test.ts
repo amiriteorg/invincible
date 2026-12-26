@@ -109,6 +109,10 @@ NodeTest.test(
     const beside = besides(evidence);
     NodeAssert.equal(rerun(evidence, "--both").code, 2);
     NodeAssert.equal(rerun(evidence, ["--fresh", "--verify-only"]).code, 2);
+    // A run's name is one folder beside the first, and never one that's there.
+    NodeAssert.equal(rerun(evidence, ["--verify-only", "--id", "named"]).code, 2);
+    NodeAssert.equal(rerun(evidence, ["--fresh", "--id", "../named"]).outcome, "refused");
+    NodeAssert.match(rerun(evidence, ["--fresh", "--id", "run"]).problems.join(), /EEXIST/u);
     NodeAssert.equal(rerun(evidence, "--fresh", process.env, "verdict.json").code, 2);
     const open = await doctored((one) => Object.assign(one.verdict, { winner: "inconclusive" }));
     NodeAssert.match(rerun(open, "--fresh").problems.join(), /no decision to check/u);
