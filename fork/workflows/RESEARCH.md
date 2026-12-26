@@ -47,7 +47,7 @@ code stays off until a worker that can't reach the evaluator is proven. Nothing 
 
 The project must be a repository's own folder under a configured root, and `baseCommit` a full commit id it already
 holds. It must be the evaluator's own project too, as its checks run that project's code: for `fixture-v1`, the commit
-that `fixture.mjs --out` makes. A branch, a tag's id, a commit that would have to be fetched, an unknown field and an
+that `fixture.mjs --out` makes, and for `omnid-v1` see below. A branch, a tag's id, a commit that would have to be fetched, an unknown field and an
 evaluator that isn't installed are each refused, with the reason.
 
 Use a new key for a new request: see "One run for a key" above.
@@ -81,8 +81,8 @@ that isn't the candidate's failure. One contest goes at a time on a server, and 
 The run ends with the winner, whether it stands, the reasons, and `evidence`, the folder its report is in:
 `<home>/research/<run id>/`. That stays until you delete it. A cancelled or failed run leaves a report of what it had.
 Afterwards the worktrees go, unless one has work nobody committed, and a branch stays only if it has a commit. Nothing is
-merged, pushed or opened. The times are made up, as in the command below without `--measured`, so a win here shows that
-the contest works, not that a patch is fast.
+merged, pushed or opened. The times of `fixture-v1` are made up, as in the command below without `--measured`, so a win there shows
+that the contest works, not that a patch is fast.
 
 A server that restarts during a step runs that step again. Cancelling takes a few seconds: what the contest started is
 stopped first.
@@ -139,6 +139,30 @@ was rewritten with matching digests still looks sound to `--verify-only`; that t
 copy has no manifest, so it can't be run again.
 
 Replaying a workflow's trace (`invapp workflow replay`) checks its steps and measures nothing. It never makes a win stand.
+
+## Omnid
+
+`omnid-v1` judges two patches to the search of [Omnid](https://github.com/amiriteorg/omnid), a Rust project, at the commit
+`189bc9bb`, by real times. It needs a checkout of it under a root, `cargo` where the server finds it, and
+`cargo fetch --locked` in that checkout once: it builds offline, from the project's own lockfile. Start one as above, with
+`"adapter": "omnid-v1"` and that commit. It takes about ten minutes, half of them the builds.
+
+- **What is asked:** 100 questions of an index of 10,000 made-up pages, of twelve kinds, from outside the process that
+  answers. Ten passes warm up, then 100 are timed. The index is built before that.
+- **What is right:** what Omnid answered at that commit, kept in `fork/research/omnid/queries.jsonl`. All a reader is shown
+  counts, not only the order: titles, passages, addresses and counts too. `omnid.test.ts` makes the pages again without
+  Omnid's code, and checks that each answer holds what was asked for and none is short. It works out the order itself only
+  for the four questions where a page's score is its liveness; for the rest it is Omnid's word.
+- **What it was shown to catch:** its two patches, one that answers nothing to three words and one that turns ties round.
+  Both pass Omnid's own tests, and both lose.
+- **Held out:** 30 of the questions are marked so, for an agent that is given the other 70. They are in a public
+  repository, so for a live contest they have to be others.
+
+No Mac in use was steady enough for it. The baseline's p95 varied by 47% beside other work, and by 28.5% with no other work
+of ours, at a load of about 6. The limit is 5%, so no patch could win there. It takes a machine that does nothing else.
+
+To run one again by hand, say where the checkout is: `rerun.mjs --manifest … --fresh --project /Users/me/research/omnid`. Only
+the base commit is taken from it. A campaign does that by itself.
 
 ## Several in a row
 

@@ -2,7 +2,9 @@
 // A finished contest checked again (fork/workflows/RESEARCH.md), with no server and no model:
 //   node fork/research/rerun.mjs --manifest RUN/manifest.json --verify-only   its files and versions, launching nothing
 //   node fork/research/rerun.mjs --manifest RUN/manifest.json --fresh         measured again, in a new run beside it
-//                                                                   (--id ID names that run, so it can be looked for)
+//                                                                   (--id ID names that run, so it can be looked for;
+//                                                                   --project DIR is a checkout of a project that isn't
+//                                                                   made here, of which only the base commit is used)
 // It says one line of JSON on stdout, and what went wrong on stderr. It exits 0 for a sound bundle or a decision that
 // came out the same, 1 for one that didn't, and 2 where it can't tell: inputs it won't take, or a run that failed.
 // A report can come from anyone: the evaluator is this folder's own, and no command, path or code in a report is used.
@@ -29,7 +31,6 @@ import { confirm } from "../workflows/lib/rival.mjs";
 
 const SCHEMA = "invincible-research/rerun@1";
 const EXITS = { verified: 0, agrees: 0, disagrees: 1, undecided: 2, refused: 2, failed: 2 };
-const STEP_MS = 5 * 60_000;
 
 /** What this can't check, as distinct from a check that failed. */
 class Refused extends Error {}
@@ -64,13 +65,13 @@ function verified(path) {
 }
 
 /** `first` measured again in the new folder `root`, its scratch files in `scratch`. */
-async function again({ first, from, root, runId, scratch, signal, drift }) {
+async function again({ first, from, root, runId, scratch, signal, drift, checkout }) {
   const evaluator = { tools: import.meta.dirname, adapter: first.run.adapterVersion };
   const project = NodePath.join(scratch, "project");
   const work = NodePath.join(scratch, "work");
-  const limits = { timeoutMs: STEP_MS, signal };
+  const limits = { timeoutMs: policyOf(first.run).candidateMinutes * 60_000, signal };
   const begun = await prepareAgain(root, { first, runId, project });
-  const made = await evaluate(evaluator, { step: "project", project }, limits);
+  const made = await evaluate(evaluator, { step: "project", project, from: checkout }, limits);
   if (made.failure) throw new Error(`the project can't be made: ${made.failure}`);
   for (const slot of SLOTS) {
     try {
@@ -104,7 +105,7 @@ async function again({ first, from, root, runId, scratch, signal, drift }) {
  * What checking the run at `path` came to. `fresh` measures it again, as the run `id`; otherwise nothing is launched or
  * written.
  */
-export async function rerun(path, { fresh, signal, id = NodeCrypto.randomUUID() }) {
+export async function rerun(path, { fresh, signal, id = NodeCrypto.randomUUID(), checkout }) {
   const said = {
     schemaVersion: SCHEMA,
     outcome: "refused",
@@ -132,7 +133,7 @@ export async function rerun(path, { fresh, signal, id = NodeCrypto.randomUUID() 
       NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "research-rerun-")),
     );
     const { drift } = said;
-    const second = await again({ first, from, root, runId, scratch, signal, drift });
+    const second = await again({ first, from, root, runId, scratch, signal, drift, checkout });
     if (second.verdict === null) throw new Error("it ran out of time");
     const verdict = confirm(first, second);
     reportAgain(root, "checked", { ...first, verdict });
@@ -172,17 +173,21 @@ async function main() {
         "verify-only": { type: "boolean", default: false },
         fresh: { type: "boolean", default: false },
         id: { type: "string" },
+        project: { type: "string" },
       },
     }));
   } catch {
     // Said below, as for any other line it can't take.
   }
-  const { manifest, fresh, id } = values;
-  const usage = "say --manifest RUN/manifest.json, and --verify-only or --fresh [--id ID]";
+  const { manifest, fresh, id, project } = values;
+  const usage =
+    "say --manifest RUN/manifest.json, and --verify-only or --fresh [--id ID] [--project DIR]";
   const said =
-    manifest === undefined || fresh === values["verify-only"] || (id !== undefined && !fresh)
+    manifest === undefined ||
+    fresh === values["verify-only"] ||
+    ((id ?? project) !== undefined && !fresh)
       ? { schemaVersion: SCHEMA, outcome: "refused", problems: [usage] }
-      : await rerun(manifest, { fresh, signal: stopping.signal, id });
+      : await rerun(manifest, { fresh, signal: stopping.signal, id, checkout: project });
   for (const one of said.problems) console.error(one);
   process.stdout.write(`${JSON.stringify(said)}\n`);
   process.exitCode = EXITS[said.outcome];

@@ -193,7 +193,7 @@ const EVALUATOR_DIGEST = digestOf(
 );
 
 // How a contestant's process is started, and what it is asked.
-const asked = (folder) => {
+export const asked = (folder) => {
   const search = NodeURL.pathToFileURL(NodePath.join(folder, "search.mjs")).href;
   return {
     command: [process.execPath, "--input-type=module", "-e", DRIVER, search],

@@ -285,7 +285,7 @@ export default workflow(
               NodeFS.mkdirSync(root, { recursive: true, mode: 0o700 });
               const tools = toolsOf(evidence);
               const timeoutMs = place.deadline - Date.now();
-              const input = { root, task: one.id, evidence, tools, timeoutMs, signal };
+              const input = { root, task: one.id, evidence, tools, project, timeoutMs, signal };
               const { verdict, rerunId, review } = await checkAgain(input);
               const { winner, standing, reasons } = verdict;
               return { winner, standing, reasons, rerunId, review };

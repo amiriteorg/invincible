@@ -322,12 +322,12 @@ export function morningOf({ night, tasks, elapsedMs, cost, left }) {
 const ENDS_WITHIN_MS = 15_000;
 
 /**
- * The finished contest in `evidence` run again beside it, once for a task of the campaign whose folder is `root`: its
+ * The finished contest of `project` in `evidence` run again beside it, once for a task of the campaign whose folder is `root`: its
  * verdict with what both runs came to, and `review`, why a person has to look, or null. A rerun begun before a crash is
  * looked for and never begun beside another. It ends with the server that began it, within seconds, so it is waited for;
  * one that still can't be told to have ended is left to a person. It throws only once `signal` stopped it.
  */
-export async function checkAgain({ root, task, evidence, tools, timeoutMs, signal }) {
+export async function checkAgain({ root, task, evidence, tools, project, timeoutMs, signal }) {
   const first = openRun(evidence);
   const rerunId = `${NodePath.basename(root)}-${task}`;
   const folder = NodePath.join(NodePath.dirname(evidence), rerunId);
@@ -355,6 +355,8 @@ export async function checkAgain({ root, task, evidence, tools, timeoutMs, signa
       "--fresh",
       "--id",
       rerunId,
+      "--project",
+      project,
     ];
     // It stops what it started before it goes.
     const ran = await runScript(NodePath.join(tools, "rerun.mjs"), args, {

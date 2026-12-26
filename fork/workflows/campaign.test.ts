@@ -375,7 +375,8 @@ const again = async (name: string, over = {}) => {
   const { evidence } = await first;
   const root = NodePath.join(home, name);
   NodeFS.mkdirSync(root);
-  return { root, task: "a", evidence, tools: TOOLS, timeoutMs: 60_000, ...over };
+  const project = NodePath.join(home, "project");
+  return { root, task: "a", evidence, tools: TOOLS, project, timeoutMs: 60_000, ...over };
 };
 const runsIn = () => NodeFS.readdirSync(home).filter((name) => name.endsWith("-a"));
 
