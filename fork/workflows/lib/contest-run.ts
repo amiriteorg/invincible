@@ -6,7 +6,6 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
-  evaluate,
   capture,
   close,
   measure,
@@ -14,6 +13,7 @@ import {
   readConfig,
   SLOTS,
   stage,
+  takeTurn,
   tidy,
   timeLeft,
 } from "./contest.mjs";
@@ -53,9 +53,16 @@ const Prepared = Schema.Struct({
       candidates: Schema.Record(Schema.String, Schema.String),
       rounds: Schema.Number,
       candidateMinutes: Schema.Number,
+      tools: Schema.String,
     }),
   ),
 });
+const Turn = Schema.Struct({ failure: Schema.NullOr(Schema.String), late: Schema.Boolean });
+
+// The runs with something going outside the engine now. That can outlast a run that is cancelled, by as long as it takes
+// to stop, which the engine tells nobody.
+const working = new Set<string>();
+export const isWorking = (runId: string) => working.has(runId);
 
 /**
  * A step of the run `runId` of `name` that works outside the engine. The engine lets a step finish once its run is
@@ -72,10 +79,13 @@ export const stepOf = (name: string, runId: string) => {
       { returns },
       Effect.raceFirst(
         Effect.callback<A, string>((resume, signal) => {
-          const done = action(signal).then(
-            (value) => resume(Effect.succeed(value)),
-            (error) => resume(Effect.fail(String(error))),
-          );
+          working.add(runId);
+          const done = action(signal)
+            .finally(() => working.delete(runId))
+            .then(
+              (value) => resume(Effect.succeed(value)),
+              (error) => resume(Effect.fail(String(error))),
+            );
           return Effect.promise(() => done);
         }),
         Effect.andThen(cancelled, Effect.fail("the run was cancelled")),
@@ -83,8 +93,16 @@ export const stepOf = (name: string, runId: string) => {
     );
 };
 
-/** The contest as the workflow `name`. One started by a campaign has the machine already, as its campaign holds it. */
-export const contest = (name: string, { held = false } = {}) =>
+/** What a step's code may ask of the engine. */
+type InStep = Effect.Services<Parameters<typeof step>[2]>;
+/**
+ * The contest as the workflow `name`. One that a campaign starts has the machine already, as its campaign holds it:
+ * `isHeld` says whether the run is such a one, and any other is refused.
+ */
+export const contest = <E = never>(
+  name: string,
+  isHeld?: (runId: string) => Effect.Effect<boolean, E, InStep>,
+) =>
   workflow(
     name,
     {
@@ -119,6 +137,12 @@ export const contest = (name: string, { held = false } = {}) =>
     },
     Effect.fn(function* (payload, run) {
       yield* title(`Contest: ${String(payload.task).split("\n")[0]!.slice(0, 80)}`);
+      if (
+        isHeld !== undefined &&
+        !(yield* step("held", { returns: Schema.Boolean }, isHeld(run.id)))
+      ) {
+        return yield* T3.stop("only a campaign starts this one: by hand, start rival");
+      }
       const { evidence, work, treeOf } = placesOf(run.id);
       // A step on the run's files, which ends as they say when it's run again.
       const doing = stepOf(name, run.id);
@@ -135,21 +159,19 @@ export const contest = (name: string, { held = false } = {}) =>
           } catch (error) {
             return { refused: error instanceof Error ? error.message : String(error), begun: null };
           }
-          const { project, run: record, candidates, policy } = readBegun();
+          const { project, run: record, candidates, policy, tools } = readBegun();
           const { rounds, candidateMinutes } = policy;
           const { baseCommit } = record;
           return {
             refused: null,
-            begun: { project, baseCommit, candidates, rounds, candidateMinutes },
+            begun: { project, baseCommit, candidates, rounds, candidateMinutes, tools },
           };
         });
         if (begun === null) return yield* T3.stop(refused ?? "the request couldn't be taken");
         const { project, baseCommit, candidateMinutes } = begun;
-        const evaluator = () => ({
-          tools: readConfig(HOME).tools,
-          adapter: payload.adapter as string,
-        });
+        const evaluator = { tools: begun.tools, adapter: payload.adapter as string };
 
+        let late = false;
         // One that fails keeps its reason and leaves the other's work alone.
         for (const slot of SLOTS) {
           const tree = treeOf(slot);
@@ -162,36 +184,35 @@ export const contest = (name: string, { held = false } = {}) =>
               return null;
             }),
           );
-          const failure = yield* doing(
-            `candidate/${slot}/turn/1`,
-            Schema.NullOr(Schema.String),
-            async (signal) => {
-              const request = { step: "candidate", tree: tree.path, patch: role, baseCommit };
-              const timeoutMs = await timeLeft(evidence, `turn-${slot}`, candidateMinutes);
-              return (await evaluate(evaluator(), request, { timeoutMs, signal })).failure ?? null;
-            },
-          );
+          const turn = yield* doing(`candidate/${slot}/turn/1`, Turn, (signal) => {
+            const request = { step: "candidate", tree: tree.path, patch: role, baseCommit };
+            return takeTurn(evidence, {
+              evaluator,
+              slot,
+              request,
+              minutes: candidateMinutes,
+              signal,
+            });
+          });
+          late = turn.late;
+          if (late) break;
+          const { failure } = turn;
           yield* doing(`candidate/${slot}/captured`, Schema.Array(Schema.String), async () => {
             const kept = await capture(evidence, { slot, role, tree, baseCommit, failure });
             return kept.refused;
           });
         }
 
-        yield* doing("judge/stage", Schema.NullOr(Schema.String), async (signal) => {
-          const timeoutMs = await timeLeft(evidence, "stage", candidateMinutes);
-          const staged = await stage(evidence, {
-            evaluator: evaluator(),
-            begun: readBegun(),
-            work,
-            timeoutMs,
-            signal,
+        if (!late) {
+          yield* doing("judge/stage", Schema.NullOr(Schema.String), async (signal) => {
+            const timeoutMs = await timeLeft(evidence, "stage", candidateMinutes);
+            const input = { evaluator, begun: readBegun(), work, timeoutMs, signal };
+            return (await stage(evidence, input)).failure;
           });
-          return staged.failure;
-        });
-        let late = false;
+        }
         for (let round = 1; round <= begun.rounds && !late; round += 1) {
           late = yield* doing(`judge/round/${round}`, Schema.Boolean, async (signal) => {
-            const input = { evaluator: evaluator(), begun: readBegun(), work, round, signal };
+            const input = { evaluator, begun: readBegun(), work, round, signal };
             return (await measure(evidence, input)).late;
           });
         }
@@ -210,6 +231,6 @@ export const contest = (name: string, { held = false } = {}) =>
           };
         });
       });
-      return yield* held ? body : alone(body);
+      return yield* isHeld === undefined ? alone(body) : body;
     }),
   );

@@ -16,8 +16,8 @@ import {
   release,
   summaryOf,
 } from "./lib/campaign.mjs";
-import { alone, contest, evidenceOf, HOME, stepOf } from "./lib/contest-run.ts";
-import { readConfig } from "./lib/contest.mjs";
+import { alone, contest, evidenceOf, HOME, isWorking, stepOf } from "./lib/contest-run.ts";
+import { readConfig, toolsOf } from "./lib/contest.mjs";
 import { admit, digestOf, openRun, POLICIES } from "./lib/evidence.mjs";
 import {
   CampaignPayload,
@@ -30,7 +30,7 @@ import {
 const { workflow, step, title, invoke, wait } = T3;
 
 const NAME = "dreamstack";
-const campaignContest = contest("dreamstack-contest", { held: true });
+const CONTEST = "dreamstack-contest";
 type Outcome = (typeof CampaignResult.Type)["tasks"][number];
 
 const Admitted = Schema.Struct({
@@ -65,9 +65,17 @@ const Checked = Schema.Struct({
 const keyOf = (runId: string, task: string) => `${runId}/${task}`;
 /** The contest a campaign started under `key`, if it did. */
 const contestRun = (key: string) =>
-  Effect.map(T3.runs({ workflow: campaignContest, keyPrefix: key }), (found) =>
+  Effect.map(T3.runs({ workflow: CONTEST, keyPrefix: key }), (found) =>
     found.find((one) => one.key === key),
   );
+const campaignContest = contest(CONTEST, (runId) =>
+  Effect.gen(function* () {
+    const { places } = Option.getOrElse(yield* ledger.get, () => EMPTY);
+    const open = places.find((one) => !one.settled);
+    if (open === undefined) return false;
+    return (yield* contestRun(keyOf(open.campaign, open.task)))?.id === runId;
+  }),
+);
 // The threads a contest used, or null when that can't be told. Nothing reads what one cost yet, as no mode starts any.
 const threadsOf = (runId: string) => {
   try {
@@ -79,7 +87,7 @@ const threadsOf = (runId: string) => {
     return null;
   }
 };
-/** The place the campaign has, given back with what its contest used. Safe to repeat. */
+/** The place the campaign has, given back once its contest is over, with what that used. Safe to repeat. */
 const giveBack = (runId: string) =>
   Effect.gen(function* () {
     const open = placeOf(
@@ -87,7 +95,13 @@ const giveBack = (runId: string) =>
       runId,
     );
     if (open === undefined) return;
-    const child = yield* contestRun(keyOf(runId, open.task));
+    // A contest that is cancelled still has to stop what it runs.
+    const child = yield* contestRun(keyOf(runId, open.task)).pipe(
+      Effect.repeat({
+        schedule: Schedule.spaced("200 millis"),
+        until: (one) => one === undefined || (one.endedAt !== null && !isWorking(one.id)),
+      }),
+    );
     const threads = child === undefined ? [] : threadsOf(child.id);
     yield* ledger.update((now) =>
       release(
@@ -96,6 +110,21 @@ const giveBack = (runId: string) =>
         threads,
       ),
     );
+  });
+
+/**
+ * The place of another campaign that has ended, given back for it. A cancelled one loses its place in the pool at once,
+ * so the next campaign is here before that one's contest has stopped.
+ */
+const clearEnded = (runId: string) =>
+  Effect.gen(function* () {
+    const { places } = Option.getOrElse(yield* ledger.get, () => EMPTY);
+    const other = places.find((one) => !one.settled && one.campaign !== runId)?.campaign;
+    if (other === undefined) return;
+    const run = (yield* T3.runs({ workflow: NAME })).find((one) => one.id === other);
+    if (run === undefined || run.endedAt === null) return;
+    // It takes seconds. One that doesn't stop is still going, as admitTask will say.
+    yield* Effect.timeoutOption(giveBack(other), "5 minutes");
   });
 
 const unmeasured = (id: string, state: Outcome["state"], reason: string): Outcome => ({
@@ -159,6 +188,7 @@ export default workflow(
             if (digestOf(POLICIES[policy as keyof typeof POLICIES]) !== terms.policyDigest) {
               return { refused: "its policy changed since it began", deadline: 0, leftMs: 0 };
             }
+            yield* clearEnded(run.id);
             if (payload.nightly === true) {
               const kept = Option.getOrNull(yield* NIGHTLY.get) as { enabled?: unknown } | null;
               if (kept?.enabled !== true) {
@@ -241,7 +271,7 @@ export default workflow(
             const again = yield* doing(at("again"), Checked, async (signal) => {
               const root = NodePath.join(HOME, NAME, run.id);
               NodeFS.mkdirSync(root, { recursive: true, mode: 0o700 });
-              const { tools } = readConfig(HOME);
+              const tools = toolsOf(evidence);
               const timeoutMs = place.deadline - Date.now();
               const input = { root, task: one.id, evidence, tools, timeoutMs, signal };
               const { verdict, rerunId, review } = await checkAgain(input);

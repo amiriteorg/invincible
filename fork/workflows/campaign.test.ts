@@ -3,6 +3,7 @@
 // held before it can be spent, and a finished contest run again once. The workflow itself is proven in the engine:
 // apps/server/src/workflows/rival.fork.test.ts.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -79,6 +80,8 @@ NodeTest.test("a campaign is one evaluator and up to ten tasks, each with an id 
     [{ tasks: [] }, /1 to 10/u],
     [{ tasks: many(11) }, /1 to 10/u],
     [{ tasks: [task("a"), task("a")] }, /a is there twice/u],
+    // One file, on a Mac.
+    [{ tasks: [task("a"), task("A")] }, /a is there twice/u],
     [{ tasks: [{ ...task("a"), command: "make" }] }, /command isn't a field/u],
     [{ tasks: [task("../a")] }, /tasks\[0\]\.id/u],
     [{ tasks: [{ ...task("a"), seed: -1 }] }, /tasks\[0\]\.seed/u],
@@ -362,7 +365,7 @@ NodeTest.test("a decision is run again once, and asked again reads what that cam
 
 NodeTest.test("a rerun cut short leaves the win provisional and for a person", async () => {
   // Begun before a crash, and nobody can say whether it's still going.
-  const lost = await again("lost");
+  const lost = await again("lost", { timeoutMs: 500 });
   await claim(
     lost.root,
     { id: "a", action: "rerun", inputDigest: digestOf(openRun(lost.evidence)) },
@@ -397,6 +400,44 @@ for (;;) await new Promise((resolve) => setTimeout(resolve, 1000));
   NodeAssert.match(hung.review, /too long/u);
   NodeAssert.deepEqual([hung.verdict.winner, hung.verdict.standing], ["B", "provisional"]);
   NodeAssert.equal(openRun(NodePath.join(home, "hung-a")).run.state, "cancelled");
+  NodeAssert.throws(() => process.kill(Number(NodeFS.readFileSync(pid, "utf8")), 0));
+});
+
+NodeTest.test("a rerun ends with the server that began it, and says so to the next", async () => {
+  const slow = NodePath.join(home, "slow-too");
+  NodeFS.cpSync(TOOLS, NodePath.join(slow, "research"), { recursive: true });
+  NodeFS.cpSync(NodePath.join(import.meta.dirname, "lib"), NodePath.join(slow, "workflows/lib"), {
+    recursive: true,
+  });
+  const pid = NodePath.join(slow, "pid");
+  NodeFS.writeFileSync(
+    NodePath.join(slow, "research/fixture.mjs"),
+    `import * as NodeFS from "node:fs";
+NodeFS.writeFileSync(${JSON.stringify(`${pid}.tmp`)}, String(process.pid));
+NodeFS.renameSync(${JSON.stringify(`${pid}.tmp`)}, ${JSON.stringify(pid)});
+for (;;) await new Promise((resolve) => setTimeout(resolve, 1000));
+`,
+  );
+  const input = await again("killed", { tools: NodePath.join(slow, "research") });
+  const going = new Promise<void>((resolve) => {
+    const watching = NodeFS.watch(slow, (_event, name) => {
+      if (name !== "pid") return;
+      watching.close();
+      resolve();
+    });
+  });
+  const lib = NodePath.join(import.meta.dirname, "lib/campaign.mjs");
+  const server = NodeChildProcess.spawn(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `const { checkAgain } = await import(${JSON.stringify(lib)});
+await checkAgain(${JSON.stringify(input)});`,
+  ]);
+  await going;
+  server.kill("SIGKILL");
+  const said = await checkAgain(input);
+  NodeAssert.match(said.review, /cut short \(cancelled\)/u);
+  NodeAssert.deepEqual([said.verdict.standing, said.rerunId], ["provisional", "killed-a"]);
   NodeAssert.throws(() => process.kill(Number(NodeFS.readFileSync(pid, "utf8")), 0));
 });
 

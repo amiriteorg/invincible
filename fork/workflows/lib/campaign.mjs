@@ -28,7 +28,8 @@ const CAMPAIGN = record({
     if (value.length < 1 || value.length > LIMITS.tasks) {
       return [`${at} holds ${value.length}, and takes 1 to ${LIMITS.tasks}`];
     }
-    const ids = value.map((one) => one.id);
+    // Each names a file, and a Mac's disk doesn't tell A from a.
+    const ids = value.map((one) => one.id.toLowerCase());
     return [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))].map(
       (id) => `${at}: ${id} is there twice`,
     );
@@ -303,11 +304,13 @@ export function morningOf({ night, tasks, elapsedMs, cost, left }) {
   ].join("\n");
 }
 
+const ENDS_WITHIN_MS = 15_000;
+
 /**
  * The finished contest in `evidence` run again beside it, once for a task of the campaign whose folder is `root`: its
  * verdict with what both runs came to, and `review`, why a person has to look, or null. A rerun begun before a crash is
- * looked for and never begun beside another: one that can't be told to have ended is left to a person. It throws only
- * once `signal` stopped it.
+ * looked for and never begun beside another. It ends with the server that began it, within seconds, so it is waited for;
+ * one that still can't be told to have ended is left to a person. It throws only once `signal` stopped it.
  */
 export async function checkAgain({ root, task, evidence, tools, timeoutMs, signal }) {
   const first = openRun(evidence);
@@ -319,11 +322,14 @@ export async function checkAgain({ root, task, evidence, tools, timeoutMs, signa
   }
 
   const intent = { id: task, action: "rerun", inputDigest: digestOf(first) };
-  const next = await claim(root, intent, () => {
+  const next = await claim(root, intent, async () => {
     if (!NodeFS.existsSync(folder)) return { state: "absent" };
-    return NodeFS.existsSync(NodePath.join(folder, "manifest.json"))
-      ? { state: "found", ref: rerunId }
-      : { state: "unknown" };
+    const isOver = () => NodeFS.existsSync(NodePath.join(folder, "manifest.json"));
+    const until = Date.now() + Math.min(timeoutMs, ENDS_WITHIN_MS);
+    while (!isOver() && Date.now() < until && !signal?.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return isOver() ? { state: "found", ref: rerunId } : { state: "unknown" };
   });
   if (next.next === "review") return left(`its fresh run: ${next.reason}`);
   let why = null;
