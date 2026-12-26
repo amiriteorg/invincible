@@ -273,8 +273,12 @@ describe("the rival workflow in the engine", () => {
 
   it.live("a contender that fails keeps its reason, and the other is still judged", () =>
     Effect.gen(function* () {
-      const { allow, runtime, payload, manifestOf, branches } = yield* setup();
-      allow('if (asked.patch === "skipped-query") process.exit(7);');
+      const { home, allow, runtime, payload, manifestOf, branches } = yield* setup();
+      // Research is turned off meanwhile too, which is for the next contest and not for this one.
+      allow(`if (asked.patch === "skipped-query") {
+  NodeFS.rmSync(${JSON.stringify(NodePath.join(home, "research.json"))});
+  process.exit(7);
+}`);
       yield* Effect.gen(function* () {
         const { runId } = yield* start(payload);
         const run = yield* ended(runId);
@@ -350,6 +354,46 @@ describe("the rival workflow in the engine", () => {
         );
         assert.equal(worktrees(), 1);
         assert.lengthOf(branches(), 2);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("the next contest begins once a cancelled one has stopped", () =>
+    Effect.gen(function* () {
+      const { home, allow, runtime, payload } = yield* setup();
+      const pid = NodePath.join(home, "pid");
+      const overlaps = NodePath.join(home, "overlaps");
+      // The first is ended only by force. Any that begins while it is there still is an overlap.
+      allow(`if (NodeFS.existsSync(${JSON.stringify(pid)})) {
+  try {
+    process.kill(Number(NodeFS.readFileSync(${JSON.stringify(pid)}, "utf8")), 0);
+    NodeFS.appendFileSync(${JSON.stringify(overlaps)}, asked.step + "\\n");
+  } catch {}
+} else {
+  process.on("SIGTERM", () => {});
+  NodeFS.writeFileSync(${JSON.stringify(`${pid}.tmp`)}, String(process.pid));
+  NodeFS.renameSync(${JSON.stringify(`${pid}.tmp`)}, ${JSON.stringify(pid)});
+  for (;;) await new Promise((resolve) => setTimeout(resolve, 1000));
+}`);
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const held = Effect.callback<void>((resume) => {
+          const watching = NodeFS.watch(home, (_event, name) => {
+            if (name !== "pid") return;
+            watching.close();
+            resume(Effect.void);
+          });
+        });
+        const [, { runId }] = yield* Effect.all([held, start(payload)], {
+          concurrency: "unbounded",
+        });
+        const next = yield* workflows.start("rival", payload, { idempotencyKey: "two" });
+        yield* workflows.waitFor(next.runId, (one) => one.status === "waiting");
+        yield* workflows.cancel(runId, "not needed");
+        const run = yield* ended(next.runId);
+        assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
+        assert.deepInclude(run.result as object, { winner: "B" });
+        assert.isFalse(NodeFS.existsSync(overlaps));
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

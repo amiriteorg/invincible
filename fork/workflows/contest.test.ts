@@ -17,7 +17,9 @@ import {
   prepare,
   readConfig,
   stage,
+  takeTurn,
   tidy,
+  timeLeft,
 } from "./lib/contest.mjs";
 import { openRun } from "./lib/evidence.mjs";
 import { addWorktreeAt } from "./lib/worktree.mjs";
@@ -117,6 +119,18 @@ NodeTest.test(
     ] as const) {
       set(config);
       NodeAssert.throws(() => readConfig(home), why);
+    }
+    const budget = { currency: "EUR", nightMinor: 500, monthMinor: 10_000, perUsdBp: 9000 };
+    set({ ...sound, budget });
+    NodeAssert.deepEqual(readConfig(home), { ...sound, budget });
+    for (const over of [
+      { nightMinor: 0.5 },
+      { currency: "€" },
+      { perUsdBp: 0 },
+      { weekMinor: 1 },
+    ]) {
+      set({ ...sound, budget: { ...budget, ...over } });
+      NodeAssert.throws(() => readConfig(home), /budget\./u);
     }
     set(sound, 0o622);
     NodeAssert.throws(() => readConfig(home), /can be written by others/u);
@@ -260,6 +274,58 @@ NodeTest.test("a round counts only as an answer to what was asked, by who set it
   ] as const) {
     NodeAssert.match((await failureOf(said)) ?? "", why);
   }
+});
+
+NodeTest.test(
+  "a turn that a restart or the contest's end cut short isn't its candidate's failure",
+  async (t) => {
+    const run = await begin(t);
+    const tools = folder(t);
+    write(tools, "fixture.mjs", "setInterval(() => {}, 1e3)");
+    const turn = (slot: string, minutes: number) =>
+      takeTurn(run.root, { evaluator: { ...evaluator, tools }, slot, request: {}, minutes });
+    const failure = "it took too long";
+    // The whole of its time was its own.
+    NodeAssert.deepEqual(await turn("A", 0.01), { failure, late: false });
+    // The server was down when that time ended.
+    NodeAssert.deepEqual(await turn("A", 0.01), { failure, late: true });
+    const kept = structuredClone(run.begun);
+    kept.run.timestamps.accepted = Date.now() + 500 - kept.policy.contestMinutes * 60_000;
+    write(run.root, "run.json", JSON.stringify(kept));
+    NodeAssert.deepEqual(await turn("B", 45), { failure, late: true });
+  },
+);
+
+NodeTest.test("what a killed server was running ends too", async (t) => {
+  const home = folder(t);
+  write(
+    home,
+    "tool.mjs",
+    `import * as fs from "node:fs";
+process.on("SIGTERM", () => { fs.writeFileSync("ended", ""); process.exit(1); });
+setInterval(() => {}, 1e3);
+fs.writeFileSync("going", "");`,
+  );
+  write(
+    home,
+    "server.mjs",
+    `import { runScript } from ${JSON.stringify(NodePath.join(import.meta.dirname, "lib/contest.mjs"))};
+await runScript("tool.mjs", [], { timeoutMs: 60_000 });`,
+  );
+  const seen = (file: string) =>
+    new Promise<void>((resolve) => {
+      const watching = NodeFS.watch(home, (_event, name) => {
+        if (name !== file) return;
+        watching.close();
+        resolve();
+      });
+    });
+  const going = seen("going");
+  const server = NodeChildProcess.spawn(process.execPath, ["server.mjs"], { cwd: home });
+  await going;
+  const ended = seen("ended");
+  server.kill("SIGKILL");
+  await ended;
 });
 
 NodeTest.test("a contest whose last round is cut off by its end has run out of time", async (t) => {
@@ -444,6 +510,28 @@ NodeTest.test(
     const round = await measure(slow.root, { ...slow.input, begun, round: 1 });
     NodeAssert.deepEqual([round.late, round.slots], [true, []]);
     NodeAssert.equal((await close(slow.root, "timed_out")).verdict, null);
+  },
+);
+
+NodeTest.test(
+  "a part of a run begun again after a restart gets only the time it had left, within the contest's",
+  async (t) => {
+    const { root, begun } = await begin(t);
+    const accepted = begun.run.timestamps.accepted;
+    t.mock.timers.enable({ apis: ["Date"], now: accepted });
+    const minutes = (part: string) => timeLeft(root, part, 45).then((ms) => ms / 60_000);
+    NodeAssert.equal(await minutes("turn-A"), 45);
+    t.mock.timers.setTime(accepted + 40 * 60_000);
+    NodeAssert.equal(await minutes("turn-A"), 5);
+    t.mock.timers.setTime(accepted + 100 * 60_000);
+    NodeAssert.equal(await minutes("stage"), 20);
+    // With none left, nothing is launched: there are no tools there.
+    const late = await evaluate(
+      { ...evaluator, tools: "/nowhere" },
+      { step: "candidate" },
+      { timeoutMs: await minutes("turn-A") },
+    );
+    NodeAssert.deepEqual(late, { failure: "it took too long" });
   },
 );
 

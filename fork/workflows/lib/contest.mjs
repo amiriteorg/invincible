@@ -15,6 +15,7 @@ import {
   CONTESTANTS,
   digestBytes,
   digestOf,
+  FIELDS,
   newRun,
   openRun,
   readGit,
@@ -31,11 +32,22 @@ import { branchHead, changedFiles, currentBranch, missingFrom } from "./worktree
 
 export const SLOTS = CONTESTANTS.filter((slot) => slot !== "baseline");
 const CONFIG = "research.json";
+
+// What paid work may cost, in the currency's smallest unit.
+const BUDGET = FIELDS.record({
+  currency: FIELDS.matching(/^[A-Z]{3}$/u, "a currency's three letters"),
+  nightMinor: FIELDS.whole(),
+  monthMinor: FIELDS.whole(),
+  // What a dollar is in that currency, in 1/10,000: usage is priced in dollars.
+  perUsdBp: FIELDS.whole(1),
+});
+
 const ANSWER_BYTES = 1024 * 1024;
 
 /**
- * What the server's owner allows: `<home>/research.json`, `{ "roots": ["/…"], "tools": "/…/fork/research" }`. Never from
- * a request: it says which folders may be read and which scripts run. It throws where there is none, or it isn't sound.
+ * What the server's owner allows: `<home>/research.json`, `{ "roots": ["/…"], "tools": "/…/fork/research" }`, and a
+ * `budget` for paid work if there may be any. Never from a request: it says which folders may be read, which scripts run
+ * and what may be spent. It throws where there is none, or it isn't sound.
  */
 export function readConfig(home) {
   const path = NodePath.join(home, CONFIG);
@@ -52,14 +64,17 @@ export function readConfig(home) {
   } catch (error) {
     throw new Error(`${path} can't be read: ${error.message}`, { cause: error });
   }
-  const { roots, tools, ...rest } = config ?? {};
+  const { roots, tools, budget, ...rest } = config ?? {};
   const absolute = (one) => typeof one === "string" && NodePath.isAbsolute(one);
   if (!Array.isArray(roots) || roots.length === 0 || !roots.every(absolute) || !absolute(tools)) {
     throw new Error(`${path} needs "roots", a list of absolute paths, and "tools", one`);
   }
   if (Object.keys(rest).length > 0)
     throw new Error(`${path}: ${Object.keys(rest)[0]} isn't a field`);
-  return { roots, tools };
+  if (budget === undefined) return { roots, tools };
+  const [problem] = BUDGET(budget, "budget");
+  if (problem !== undefined) throw new Error(`${path}: ${problem}`);
+  return { roots, tools, budget };
 }
 
 const read = (root, name) => {
@@ -98,31 +113,47 @@ export const prepare = (root, { payload, config, runId, requestKey, over = {} })
       edits,
       candidates,
       synthetic: payload.mode === "fixture",
+      // Kept, so a contest goes on by what it began with when research.json changes or goes.
+      tools: config.tools ?? null,
       preparedAt: Date.now(),
       // The fixture's own command line may choose other patches, and time them.
       ...over,
     };
   });
 
+/** When the contest itself must be over: a time set as it was accepted, which a restart doesn't move. */
+const endOf = ({ run, policy }) => run.timestamps.accepted + policy.contestMinutes * 60_000;
+
 /**
- * What the evaluator `adapter` answers to `request`, `{ step, … }`, or why it didn't. It throws only once `signal` stopped
- * it: a server that restarts says nothing about a candidate, so nothing is kept and the step is run again.
+ * The ms the run's part `name` still has: `minutes` from when it first began, and no more than the contest has. The time
+ * it ends is on disk before it begins, so one run again after a restart gets only what is left.
  */
-export function evaluate({ tools, adapter }, request, { timeoutMs, signal } = {}) {
+export async function timeLeft(root, name, minutes) {
+  const { until } = await keep(root, `deadlines/${name}.json`, () => ({
+    until: Math.min(Date.now() + minutes * 60_000, endOf(read(root, "run.json"))),
+  }));
+  return until - Date.now();
+}
+
+const TOO_LONG = "it took too long";
+const LEASH = NodeURL.pathToFileURL(NodePath.join(import.meta.dirname, "leash.mjs")).href;
+
+/**
+ * Runs one of the research tools as a process of its own: what it `said`, and `why` it didn't end well, or null. It
+ * throws only once `signal` stopped it, when it and its group are gone.
+ */
+export function runScript(script, args, { timeoutMs, signal, graceMs = 2000 } = {}) {
+  if (timeoutMs <= 0) return Promise.resolve({ said: "", why: TOO_LONG });
   return new Promise((resolve, reject) => {
     let said = "";
     let why = null;
-    const script = NodePath.join(tools, ADAPTERS[adapter].tool);
-    const child = NodeChildProcess.spawn(
-      process.execPath,
-      [script, "--evaluate", JSON.stringify(request)],
-      {
-        // The desktop app's own binary runs a script only when told to be Node.
-        env: { ...environment(), ELECTRON_RUN_AS_NODE: "1" },
-        detached: true,
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
+    const child = NodeChildProcess.spawn(process.execPath, ["--import", LEASH, script, ...args], {
+      // The desktop app's own binary runs a script only when told to be Node.
+      env: { ...environment(), ELECTRON_RUN_AS_NODE: "1" },
+      detached: true,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    child.stdin.on("error", () => {});
     const kill = (signalled) => {
       try {
         process.kill(-child.pid, signalled);
@@ -139,9 +170,9 @@ export function evaluate({ tools, adapter }, request, { timeoutMs, signal } = {}
         kill("SIGKILL");
         // What it left running in another group may hold this open for good.
         child.stdout.destroy();
-      }, 2000);
+      }, graceMs);
     };
-    const timer = setTimeout(() => stop("it took too long"), timeoutMs);
+    const timer = setTimeout(() => stop(TOO_LONG), timeoutMs);
     const abort = () => stop("the step was stopped");
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
@@ -154,17 +185,7 @@ export function evaluate({ tools, adapter }, request, { timeoutMs, signal } = {}
       clearTimeout(last);
       signal?.removeEventListener("abort", abort);
       if (signal?.aborted) return reject(new Error("the step was stopped"));
-      if (failure !== null) return resolve({ failure });
-      let answer;
-      try {
-        answer = JSON.parse(said);
-      } catch {
-        return resolve({ failure: "its answer isn't JSON" });
-      }
-      const [problem] = answerProblems(request, answer);
-      return resolve(
-        problem === undefined ? { answer } : { failure: `its answer doesn't fit: ${problem}` },
-      );
+      return resolve({ said, why: failure });
     };
     child.once("error", (error) => end(error.message));
     child.once("close", (code) => {
@@ -172,6 +193,37 @@ export function evaluate({ tools, adapter }, request, { timeoutMs, signal } = {}
       end(why ?? (code === 0 ? null : `it ended with ${code}`));
     });
   });
+}
+
+/**
+ * What the evaluator `adapter` answers to `request`, `{ step, … }`, or why it didn't. It throws only once `signal` stopped
+ * it: a server that restarts says nothing about a candidate, so nothing is kept and the step is run again.
+ */
+export async function evaluate({ tools, adapter }, request, limits) {
+  const script = NodePath.join(tools, ADAPTERS[adapter].tool);
+  const { said, why } = await runScript(script, ["--evaluate", JSON.stringify(request)], limits);
+  if (why !== null) return { failure: why };
+  let answer;
+  try {
+    answer = JSON.parse(said);
+  } catch {
+    return { failure: "its answer isn't JSON" };
+  }
+  const [problem] = answerProblems(request, answer);
+  return problem === undefined ? { answer } : { failure: `its answer doesn't fit: ${problem}` };
+}
+
+/**
+ * A candidate's turn, for `minutes` at most: why it failed, or null. `late` is when it ran out of time that a restart or
+ * the contest's own end took from it: that says nothing about the candidate, so there is no contest to judge.
+ */
+export async function takeTurn(root, { evaluator, slot, request, minutes, signal }) {
+  const name = `turn-${slot}`;
+  const again = read(root, `deadlines/${name}.json`) !== null;
+  const short = endOf(read(root, "run.json")) - Date.now() < minutes * 60_000;
+  const timeoutMs = await timeLeft(root, name, minutes);
+  const { failure = null } = await evaluate(evaluator, request, { timeoutMs, signal });
+  return { failure, late: failure === TOO_LONG && (again || short) };
 }
 
 // The modes a changed file has at `head`: a link or a submodule there could take the evaluator out of the project.
@@ -343,7 +395,7 @@ export const measure = (root, { evaluator, begun, work, round, signal }) =>
     const { facts, slots = [] } = read(root, "stage.json")?.answer ?? {};
     const staged = slots.map((one) => one.slot);
     const order = roundOrder(begun.run.seed, round);
-    const until = begun.run.timestamps.accepted + begun.policy.contestMinutes * 60_000;
+    const until = endOf(begun);
     const left = until - Date.now();
     if (left <= 0) return { at: Date.now(), order, slots: [], failure: null, late: true };
     if (staged.length === 0)

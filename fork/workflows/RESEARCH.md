@@ -72,7 +72,9 @@ its own from `baseCommit`, and must leave a commit there, with nothing uncommitt
 change. One that doesn't, or whose turn failed, is out with its reason and is never run. The other is still judged.
 
 The evaluator is a process of its own, with copies made from the base and the saved patches. If it crashes, hangs or
-gives an answer that doesn't fit, there is no verdict. A contest still going after two hours ends as `timed_out`.
+gives an answer that doesn't fit, there is no verdict. A contest still going after two hours ends as `timed_out`, and a
+restart gives it no more time. It ends that way too when the server was down for so long that a candidate's turn ran out:
+that isn't the candidate's failure. One contest goes at a time on a server, and the next waits, as two would slow each other.
 
 The run ends with the winner, whether it stands, the reasons, and `evidence`, the folder its report is in:
 `<home>/research/<run id>/`. That stays until you delete it. A cancelled or failed run leaves a report of what it had.
@@ -126,6 +128,8 @@ A fresh run gets an id and a folder of its own beside the first, which stays as 
 It says one line of JSON on stdout, and why on stderr. It refuses a run judged by another version of the evaluator, so use
 the release that made it. Another machine or Node is only noted, under `drift`: each round is compared with the
 baseline's on the same machine.
+
+`--id ID` names the fresh run, so that whoever started it can look for it.
 
 A run's folder can come from anyone, so nothing in it is believed that can be worked out: not the paths it says a patch
 changes, and no command or project path in it is used. Only patches that ship with the fixture are run. A manifest that
