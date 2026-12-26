@@ -16,6 +16,7 @@ import {
   checkAgain,
   chargeOf,
   EMPTY,
+  isOn,
   leftOf,
   morningOf,
   nightly,
@@ -23,6 +24,7 @@ import {
   release,
   settleTask,
   summaryOf,
+  switchOf,
 } from "./lib/campaign.mjs";
 import { claim, digestOf, openRun } from "./lib/evidence.mjs";
 
@@ -76,6 +78,8 @@ NodeTest.test("a campaign is one evaluator and up to ten tasks, each with an id 
   NodeAssert.deepEqual(campaignProblems(campaign()), []);
   const many = (count: number) => Array.from({ length: count }, (_, index) => task(`t${index}`));
   NodeAssert.deepEqual(campaignProblems(campaign({ tasks: many(10) })), []);
+  const nightly = { night: "2028-02-29", deadline: 1 };
+  NodeAssert.deepEqual(campaignProblems(campaign({ nightly })), []);
   for (const [over, why] of [
     [{ tasks: [] }, /1 to 10/u],
     [{ tasks: many(11) }, /1 to 10/u],
@@ -88,7 +92,8 @@ NodeTest.test("a campaign is one evaluator and up to ten tasks, each with an id 
     [{ mode: "live" }, /mode/u],
     [{ onFailure: "ask" }, /onFailure/u],
     [{ budget: 5 }, /budget isn't a field/u],
-    [{ nightly: "yes" }, /nightly/u],
+    [{ nightly: true }, /nightly/u],
+    [{ nightly: { night: "2026-02-29", deadline: 1 } }, /nightly\.night/u],
   ] as const) {
     NodeAssert.match(campaignProblems(campaign(over)).join("; "), why);
   }
@@ -260,13 +265,39 @@ NodeTest.test(
       [{ ...set, until: "2026-12-25" }, "refused", /until 2026-12-25/u],
       [{ ...set, timezone: "UTC" }, "refused", /Europe\/Copenhagen, not UTC/u],
       [{ ...set, campaign: campaign({ tasks: [] }) }, "refused", /campaign: tasks/u],
-      [{ ...set, campaign: campaign({ nightly: true }) }, "refused", /nightly/u],
+      [{ ...set, until: "2026-99-99" }, "refused", /until isn't a date/u],
+      [{ ...set, until: "2027-02-30" }, "refused", /until isn't a date/u],
+      [
+        { ...set, campaign: campaign({ nightly: { night: now.night, deadline: 1 } }) },
+        "refused",
+        /nightly/u,
+      ],
       [{ ...set, time: "23:00" }, "refused", /time isn't a field/u],
       ["on", "refused", /isn't an object/u],
     ] as const) {
       const said = nightly(value, now);
       NodeAssert.equal(said.state, state);
       NodeAssert.match(said.reason, why);
+    }
+  },
+);
+
+NodeTest.test(
+  "a night's campaign goes by its own switch, not by another's put in its place",
+  () => {
+    const set = { enabled: true, campaign: campaign() };
+    const name = switchOf(set.campaign);
+    NodeAssert.equal(isOn(set, name), true);
+    NodeAssert.equal(isOn({ ...set, campaign: campaign({ tasks: [task("c")] }) }, name), true);
+    for (const other of [
+      null,
+      "on",
+      { enabled: true },
+      { ...set, enabled: false },
+      { ...set, campaign: campaign({ campaign: "other" }) },
+      { ...set, campaign: campaign({ project: "/other" }) },
+    ]) {
+      NodeAssert.equal(isOn(other, name), false);
     }
   },
 );
