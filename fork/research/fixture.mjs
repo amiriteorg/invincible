@@ -3,6 +3,7 @@
 // (fork/workflows/RESEARCH.md):
 //   node fork/research/fixture.mjs --out DIR                 the project alone, a git repository at DIR
 //   node fork/research/fixture.mjs --contest DIR [--measured] [--a PATCH] [--b PATCH] [--seed N]
+//   node fork/research/fixture.mjs --export RUN --to DIR [--patches]   a run's report, to give to others
 // Without --measured the answers are real and the times made up. The patches are this file's own: nothing here would
 // keep one from reading what judges it.
 import * as NodeChildProcess from "node:child_process";
@@ -22,8 +23,8 @@ import {
   newRun,
   POLICIES,
   saveArtifact,
-  sealRun,
 } from "../workflows/lib/evidence.mjs";
+import { bundle, exportRun } from "../workflows/lib/demo.mjs";
 import { judge, measureOf, mismatchesOf, roundOrder } from "../workflows/lib/rival.mjs";
 
 const ADAPTER = "fixture-v1";
@@ -428,8 +429,7 @@ export async function contest(out, { a, b, seed = 41, measured = false }) {
     },
     artifacts,
   };
-  sealRun(evidence, manifest);
-  return { evidence, manifest };
+  return { evidence, manifest: bundle(evidence, manifest) };
 }
 
 const share = (part, whole) => `${((part / whole) * 100).toFixed(1)}%`;
@@ -468,14 +468,24 @@ async function main() {
     options: {
       out: { type: "string" },
       contest: { type: "string" },
+      export: { type: "string" },
+      to: { type: "string" },
+      patches: { type: "boolean", default: false },
       measured: { type: "boolean", default: false },
       a: { type: "string", default: "skipped-query" },
       b: { type: "string", default: "fast-correct" },
       seed: { type: "string", default: "41" },
     },
   });
-  if ((values.out === undefined) === (values.contest === undefined)) {
-    throw new Error("say --out DIR for the project, or --contest DIR for a contest");
+  if ([values.out, values.contest, values.export].filter(Boolean).length !== 1) {
+    throw new Error("say --out DIR, --contest DIR, or --export RUN --to DIR");
+  }
+  if (values.export !== undefined) {
+    if (!values.to) throw new Error("say where the copy goes: --to DIR");
+    const { problems } = exportRun(values.export, values.to, { patches: values.patches });
+    console.log(`report ${NodePath.resolve(values.to, "index.html")}`);
+    if (problems.length > 0) throw new Error(`the run is incomplete:\n${problems.join("\n")}`);
+    return;
   }
   if (values.out !== undefined) {
     const out = NodePath.resolve(values.out);
