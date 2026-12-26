@@ -175,6 +175,105 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "the evaluator takes only its own project, before any of another's runs",
+  async (t) => {
+    const run = await begin(t);
+    run.commit("A", right);
+    const payload = { ...run.asked.payload, baseCommit: git(run.project, "rev-parse", "rival/A") };
+    const root = NodePath.join(run.home, "other");
+    await NodeAssert.rejects(
+      prepare(root, { ...run.asked, payload }),
+      /isn't fixture-v1's project/u,
+    );
+    NodeAssert.equal(NodeFS.existsSync(root), false);
+  },
+);
+
+NodeTest.test(
+  "a candidate whose turn failed, or that took the file away, can't win, and the other still can",
+  async (t) => {
+    const run = await begin(t);
+    run.commit("A", right);
+    run.commit("B", right);
+    NodeAssert.deepEqual((await run.take("A", "it ended with 7")).refused, ["turn_failed"]);
+    await run.take("B");
+    const { answer } = await stage(run.root, run.input);
+    NodeAssert.deepEqual(
+      answer?.slots.map((one: { slot: string }) => one.slot),
+      ["baseline", "B"],
+    );
+
+    const other = await begin(t);
+    NodeFS.rmSync(NodePath.join(other.treeOf("A").path, "search.mjs"));
+    other.commit("A", {});
+    other.commit("B", right);
+    await other.take("A");
+    await other.take("B");
+    const staged = await stage(other.root, other.input);
+    NodeAssert.deepEqual(
+      staged.answer?.slots.map((one: { slot: string; checks: Array<{ status: string }> }) => [
+        one.slot,
+        one.checks[0]?.status,
+      ]),
+      [
+        ["baseline", "passed"],
+        ["A", "failed"],
+        ["B", "passed"],
+      ],
+    );
+  },
+);
+
+NodeTest.test("a round counts only as an answer to what was asked, by who set it up", async (t) => {
+  const run = await begin(t);
+  run.commit("A", right);
+  await run.take("A");
+  const { answer } = await stage(run.root, run.input);
+  const { evaluatorDigest } = answer.facts;
+  const tools = folder(t);
+  const seen = {
+    passes: 1,
+    queryCount: 18,
+    mismatchCount: 0,
+    gates: [],
+    p95Us: 80,
+    peakRssBytes: 100,
+  };
+  const all = ["baseline", "A"].map((slot) => ({ slot, observed: seen }));
+  let round = 0;
+  const failureOf = async (said: object) => {
+    write(tools, "fixture.mjs", `process.stdout.write(${JSON.stringify(JSON.stringify(said))})`);
+    round += 1;
+    const asked = { ...run.input, evaluator: { ...evaluator, tools }, round };
+    return (await measure(run.root, asked)).failure;
+  };
+  const withA = (more: object) => [all[0], { slot: "A", observed: { ...seen, ...more } }];
+  NodeAssert.equal(await failureOf({ evaluatorDigest, slots: all }), null);
+  for (const [said, why] of [
+    [{ evaluatorDigest, slots: withA({ peakRssBytes: null }) }, /one without the other/u],
+    [{ evaluatorDigest, slots: withA({ mismatchCount: 1 }) }, /says both right and wrong/u],
+    [{ evaluatorDigest, slots: withA({ gates: ["ids_changed"] }) }, /says both right and wrong/u],
+    [{ evaluatorDigest, slots: [...all, { slot: "B", observed: seen }] }, /isn't what was asked/u],
+    [{ evaluatorDigest, slots: [all[0], all[1], all[1]] }, /isn't what was asked/u],
+    [{ evaluatorDigest, slots: [all[0]] }, /isn't what was asked/u],
+    [{ evaluatorDigest: `sha256:${"0".repeat(64)}`, slots: all }, /another version/u],
+  ] as const) {
+    NodeAssert.match((await failureOf(said)) ?? "", why);
+  }
+});
+
+NodeTest.test("a contest whose last round is cut off by its end has run out of time", async (t) => {
+  const run = await begin(t);
+  await stage(run.root, run.input);
+  const tools = folder(t);
+  write(tools, "fixture.mjs", "setInterval(() => {}, 1e3)");
+  const begun = structuredClone(run.begun);
+  begun.run.timestamps.accepted = Date.now() + 500 - begun.policy.contestMinutes * 60_000;
+  const asked = { ...run.input, begun, evaluator: { ...evaluator, tools }, round: 5 };
+  NodeAssert.equal((await measure(run.root, asked)).late, true);
+});
+
+NodeTest.test(
   "a patch holds the whole change, modes and bytes, and a step run again finds what it kept",
   async (t) => {
     const run = await begin(t);
@@ -267,6 +366,19 @@ NodeTest.test(
     );
     NodeAssert.match(failure ?? "", /took too long/u);
 
+    // One that leaves a process of its own holding its output.
+    const kept = NodePath.join(tools, "kept");
+    const { failure: held } = await answers(
+      `import * as cp from "node:child_process";
+import * as fs from "node:fs";
+const child = cp.spawn(process.execPath, ["-e", "setInterval(() => {}, 1e3)"], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
+fs.writeFileSync(${JSON.stringify(kept)}, String(child.pid));
+process.exit(0);`,
+      1500,
+    );
+    process.kill(Number(NodeFS.readFileSync(kept, "utf8")), "SIGKILL");
+    NodeAssert.match(held ?? "", /took too long/u);
+
     // The real one, stopped while a contestant of its own never answers.
     const run = await begin(t);
     const pid = NodePath.join(run.home, "pid");
@@ -282,7 +394,13 @@ export const search = (documents) => {
     await stage(run.root, run.input);
     const stopping = new AbortController();
     const measuring = measure(run.root, { ...run.input, round: 1, signal: stopping.signal });
+    let over = false;
+    void measuring.then(
+      () => (over = true),
+      () => (over = true),
+    );
     while (!NodeFS.existsSync(pid) || NodeFS.readFileSync(pid, "utf8") === "") {
+      NodeAssert.equal(over, false, "it ended before its contestant began");
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     stopping.abort();

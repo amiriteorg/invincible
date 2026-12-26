@@ -281,7 +281,10 @@ describe("the rival workflow in the engine", () => {
         assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
         assert.deepInclude(run.result as object, {
           winner: "B",
-          failedGates: [{ slot: "A", gate: "no_change" }],
+          failedGates: [
+            { slot: "A", gate: "no_change" },
+            { slot: "A", gate: "turn_failed" },
+          ],
         });
         const [a, b] = manifestOf(runId).candidates;
         assert.deepInclude(a, {
@@ -292,6 +295,25 @@ describe("the rival workflow in the engine", () => {
         assert.deepInclude(b, { slot: "B", terminalReason: null });
         // Only the one with a commit is kept.
         assert.lengthOf(branches(), 2);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a contest whose report can't be written still cleans up", () =>
+    Effect.gen(function* () {
+      const { home, allow, runtime, payload, worktrees } = yield* setup();
+      // Something in the way of the run's report, which no try gets past.
+      allow(`if (asked.step === "stage") {
+  const [run] = NodeFS.readdirSync(${JSON.stringify(NodePath.join(home, "research"))});
+  NodeFS.mkdirSync(${JSON.stringify(NodePath.join(home, "research"))} + "/" + run + "/closed.json");
+}`);
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* start(payload);
+        assert.equal((yield* ended(runId)).status, "paused");
+        yield* workflows.cancel(runId, "it can't be written");
+        assert.equal(worktrees(), 1);
+        assert.isFalse(NodeFS.existsSync(NodePath.join(home, "rival", runId)));
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

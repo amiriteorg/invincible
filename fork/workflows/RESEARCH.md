@@ -44,8 +44,9 @@ code stays off until a worker that can't reach the evaluator is proven. Nothing 
 ```
 
 The project must be a repository's own folder under a configured root, and `baseCommit` a full commit id it already
-holds. A branch, a tag's id, a commit that would have to be fetched, an unknown field and an evaluator that isn't
-installed are each refused, with the reason.
+holds. It must be the evaluator's own project too, as its checks run that project's code: for `fixture-v1`, the commit
+that `fixture.mjs --out` makes. A branch, a tag's id, a commit that would have to be fetched, an unknown field and an
+evaluator that isn't installed are each refused, with the reason.
 
 Use a new key for a new request: see "One run for a key" above.
 
@@ -66,7 +67,7 @@ It's off until you set it up. No release installs `rival.ts`.
 
 A request it can't take ends the run at once, with the reason. Otherwise each candidate gets a worktree and a branch of
 its own from `baseCommit`, and must leave a commit there, with nothing uncommitted, in plain files the adapter lets it
-change. One that doesn't is out with its reason and is never run. The other is still judged.
+change. One that doesn't, or whose turn failed, is out with its reason and is never run. The other is still judged.
 
 The evaluator is a process of its own, with copies made from the base and the saved patches. If it crashes, hangs or
 gives an answer that doesn't fit, there is no verdict. A contest still going after two hours ends as `timed_out`.

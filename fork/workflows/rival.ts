@@ -62,17 +62,21 @@ export default workflow(
           const kept = NodePath.join(places.evidence, "run.json");
           // Refused before it began: nothing was made.
           if (!NodeFS.existsSync(kept)) return;
-          if (end.outcome !== "completed") {
-            await close(places.evidence, end.outcome === "cancelled" ? "cancelled" : "failed");
+          try {
+            if (end.outcome !== "completed") {
+              await close(places.evidence, end.outcome === "cancelled" ? "cancelled" : "failed");
+            }
+          } finally {
+            // A report that can't be written leaves no worktree behind for it.
+            const { project, run } = JSON.parse(NodeFS.readFileSync(kept, "utf8"));
+            await tidy({
+              project,
+              baseCommit: run.baseCommit,
+              folder: places.folder,
+              work: places.work,
+              trees: SLOTS.map(places.treeOf),
+            });
           }
-          const { project, run } = JSON.parse(NodeFS.readFileSync(kept, "utf8"));
-          await tidy({
-            project,
-            baseCommit: run.baseCommit,
-            folder: places.folder,
-            work: places.work,
-            trees: SLOTS.map(places.treeOf),
-          });
         },
         catch: String,
       }),
