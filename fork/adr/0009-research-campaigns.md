@@ -22,10 +22,10 @@ they limit starts.
 **The most a task may cost is held before it starts,** in whole minor units, at a rate kept with it. A cost nobody can tell
 stays at what was held and stops further paid work. No mode is paid today.
 
-**What a campaign starts ends with it.** A cancelled run gives its place in the pool back at once, while what it started
-still has to stop. So the place in the ledger is given back only once the contest is over and its processes are gone. A
-campaign that finds the place held by one that has ended waits for that, and gives it back. Each process holds a pipe from
-the server and stops when it closes, so a killed server leaves none behind.
+**Nothing begins beside something that is still stopping.** A cancelled run gives its place in the pool back at once, while
+what it started takes seconds more. So a contest first waits until nothing of research runs on the server any more. A
+campaign that finds the ledger's place held by one that has ended waits for that one's contest, and gives it back. Each
+process holds a pipe from the server and stops when it closes, so a killed server leaves none behind.
 
 **A fresh run cut short is a person's.** It is a process the engine doesn't know. After a crash it is waited for, for
 seconds, and what it came to is read. A second one is never started by itself.

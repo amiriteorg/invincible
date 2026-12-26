@@ -178,17 +178,17 @@ NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...
     tasks: ["a", "b"].map((id) => ({ id, task, seed })),
     onFailure: "continue",
   };
-  /** An evaluator that waits in its turn on B's patch while `hold` is there, once it has said its process id. It ends
+  /** An evaluator that waits `at` some point, such as its turn on B's patch, while `hold` is there, once it has said its process id. It ends
    * only by force, so what doesn't wait for it to stop is seen to. */
   const hold = NodePath.join(home, "hold");
   const pid = NodePath.join(home, "pid");
   // Every one that begins while that process is there still is an overlap.
   const overlaps = NodePath.join(home, "overlaps");
-  const holding = `try {
+  const holdingAt = (at: string) => `try {
   process.kill(Number(NodeFS.readFileSync(${JSON.stringify(pid)}, "utf8")), 0);
   NodeFS.appendFileSync(${JSON.stringify(overlaps)}, asked.step + "\\n");
 } catch {}
-if (asked.patch === "fast-correct" && NodeFS.existsSync(${JSON.stringify(hold)})) {
+if (${at} && NodeFS.existsSync(${JSON.stringify(hold)})) {
   process.on("SIGTERM", () => {});
   NodeFS.writeFileSync(${JSON.stringify(`${pid}.tmp`)}, String(process.pid));
   NodeFS.renameSync(${JSON.stringify(`${pid}.tmp`)}, ${JSON.stringify(pid)});
@@ -196,6 +196,7 @@ if (asked.patch === "fast-correct" && NodeFS.existsSync(${JSON.stringify(hold)})
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }`;
+  const holding = holdingAt('asked.patch === "fast-correct"');
   const held = Effect.callback<void>((resume) => {
     const watching = NodeFS.watch(home, (_event, name) => {
       if (name !== "pid") return;
@@ -229,6 +230,7 @@ if (asked.patch === "fast-correct" && NodeFS.existsSync(${JSON.stringify(hold)})
     campaign,
     hold,
     holding,
+    holdingAt,
     held,
     heldBy,
     isGone,
@@ -464,6 +466,46 @@ describe("the rival workflow in the engine", () => {
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  it.live("the next contest begins once a cancelled one has stopped", () =>
+    Effect.gen(function* () {
+      const { home, allow, runtime, payload } = yield* setup();
+      const pid = NodePath.join(home, "pid");
+      const overlaps = NodePath.join(home, "overlaps");
+      // The first is ended only by force. Any that begins while it is there still is an overlap.
+      allow(`if (NodeFS.existsSync(${JSON.stringify(pid)})) {
+  try {
+    process.kill(Number(NodeFS.readFileSync(${JSON.stringify(pid)}, "utf8")), 0);
+    NodeFS.appendFileSync(${JSON.stringify(overlaps)}, asked.step + "\\n");
+  } catch {}
+} else {
+  process.on("SIGTERM", () => {});
+  NodeFS.writeFileSync(${JSON.stringify(`${pid}.tmp`)}, String(process.pid));
+  NodeFS.renameSync(${JSON.stringify(`${pid}.tmp`)}, ${JSON.stringify(pid)});
+  for (;;) await new Promise((resolve) => setTimeout(resolve, 1000));
+}`);
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const held = Effect.callback<void>((resume) => {
+          const watching = NodeFS.watch(home, (_event, name) => {
+            if (name !== "pid") return;
+            watching.close();
+            resume(Effect.void);
+          });
+        });
+        const [, { runId }] = yield* Effect.all([held, start(payload)], {
+          concurrency: "unbounded",
+        });
+        const next = yield* workflows.start("rival", payload, { idempotencyKey: "two" });
+        yield* workflows.waitFor(next.runId, (one) => one.status === "waiting");
+        yield* workflows.cancel(runId, "not needed");
+        const run = yield* ended(next.runId);
+        assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
+        assert.deepInclude(run.result as object, { winner: "B" });
+        assert.isFalse(NodeFS.existsSync(overlaps));
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.live("a contest nobody set up, or that asks for more, ends before it makes anything", () =>
     Effect.gen(function* () {
       const { home, allow, runtime, payload, branches } = yield* setup();
@@ -636,6 +678,33 @@ process.on("exit", () => NodeFS.rmSync(${JSON.stringify(busy)}, { recursive: tru
           assert.isFalse(NodeFS.existsSync(overlaps));
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a campaign cancelled in a fresh run has stopped before the next begins", () =>
+    Effect.gen(function* () {
+      const { allow, runtime, campaign, hold, holdingAt, held, heldBy, isGone, overlaps } =
+        yield* setup();
+      // Only a fresh run asks for the project.
+      allow(holdingAt('asked.step === "project"'));
+      NodeFS.writeFileSync(hold, "");
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const [, runId] = yield* Effect.all([held, runCampaign(campaign)], {
+          concurrency: "unbounded",
+        });
+        const first = heldBy();
+        const next = yield* runCampaign({ ...campaign, campaign: "next" }, "next");
+        yield* workflows.waitFor(next, (one) => one.status === "waiting");
+        // The next one's own fresh run is held too, after a whole contest.
+        yield* Effect.all([held, workflows.cancel(runId, "not tonight")], {
+          concurrency: "unbounded",
+        });
+        isGone(first);
+        assert.isFalse(NodeFS.existsSync(overlaps));
+        yield* workflows.cancel(next, "nor this");
+        isGone(heldBy());
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it.live("a campaign's end holds: no contest that can't fit, and a fresh run cut off by it", () =>
