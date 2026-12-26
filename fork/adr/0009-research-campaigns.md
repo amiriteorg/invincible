@@ -44,5 +44,7 @@ seconds, and what it came to is read. A second one is never started by itself.
 
 ## Known limits
 
+- A contest started by hand looks at the pool and at what runs now, not at the ledger. If a campaign were paused while its
+  contest went on, one started by hand could begin between two of that contest's steps.
 - It holds for one server. Two servers on one machine, or two machines, don't share a store.
 - A cost that isn't known has no way to be settled by hand yet. A paid mode needs one first.

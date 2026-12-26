@@ -117,11 +117,11 @@ const tidied = (runId: string) => {
 type InStep = Effect.Services<Parameters<typeof step>[2]>;
 /**
  * The contest as the workflow `name`. One that a campaign starts has the machine already, as its campaign holds it:
- * `isHeld` says whether the run is such a one, and any other is refused.
+ * `refusal` says why the run isn't such a one, or null.
  */
 export const contest = <E = never>(
   name: string,
-  isHeld?: (runId: string) => Effect.Effect<boolean, E, InStep>,
+  refusal?: (runId: string) => Effect.Effect<string | null, E, InStep>,
 ) =>
   workflow(
     name,
@@ -150,11 +150,9 @@ export const contest = <E = never>(
     },
     Effect.fn(function* (payload, run) {
       yield* title(`Contest: ${String(payload.task).split("\n")[0]!.slice(0, 80)}`);
-      if (
-        isHeld !== undefined &&
-        !(yield* step("held", { returns: Schema.Boolean }, isHeld(run.id)))
-      ) {
-        return yield* T3.stop("only a campaign starts this one: by hand, start rival");
+      if (refusal !== undefined) {
+        const why = yield* step("held", { returns: Schema.NullOr(Schema.String) }, refusal(run.id));
+        if (why !== null) return yield* T3.stop(why);
       }
       const { evidence, work, treeOf } = placesOf(run.id);
       // A step on the run's files, which ends as they say when it's run again.
@@ -252,6 +250,6 @@ export const contest = <E = never>(
           };
         });
       });
-      return yield* isHeld === undefined ? alone(body) : body;
+      return yield* refusal === undefined ? alone(body) : body;
     }),
   );
