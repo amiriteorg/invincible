@@ -20,9 +20,17 @@ const frozen = (value) => {
   return value;
 };
 
-/** The evaluators a request may name, and the files of the project a candidate may change for each. */
+/**
+ * The evaluators a request may name: the script in the server's research tools that is one, the files of the project a
+ * candidate may change, and, for the fixture, the patch each slot is.
+ */
 export const ADAPTERS = frozen({
-  "fixture-v1": { modes: ["fixture"], edits: ["search.mjs"] },
+  "fixture-v1": {
+    tool: "fixture.mjs",
+    modes: ["fixture"],
+    edits: ["search.mjs"],
+    candidates: { A: "skipped-query", B: "fast-correct" },
+  },
 });
 
 /** What a contest is judged by, in whole units: shares in basis points (1500 is 15%), times in minutes. */
@@ -145,7 +153,7 @@ const real = (path) => {
 };
 
 // git that fetches nothing for an object the repository lacks. git before 2.45 knows only the first way of saying so.
-const git = (cwd, args) =>
+export const readGit = (cwd, args) =>
   new Promise((resolve) =>
     execGit(
       cwd,
@@ -170,12 +178,12 @@ export async function admit(payload, { roots }) {
     return from !== ".." && !from.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(from);
   });
   if (!under) throw new Error(`${payload.project} isn't under a configured root`);
-  const top = await git(project, ["rev-parse", "--show-toplevel"]);
+  const top = await readGit(project, ["rev-parse", "--show-toplevel"]);
   if (top === null || real(top) !== project) {
     throw new Error(`${project} isn't a repository's own folder`);
   }
   const { baseCommit } = payload;
-  const held = await git(project, [
+  const held = await readGit(project, [
     "rev-parse",
     "--verify",
     "--quiet",
@@ -289,7 +297,7 @@ const CANDIDATE = record({
   headCommit: orNull(COMMIT),
   patchDigest: orNull(DIGEST),
   changedPaths: listOf(IN_REPOSITORY),
-  checks: listOf(record({ name: text(128), status: oneOf(["passed", "failed", "broken"]) })),
+  checks: (value, at) => CHECKS(value, at),
   terminalReason: orNull(text(2000)),
 });
 const MEASUREMENT = record({
@@ -322,6 +330,35 @@ const USAGE = record({
   // `priced` only when every token of every thread has a price: a cost that isn't known is never shown as one that is.
   costStatus: oneOf(["priced", "partly_priced", "unpriced"]),
 });
+const CHECKS = listOf(record({ name: text(128), status: oneOf(["passed", "failed", "broken"]) }));
+const OBSERVED = record({
+  passes: whole(1),
+  queryCount: whole(1),
+  mismatchCount: whole(),
+  gates: listOf(text(64)),
+  p95Us: orNull(whole(1)),
+  peakRssBytes: orNull(whole(1)),
+});
+const FACTS = record({
+  evaluatorDigest: DIGEST,
+  corpusDigest: DIGEST,
+  hostClass: text(256),
+  toolchain: text(256),
+});
+/** What an evaluator may answer, by what it was asked: a process of its own, so checked like any other's word. */
+const ANSWERS = {
+  candidate: record({}),
+  stage: record({
+    facts: FACTS,
+    slots: listOf(record({ slot: oneOf(CONTESTANTS), digest: DIGEST, checks: CHECKS })),
+  }),
+  round: record({
+    slots: listOf(record({ slot: oneOf(CONTESTANTS), observed: orNull(OBSERVED) })),
+  }),
+};
+/** What is wrong with an evaluator's answer to `step`, a line each. */
+export const answerProblems = (step, answer) => ANSWERS[step](answer, "it");
+
 const VERDICT = record({
   winner: oneOf(["A", "B", "tie", "baseline", "inconclusive"]),
   // `provisional` until a fresh rerun agrees (lib/rival.mjs).

@@ -46,6 +46,11 @@ const markdown = (value) => plain(value).replace(/[\\`*_{}[\]()#+\-.!|<>&~:/@]/g
 
 /** What each code of a verdict says, to someone who hasn't read the rules. */
 const GATES = {
+  no_change: "left no change to measure",
+  uncommitted: "left work it hadn't committed",
+  not_from_base: "isn't built on the commit it was given",
+  off_branch: "left its own branch",
+  not_a_file: "changed something that isn't a plain file",
   checks_failed: "failed the project's own checks",
   checks_broken: "the project's checks couldn't run",
   path_forbidden: "changed a file it may not",

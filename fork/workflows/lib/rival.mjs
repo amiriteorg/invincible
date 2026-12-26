@@ -22,8 +22,8 @@ export function roundOrder(seed, round) {
 // Whether `part` is at most `bp` basis points of `whole`: whole numbers, so nothing is rounded.
 const atMost = (part, bp, whole) => BigInt(part) * 10_000n <= BigInt(bp) * BigInt(whole);
 
-/** What is wrong with one pass's answers, a code for each query it is wrong in; none when every query is right. */
-export function mismatchesOf(expected, answers, compared) {
+// What is wrong with one pass's answers, a code for each query it is wrong in; none when every query is right.
+function mismatchesOf(expected, answers, compared) {
   const wanted = new Set(expected.map((one) => one.query));
   const unexpected = answers.filter((one) => !wanted.has(one.query)).map(() => "query_unexpected");
   return expected.reduce((found, { query, ids }) => {
@@ -43,19 +43,32 @@ export function mismatchesOf(expected, answers, compared) {
   }, unexpected);
 }
 
-/** A round as measured: its p95 over every answer of every pass, and the most memory it held. Null for one that wasn't. */
-export function measureOf(round) {
-  const times = (round?.passes ?? []).flatMap((pass) => pass.answers.map((one) => one.us));
-  if (times.length === 0 || !times.every(isMeasure) || !isMeasure(round.peakRssBytes)) return null;
-  return { p95Us: nearestRank(times, 95), peakRssBytes: round.peakRssBytes };
+/**
+ * One contestant's round, `{ passes: [{ answers: [{ query, ids, us }] }], peakRssBytes }`, as counts and codes: nothing
+ * of a query or an answer is left, so a workflow's trace can hold it. Null for a round that didn't finish. An answer
+ * that never came is left out, or null. A time or size that can't be right leaves both null.
+ */
+export function observe(expected, round, compared) {
+  if (!((round?.passes.length ?? 0) > 0)) return null;
+  const wrong = round.passes.flatMap((pass) => mismatchesOf(expected, pass.answers, compared));
+  const times = round.passes.flatMap((pass) => pass.answers.map((one) => one.us));
+  const sound = times.length > 0 && times.every(isMeasure) && isMeasure(round.peakRssBytes);
+  return {
+    passes: round.passes.length,
+    queryCount: round.passes.length * expected.length,
+    mismatchCount: wrong.length,
+    gates: [...new Set(wrong)],
+    p95Us: sound ? nearestRank(times, 95) : null,
+    peakRssBytes: sound ? round.peakRssBytes : null,
+  };
 }
 
 /**
- * The verdict on a contest. `expected` is every query with its ids in order; `edits` the files a candidate may change;
- * `contestants` each slot's `changedPaths` and `checks`; `rounds`, in order, each slot's `{ passes: [{ answers: [{ query,
- * ids, us }] }], peakRssBytes }`, or null for one that didn't finish. An answer that never came is left out, or null.
+ * The verdict on a contest. `edits` is the files a candidate may change; `contestants` each slot's `changedPaths` and
+ * `checks`, and `refused`, codes for a candidate that can't be taken at all; `rounds`, in order, each slot's round as
+ * observed.
  */
-export function judge({ policy, edits, expected, contestants, rounds }) {
+export function judge({ policy, edits, contestants, rounds }) {
   const failedGates = [];
   const fail = (slot, gates) => {
     for (const gate of new Set(gates)) failedGates.push({ slot, gate });
@@ -69,26 +82,23 @@ export function judge({ policy, edits, expected, contestants, rounds }) {
   });
 
   const wrongIn = (slot) => [
+    ...(contestants[slot].refused ?? []),
     ...(contestants[slot].checks.some((one) => one.status === "failed") ? ["checks_failed"] : []),
     ...(contestants[slot].changedPaths.every((path) => edits.includes(path))
       ? []
       : ["path_forbidden"]),
-    ...rounds
-      .flatMap((round) => round[slot]?.passes ?? [])
-      .flatMap((pass) => mismatchesOf(expected, pass.answers, policy.resultsCompared)),
+    ...rounds.flatMap((round) => round[slot]?.gates ?? []),
   ];
   // What keeps `slot` from being judged at all, right or wrong: the evidence isn't all there.
   const missingIn = (slot) => {
     const { checks } = contestants[slot];
-    const whole = (round) =>
-      (round[slot]?.passes.length ?? 0) > 0 &&
-      round[slot].passes.length === round.baseline?.passes.length;
+    const whole = (round) => round[slot] && round[slot].passes === round.baseline?.passes;
     return [
       ...(checks.length > 0 && checks.every((one) => one.status !== "broken")
         ? []
         : ["checks_broken"]),
       ...(rounds.length === policy.rounds && rounds.every(whole) ? [] : ["round_incomplete"]),
-      ...(rounds.filter(whole).every((round) => measureOf(round[slot]) !== null)
+      ...(rounds.filter(whole).every((round) => round[slot].p95Us !== null)
         ? []
         : ["measurement_invalid"]),
     ];
@@ -103,7 +113,7 @@ export function judge({ policy, edits, expected, contestants, rounds }) {
     return end("inconclusive", "evidence_missing");
   }
 
-  const measured = (slot) => rounds.map((round) => measureOf(round[slot]));
+  const measured = (slot) => rounds.map((round) => round[slot]);
   const p95s = (slot) => measured(slot).map((one) => one.p95Us);
   const median = (slot) => nearestRank(p95s(slot), 50);
   const base = measured("baseline");
