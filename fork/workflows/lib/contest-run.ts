@@ -113,8 +113,16 @@ const tidied = (runId: string) => {
   return tidy({ project, baseCommit: run.baseCommit, folder, work, trees: SLOTS.map(treeOf) });
 };
 
-/** The contest as the workflow `name`. One started by a campaign has the machine already, as its campaign holds it. */
-export const contest = (name: string, { held = false } = {}) =>
+/** What a step's code may ask of the engine. */
+type InStep = Effect.Services<Parameters<typeof step>[2]>;
+/**
+ * The contest as the workflow `name`. One that a campaign starts has the machine already, as its campaign holds it:
+ * `refusal` says why the run isn't such a one, or null.
+ */
+export const contest = <E = never>(
+  name: string,
+  refusal?: (runId: string) => Effect.Effect<string | null, E, InStep>,
+) =>
   workflow(
     name,
     {
@@ -142,6 +150,10 @@ export const contest = (name: string, { held = false } = {}) =>
     },
     Effect.fn(function* (payload, run) {
       yield* title(`Contest: ${String(payload.task).split("\n")[0]!.slice(0, 80)}`);
+      if (refusal !== undefined) {
+        const why = yield* step("held", { returns: Schema.NullOr(Schema.String) }, refusal(run.id));
+        if (why !== null) return yield* T3.stop(why);
+      }
       const { evidence, work, treeOf } = placesOf(run.id);
       // A step on the run's files, which ends as they say when it's run again.
       const doing = stepOf(name, run.id);
@@ -238,6 +250,6 @@ export const contest = (name: string, { held = false } = {}) =>
           };
         });
       });
-      return yield* held ? body : alone(body);
+      return yield* refusal === undefined ? alone(body) : body;
     }),
   );

@@ -121,6 +121,9 @@ export const prepare = (root, { payload, config, runId, requestKey, over = {} })
     };
   });
 
+/** The tools the contest whose evidence is in `root` began with. */
+export const toolsOf = (root) => read(root, "run.json").tools;
+
 /** When the contest itself must be over: a time set as it was accepted, which a restart doesn't move. */
 const endOf = ({ run, policy }) => run.timestamps.accepted + policy.contestMinutes * 60_000;
 
