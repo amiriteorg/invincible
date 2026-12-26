@@ -306,6 +306,8 @@ const MEASUREMENT = record({
   peakRssBytes: whole(1),
   mismatchCount: whole(),
 });
+/** What is wrong with one measurement read apart from its manifest, a line each. */
+export const measurementProblems = (value) => MEASUREMENT(value, "it");
 const MONEY = record({
   currency: matching(/^[A-Z]{3}$/u, "a currency's three letters"),
   minor: whole(),
@@ -429,7 +431,7 @@ function placeOf(root, name, make = false) {
 }
 
 /** The bytes of the regular file `name`, at most `maxBytes`: no link followed, nothing waited on. Null where none is. */
-function readOwn(root, name, maxBytes) {
+export function readOwn(root, name, maxBytes = MAX_BYTES) {
   const path = placeOf(root, name);
   const failed = (why) => new Error(`${name} can't be read: ${why}`);
   let fd;

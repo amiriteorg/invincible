@@ -79,7 +79,19 @@ node fork/research/fixture.mjs --contest /tmp/timed --measured   # real times, a
 
 By default A skips queries of several words and B is right. A passes the project's own tests, which ask for one word at a
 time, and loses. `--a` and `--b` take `fast-correct`, `skipped-query` or `equal-speed`. The verdict, the measurements and
-both patches are in `run/` under the folder you named.
+both patches are in `run/` under the folder you named, with a report: `index.html` opens offline, `summary.md` is short
+enough to post.
+
+To give a run to others, copy it out. The copy leaves out threads, keys and anything shaped like a secret, and both
+patches unless you add `--patches`:
+
+```sh
+node fork/research/fixture.mjs --export /tmp/contest/run --to /tmp/report
+```
+
+The report is made again from the run's files as they are now. If one is gone or altered, or the run never finished, it
+says so first, backs no verdict, and the command exits 1. Rounds are listed by their p95: each query's own time isn't kept.
+A patch is copied as it is, so read it before you share it.
 
 Four measured contests on the MacBook of the table above, at a load of about 5: the baseline's p95 varied by 0.6%, 2.8%
 and 3.6% in three, and B won each. It varied by 22% in the first, which was inconclusive. Run again when that happens. The

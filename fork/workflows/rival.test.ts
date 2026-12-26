@@ -385,7 +385,7 @@ NodeTest.test(
     const files = NodeFS.readdirSync(done.evidence, { recursive: true, encoding: "utf8" })
       .map((name) => NodePath.join(done.evidence, name))
       .filter((path) => NodeFS.statSync(path).isFile());
-    NodeAssert.equal(files.length, 3);
+    NodeAssert.equal(files.length, 7);
     for (const path of files)
       NodeAssert.doesNotMatch(NodeFS.readFileSync(path, "utf8"), /zephyr|d00\d\d/u);
   },
