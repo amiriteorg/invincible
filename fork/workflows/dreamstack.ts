@@ -19,7 +19,13 @@ import {
 import { alone, contest, evidenceOf, HOME, stepOf } from "./lib/contest-run.ts";
 import { readConfig } from "./lib/contest.mjs";
 import { admit, digestOf, openRun, POLICIES } from "./lib/evidence.mjs";
-import { CampaignPayload, CampaignResult, ContestResult, Ledger } from "./lib/research.ts";
+import {
+  CampaignPayload,
+  CampaignResult,
+  ContestResult,
+  LEDGER as ledger,
+  NIGHTLY,
+} from "./lib/research.ts";
 
 const { workflow, step, title, invoke, wait } = T3;
 
@@ -56,7 +62,6 @@ const Checked = Schema.Struct({
   review: Schema.NullOr(Schema.String),
 });
 
-const ledger = T3.store.entry("research/ledger", Ledger);
 const keyOf = (runId: string, task: string) => `${runId}/${task}`;
 /** The contest a campaign started under `key`, if it did. */
 const contestRun = (key: string) =>
@@ -153,6 +158,12 @@ export default workflow(
           Effect.gen(function* () {
             if (digestOf(POLICIES[policy as keyof typeof POLICIES]) !== terms.policyDigest) {
               return { refused: "its policy changed since it began", deadline: 0, leftMs: 0 };
+            }
+            if (payload.nightly === true) {
+              const kept = Option.getOrNull(yield* NIGHTLY.get) as { enabled?: unknown } | null;
+              if (kept?.enabled !== true) {
+                return { refused: "nightly campaigns were turned off", deadline: 0, leftMs: 0 };
+              }
             }
             const now = Date.now();
             const ask = {

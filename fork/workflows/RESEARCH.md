@@ -2,7 +2,7 @@
 
 Two candidates change a project, each is measured against the project unchanged, and the result says which is better, or
 that neither is. This is being built in steps: the `rival` workflow runs a contest between two patches that ship with the
-fork, and `dreamstack` runs several in a row. No agent takes part yet. The decisions behind it are in
+fork, `dreamstack` runs several in a row, and `dreamstack-nightly` does that every night. No agent takes part yet. The decisions behind it are in
 [ADR 8](../adr/0008-research-evidence.md) and [ADR 9](../adr/0009-research-campaigns.md).
 
 ## What works today
@@ -86,7 +86,7 @@ A server that restarts during a step runs that step again. Cancelling takes a fe
 stopped first.
 
 To turn it off, remove `research.json`: a new request then ends at once and says why. To take it out, remove `rival.ts`
-too, and `dreamstack.ts`. Neither needs a restart, a contest already going finishes, and the reports stay. The server never puts `rival.ts`
+too, `dreamstack.ts` and `dreamstack-nightly.ts`. Neither needs a restart, a contest already going finishes, and the reports stay. The server never puts `rival.ts`
 back, nor changes your copy, so copy it again after an update.
 
 ## How a contest is judged
@@ -194,6 +194,31 @@ is worth in 1/10,000. Without them paid work is refused:
 ```
 
 A night runs from noon to noon by the server's clock and counts in the month it began in.
+
+## Every night
+
+`dreamstack-nightly.ts` starts a campaign at 23:00 by the server's clock and leaves its report in the run's `summary`:
+what held up first, then ties, then the rest, how long it took, what it cost, and one thing to do next. It sends nothing
+to anyone.
+
+Copy it beside `dreamstack.ts`, which it needs. It starts nothing until you put a campaign in the store, as above and
+switched on:
+
+```sh
+invapp workflow store set dreamstack/nightly '{ "enabled": true, "timezone": "Europe/Copenhagen", "until": "2027-01-31", "campaign": { … } }'
+```
+
+`timezone` is the one you expect the server's clock to be in: on another, nothing starts. `until` is the last night it may
+start, so that a campaign you forgot doesn't go on for good. A setup that doesn't fit ends that night's run at once, as
+`stopped`, with the reason. With none, or one switched off, the run is `skipped`, which the list leaves out.
+
+- **To turn it off**, set the same with `"enabled": false`. A contest already going finishes, and no other begins. To end
+  that one too, cancel the night's run.
+- **A campaign has one night a day,** whatever its schedule or tasks are changed to in between. To run it again the same
+  night, start `dreamstack` by hand.
+- **A server that is down at 23:00** still starts it when it's back within ten minutes. Later than that, the night is
+  skipped. One that goes down during the night goes on where it was, within the same eight hours.
+- **For another time**, change `T3.daily("23:00")` in your copy.
 
 ## Try it
 

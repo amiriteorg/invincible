@@ -10,6 +10,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -25,6 +26,7 @@ import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowR
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import { nextScheduledRunAt } from "../scheduledTasks/Schedule.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { WorkflowForge, unavailable } from "./WorkflowForge.ts";
@@ -64,7 +66,7 @@ const setup = Effect.fn("rivalForkTest.setup")(function* () {
   const workflowsDir = NodePath.join(home, "workflows");
   NodeFS.mkdirSync(workflowsDir);
   // Side by side, as someone who wants both has them.
-  for (const name of ["rival.ts", "dreamstack.ts"]) {
+  for (const name of ["rival.ts", "dreamstack.ts", "dreamstack-nightly.ts"]) {
     NodeFS.copyFileSync(NodePath.join(FORK, "workflows", name), NodePath.join(workflowsDir, name));
   }
   NodeFS.cpSync(NodePath.join(FORK, "workflows/lib"), NodePath.join(workflowsDir, "lib"), {
@@ -176,13 +178,15 @@ NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...
     tasks: ["a", "b"].map((id) => ({ id, task, seed })),
     onFailure: "continue",
   };
-  /** An evaluator that hangs in its turn on B's patch while `hold` is there, once it has said its process id. */
+  /** An evaluator that waits in its turn on B's patch while `hold` is there, once it has said its process id. */
   const hold = NodePath.join(home, "hold");
   const pid = NodePath.join(home, "pid");
   const holding = `if (asked.patch === "fast-correct" && NodeFS.existsSync(${JSON.stringify(hold)})) {
   NodeFS.writeFileSync(${JSON.stringify(`${pid}.tmp`)}, String(process.pid));
   NodeFS.renameSync(${JSON.stringify(`${pid}.tmp`)}, ${JSON.stringify(pid)});
-  for (;;) await new Promise((resolve) => setTimeout(resolve, 1000));
+  while (NodeFS.existsSync(${JSON.stringify(hold)})) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }`;
   const held = Effect.callback<void>((resume) => {
     const watching = NodeFS.watch(home, (_event, name) => {
@@ -579,6 +583,143 @@ process.on("exit", () => NodeFS.rmSync(${JSON.stringify(busy)}, { recursive: tru
         assert.include(String(run.detail), "research isn't set up here");
         assert.lengthOf(yield* contests, 0);
       }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+});
+
+describe("the dreamstack-nightly workflow in the engine", () => {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const setNightly = (value: unknown) =>
+    Effect.flatMap(Workflows.Workflows, (workflows) =>
+      workflows.storeSet("dreamstack/nightly", value as never),
+    );
+  /** The schedule going off, on the night of `day`. Each time is a run of its own, as the engine keys them. */
+  const tick = (day: string, time = "23:00:00") =>
+    Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const local = DateTime.makeZonedUnsafe(`${day}T${time}`, {
+        timeZone: timezone,
+        adjustForTimeZone: true,
+      });
+      const scheduledAt = DateTime.formatIso(local);
+      return (yield* workflows.start(
+        "dreamstack-nightly",
+        { scheduledAt },
+        { idempotencyKey: `trigger:${scheduledAt}` },
+      )).runId;
+    });
+  const campaigns = Effect.gen(function* () {
+    const workflows = yield* Workflows.Workflows;
+    return (yield* workflows.list()).filter((run) => run.workflow === "dreamstack");
+  });
+  interface Night {
+    readonly summary: string;
+    readonly campaign: unknown;
+  }
+
+  it.live("a night with no sound campaign switched on for it starts nothing", () =>
+    Effect.gen(function* () {
+      const { allow, runtime, campaign } = yield* setup();
+      allow();
+      const set = { enabled: true, timezone, until: "2026-12-31", campaign };
+      yield* Effect.gen(function* () {
+        for (const [day, value, status, why] of [
+          ["2026-12-01", undefined, "skipped", "isn't set up"],
+          ["2026-12-02", { ...set, enabled: false }, "skipped", "turned off"],
+          ["2026-12-03", { ...set, campaign: { ...campaign, tasks: [] } }, "stopped", "tasks"],
+          ["2026-12-04", { ...set, timezone: "Mars/Olympus" }, "stopped", "Mars/Olympus"],
+          ["2027-01-01", set, "stopped", "until 2026-12-31"],
+        ] as const) {
+          if (value !== undefined) yield* setNightly(value);
+          const run = yield* ended(yield* tick(day));
+          assert.equal(run.status, status, String(run.detail));
+          assert.include(String(run.detail), why);
+        }
+        assert.lengthOf(yield* campaigns, 0);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a night cut off in its first contest ends as one campaign and one report", () =>
+    Effect.gen(function* () {
+      const { home, allow, runtime, campaign, hold, holding, held } = yield* setup();
+      allow(holding);
+      NodeFS.writeFileSync(hold, "");
+      const tasks = campaign.tasks.slice(0, 1);
+      const set = {
+        enabled: true,
+        timezone,
+        until: "2026-12-31",
+        campaign: { ...campaign, tasks },
+      };
+      const runId = yield* Effect.gen(function* () {
+        yield* setNightly(set);
+        const [, id] = yield* Effect.all([held, tick("2026-12-26")], { concurrency: "unbounded" });
+        return id;
+      }).pipe(Effect.provide(runtime));
+      NodeFS.rmSync(hold);
+      yield* Effect.gen(function* () {
+        // Moved to a later time the same night, with the tasks changed: that campaign has had its night.
+        yield* setNightly({ ...set, campaign });
+        const again = yield* ended(yield* tick("2026-12-26", "23:30:00"));
+        assert.deepEqual([again.status, again.detail], ["skipped", "nightly has had its night"]);
+        const run = yield* ended(runId);
+        assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
+        const { summary } = run.result as unknown as Night;
+        assert.include(summary, "1 improvement held up in 1 task.");
+        assert.include(summary, "a: B won, and a fresh run agrees");
+        assert.lengthOf(yield* campaigns, 1);
+        assert.lengthOf(yield* contests, 1);
+        assert.lengthOf(NodeFS.readdirSync(NodePath.join(home, "research")), 2);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("turned off during a night, it finishes the contest it is in and begins no other", () =>
+    Effect.gen(function* () {
+      const { allow, runtime, campaign, hold, holding, held } = yield* setup();
+      allow(holding);
+      NodeFS.writeFileSync(hold, "");
+      const set = { enabled: true, timezone, until: "2026-12-31", campaign };
+      yield* Effect.gen(function* () {
+        yield* setNightly(set);
+        const [, runId] = yield* Effect.all([held, tick("2026-12-26")], {
+          concurrency: "unbounded",
+        });
+        yield* setNightly({ ...set, enabled: false });
+        NodeFS.rmSync(hold);
+        const run = yield* ended(runId);
+        const night = run.result as unknown as Night;
+        const [a, b] = outcomes({ ...run, result: night.campaign });
+        assert.deepInclude(a, { state: "measured", standing: "reproduced" });
+        assert.deepInclude(b, { state: "deferred", reason: "nightly campaigns were turned off" });
+        assert.lengthOf(yield* contests, 1);
+        assert.equal((yield* ended(yield* tick("2026-12-27"))).status, "skipped");
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect("it is due at 23:00 every night, those the clock changes in too", () =>
+    Effect.gen(function* () {
+      const { workflowsDir } = yield* setup();
+      const [nightly, ...others] = yield* WorkflowRuntime.loadDefinitions(
+        NodePath.join(workflowsDir, "dreamstack-nightly.ts"),
+      );
+      const [trigger] = nightly!.triggers;
+      assert.deepEqual([others, trigger?.kind], [[], "schedule"]);
+      if (trigger?.kind !== "schedule") return;
+      for (const [from, due] of [
+        ["2026-03-27T23:30:00+01:00", ["2026-03-28T22:00", "2026-03-29T21:00", "2026-03-30T21:00"]],
+        ["2026-10-23T23:30:00+02:00", ["2026-10-24T21:00", "2026-10-25T22:00", "2026-10-26T22:00"]],
+      ] as const) {
+        let now: DateTime.DateTime = DateTime.makeZonedUnsafe(from, {
+          timeZone: "Europe/Copenhagen",
+        });
+        for (const at of due) {
+          now = nextScheduledRunAt(trigger.schedule, now)!;
+          assert.equal(DateTime.formatIso(now).slice(0, 16), at);
+        }
+      }
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });
