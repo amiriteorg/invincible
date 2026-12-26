@@ -176,13 +176,23 @@ NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...
     tasks: ["a", "b"].map((id) => ({ id, task, seed })),
     onFailure: "continue",
   };
-  /** An evaluator that hangs in its turn on B's patch while `hold` is there, once it has said its process id. */
+  /** An evaluator that waits in its turn on B's patch while `hold` is there, once it has said its process id. It ends
+   * only by force, so what doesn't wait for it to stop is seen to. */
   const hold = NodePath.join(home, "hold");
   const pid = NodePath.join(home, "pid");
-  const holding = `if (asked.patch === "fast-correct" && NodeFS.existsSync(${JSON.stringify(hold)})) {
+  // Every one that begins while that process is there still is an overlap.
+  const overlaps = NodePath.join(home, "overlaps");
+  const holding = `try {
+  process.kill(Number(NodeFS.readFileSync(${JSON.stringify(pid)}, "utf8")), 0);
+  NodeFS.appendFileSync(${JSON.stringify(overlaps)}, asked.step + "\\n");
+} catch {}
+if (asked.patch === "fast-correct" && NodeFS.existsSync(${JSON.stringify(hold)})) {
+  process.on("SIGTERM", () => {});
   NodeFS.writeFileSync(${JSON.stringify(`${pid}.tmp`)}, String(process.pid));
   NodeFS.renameSync(${JSON.stringify(`${pid}.tmp`)}, ${JSON.stringify(pid)});
-  for (;;) await new Promise((resolve) => setTimeout(resolve, 1000));
+  while (NodeFS.existsSync(${JSON.stringify(hold)})) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }`;
   const held = Effect.callback<void>((resume) => {
     const watching = NodeFS.watch(home, (_event, name) => {
@@ -191,8 +201,8 @@ NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...
       resume(Effect.void);
     });
   });
-  const isGone = () =>
-    assert.throws(() => process.kill(Number(NodeFS.readFileSync(pid, "utf8")), 0));
+  const heldBy = () => Number(NodeFS.readFileSync(pid, "utf8"));
+  const isGone = (one: number) => assert.throws(() => process.kill(one, 0));
   /** The run's evidence, from its folder. */
   const manifestOf = (runId: string) =>
     JSON.parse(
@@ -218,7 +228,9 @@ NodeChildProcess.execFileSync(process.execPath, [${JSON.stringify(FIXTURE)}, ...
     hold,
     holding,
     held,
+    heldBy,
     isGone,
+    overlaps,
   };
 });
 
@@ -418,6 +430,38 @@ describe("the rival workflow in the engine", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  it.live(
+    "a server that was down while a turn's time ran out ends the contest, not the contender",
+    () =>
+      Effect.gen(function* () {
+        const { home, allow, runtime, payload, manifestOf, worktrees, hold, holding, held } =
+          yield* setup();
+        allow(holding);
+        NodeFS.writeFileSync(hold, "");
+        const runId = yield* Effect.gen(function* () {
+          const [, { runId }] = yield* Effect.all([held, start(payload)], {
+            concurrency: "unbounded",
+          });
+          return runId;
+        }).pipe(Effect.provide(runtime));
+        NodeFS.rmSync(hold);
+        const deadline = NodePath.join(home, "research", runId, "deadlines/turn-B.json");
+        NodeFS.rmSync(deadline);
+        NodeFS.writeFileSync(deadline, JSON.stringify({ until: 0 }));
+        yield* Effect.gen(function* () {
+          const run = yield* ended(runId);
+          assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
+          assert.deepInclude(run.result as object, {
+            state: "timed_out",
+            winner: null,
+            failedGates: [],
+          });
+          assert.isNull(manifestOf(runId).verdict);
+          assert.equal(worktrees(), 1);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.live("a contest nobody set up, or that asks for more, ends before it makes anything", () =>
     Effect.gen(function* () {
       const { home, allow, runtime, payload, branches } = yield* setup();
@@ -518,34 +562,132 @@ process.on("exit", () => NodeFS.rmSync(${JSON.stringify(busy)}, { recursive: tru
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
-  it.live("a cancelled campaign stops its contest and gives its place to the next", () =>
+  it.live(
+    "a contest that is cancelled has stopped before the next begins, its campaign's or another's",
+    () =>
+      Effect.gen(function* () {
+        const {
+          allow,
+          runtime,
+          payload,
+          campaign,
+          hold,
+          holding,
+          held,
+          heldBy,
+          isGone,
+          worktrees,
+          overlaps,
+        } = yield* setup();
+        allow(holding);
+        NodeFS.writeFileSync(hold, "");
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          /** What `act` leads to: another contest held, in a process of its own once `before` has gone. */
+          const nextHeld = <A, E, R>(before: number, act: Effect.Effect<A, E, R>) =>
+            Effect.gen(function* () {
+              const [, done] = yield* Effect.all([held, act], { concurrency: "unbounded" });
+              isGone(before);
+              const all = yield* contests;
+              return { done, going: all.find((one) => one.endedAt === null)!.runId, pid: heldBy() };
+            });
+          const [, runId] = yield* Effect.all([held, runCampaign(campaign)], {
+            concurrency: "unbounded",
+          });
+          const first = heldBy();
+          const byHand = yield* workflows.start("dreamstack-contest", payload, {
+            idempotencyKey: "by-hand",
+          });
+          const refused = yield* ended(byHand.runId);
+          assert.deepEqual(
+            [refused.status, refused.detail],
+            ["stopped", "only a campaign starts this one: by hand, start rival"],
+          );
+
+          // Another campaign waits its turn. It takes the place of the one that is cancelled, with all its tasks.
+          const next = yield* runCampaign({ ...campaign, campaign: "next" }, "next");
+          yield* workflows.waitFor(next, (one) => one.status === "waiting");
+          const a = yield* nextHeld(first, workflows.cancel(runId, "not tonight"));
+          assert.equal((yield* ended(runId)).status, "cancelled");
+          // A person ends its first contest, and it goes on to the second.
+          const b = yield* nextHeld(a.pid, workflows.cancel(a.going, "not this one"));
+          yield* workflows.cancel(b.going, "nor this");
+          isGone(b.pid);
+          assert.deepEqual(
+            outcomes(yield* ended(next)).map((one) => [one.id, one.state, one.reason]),
+            [
+              ["a", "cancelled", "not this one"],
+              ["b", "cancelled", "nor this"],
+            ],
+          );
+          assert.equal(worktrees(), 1);
+
+          // One that is to stop at the first contest that wasn't measured does.
+          const last = yield* nextHeld(
+            b.pid,
+            runCampaign({ ...campaign, onFailure: "stop" }, "last"),
+          );
+          yield* workflows.cancel(last.going, "not this one");
+          const [c, d] = outcomes(yield* ended(last.done));
+          assert.deepInclude(c, { state: "cancelled", reason: "not this one", winner: null });
+          assert.deepInclude(d, { state: "deferred", winner: null });
+          assert.isFalse(NodeFS.existsSync(overlaps));
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a campaign's end holds: no contest that can't fit, and a fresh run cut off by it", () =>
     Effect.gen(function* () {
-      const { allow, runtime, campaign, hold, holding, held, isGone, worktrees } = yield* setup();
+      const { allow, runtime, campaign, workflowsDir } = yield* setup();
+      // Fifteen seconds a task and twenty in all, for two hours and eight.
+      for (const [file, from, to] of [
+        ["lib/evidence.mjs", "contestMinutes: 120,", "contestMinutes: 15 / 60,"],
+        ["lib/campaign.mjs", "campaignMinutes: 480,", "campaignMinutes: 20 / 60,"],
+      ] as const) {
+        const path = NodePath.join(workflowsDir, file);
+        const text = NodeFS.readFileSync(path, "utf8");
+        assert.include(text, from);
+        NodeFS.writeFileSync(path, text.replace(from, to));
+      }
+      // Only a fresh run asks for the project.
+      allow(
+        'if (asked.step === "project") for (;;) await new Promise((r) => setTimeout(r, 1000));',
+      );
+      yield* Effect.gen(function* () {
+        const [a, b] = outcomes(yield* ended(yield* runCampaign(campaign)));
+        assert.deepInclude(a, { state: "measured", winner: "B", standing: "provisional" });
+        assert.include(a!.review, "it took too long");
+        assert.deepInclude(b, {
+          state: "deferred",
+          reason: "there is not enough time left for it",
+        });
+        assert.lengthOf(yield* contests, 1);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a campaign begins no contest by other rules than it began with", () =>
+    Effect.gen(function* () {
+      const { allow, runtime, campaign, workflowsDir, hold, holding, held } = yield* setup();
       allow(holding);
       NodeFS.writeFileSync(hold, "");
+      // The policy is another once the first contest goes on, as after an update.
+      const rules = NodePath.join(workflowsDir, "lib/evidence.mjs");
+      const text = NodeFS.readFileSync(rules, "utf8");
+      assert.include(text, "contestMinutes: 120,");
+      const minutes = `get contestMinutes() { return NodeFS.existsSync(${JSON.stringify(hold)}) ? 120 : 119; },`;
+      NodeFS.writeFileSync(rules, text.replace("contestMinutes: 120,", minutes));
       yield* Effect.gen(function* () {
-        const workflows = yield* Workflows.Workflows;
         const [, runId] = yield* Effect.all([held, runCampaign(campaign)], {
           concurrency: "unbounded",
         });
-        yield* workflows.cancel(runId, "not tonight");
-        assert.equal((yield* ended(runId)).status, "cancelled");
-        const [only, ...others] = yield* contests;
-        assert.deepEqual([only!.status, others], ["cancelled", []]);
-        isGone();
-        assert.equal(worktrees(), 1);
-
-        // With that contest gone, another campaign goes on. A person ends its first contest, and it stops at that.
-        const [, next] = yield* Effect.all(
-          [held, runCampaign({ ...campaign, onFailure: "stop" }, "next")],
-          { concurrency: "unbounded" },
-        );
-        const [going] = (yield* contests).filter((one) => one.status !== "cancelled");
-        yield* workflows.cancel(going!.runId, "not this one");
-        const [a, b] = outcomes(yield* ended(next));
-        assert.deepInclude(a, { state: "cancelled", reason: "not this one", winner: null });
-        assert.deepInclude(b, { state: "deferred", winner: null });
-        assert.lengthOf(yield* contests, 2);
+        NodeFS.rmSync(hold);
+        const [, b] = outcomes(yield* ended(runId));
+        assert.deepInclude(b, {
+          state: "deferred",
+          reason: "its policy changed since it began",
+        });
+        assert.lengthOf(yield* contests, 1);
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
@@ -563,8 +705,11 @@ process.on("exit", () => NodeFS.rmSync(${JSON.stringify(busy)}, { recursive: tru
           rules,
           text.replace("contestMinutes: 120,", "contestMinutes: 5 / 60,"),
         );
-        // A file anyone can write isn't believed, so the contest's next step fails and its run rests, for a person.
-        allow(`NodeFS.chmodSync(${JSON.stringify(NodePath.join(home, "research.json"))}, 0o666);`);
+        // Something in the way of what the contest keeps next, so its run rests, for a person. The next contest reads a
+        // file that anyone can write, and doesn't believe it.
+        allow(`NodeFS.chmodSync(${JSON.stringify(NodePath.join(home, "research.json"))}, 0o666);
+const run = asked.tree.split("/").at(-2);
+NodeFS.mkdirSync(${JSON.stringify(NodePath.join(home, "research"))} + "/" + run + "/candidates/A.json", { recursive: true });`);
         yield* Effect.gen(function* () {
           const [a, b] = outcomes(yield* ended(yield* runCampaign(campaign)));
           assert.deepInclude(a, { state: "timed_out", reason: "its time was up", winner: null });

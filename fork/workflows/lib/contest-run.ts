@@ -59,6 +59,11 @@ const Prepared = Schema.Struct({
 });
 const Turn = Schema.Struct({ failure: Schema.NullOr(Schema.String), late: Schema.Boolean });
 
+// The runs with something going outside the engine now. That can outlast a run that is cancelled, by as long as it takes
+// to stop, which the engine tells nobody.
+const working = new Set<string>();
+export const isWorking = (runId: string) => working.has(runId);
+
 /**
  * A step of the run `runId` of `name` that works outside the engine. The engine lets a step finish once its run is
  * cancelled, so it looks for that itself, and ends only after what it started has.
@@ -74,10 +79,13 @@ export const stepOf = (name: string, runId: string) => {
       { returns },
       Effect.raceFirst(
         Effect.callback<A, string>((resume, signal) => {
-          const done = action(signal).then(
-            (value) => resume(Effect.succeed(value)),
-            (error) => resume(Effect.fail(String(error))),
-          );
+          working.add(runId);
+          const done = action(signal)
+            .finally(() => working.delete(runId))
+            .then(
+              (value) => resume(Effect.succeed(value)),
+              (error) => resume(Effect.fail(String(error))),
+            );
           return Effect.promise(() => done);
         }),
         Effect.andThen(cancelled, Effect.fail("the run was cancelled")),
@@ -85,8 +93,16 @@ export const stepOf = (name: string, runId: string) => {
     );
 };
 
-/** The contest as the workflow `name`. One started by a campaign has the machine already, as its campaign holds it. */
-export const contest = (name: string, { held = false } = {}) =>
+/** What a step's code may ask of the engine. */
+type InStep = Effect.Services<Parameters<typeof step>[2]>;
+/**
+ * The contest as the workflow `name`. One that a campaign starts has the machine already, as its campaign holds it:
+ * `isHeld` says whether the run is such a one, and any other is refused.
+ */
+export const contest = <E = never>(
+  name: string,
+  isHeld?: (runId: string) => Effect.Effect<boolean, E, InStep>,
+) =>
   workflow(
     name,
     {
@@ -121,6 +137,12 @@ export const contest = (name: string, { held = false } = {}) =>
     },
     Effect.fn(function* (payload, run) {
       yield* title(`Contest: ${String(payload.task).split("\n")[0]!.slice(0, 80)}`);
+      if (
+        isHeld !== undefined &&
+        !(yield* step("held", { returns: Schema.Boolean }, isHeld(run.id)))
+      ) {
+        return yield* T3.stop("only a campaign starts this one: by hand, start rival");
+      }
       const { evidence, work, treeOf } = placesOf(run.id);
       // A step on the run's files, which ends as they say when it's run again.
       const doing = stepOf(name, run.id);
@@ -209,6 +231,6 @@ export const contest = (name: string, { held = false } = {}) =>
           };
         });
       });
-      return yield* held ? body : alone(body);
+      return yield* isHeld === undefined ? alone(body) : body;
     }),
   );

@@ -165,7 +165,8 @@ start one in the Workflows view or with `invapp workflow start dreamstack --key 
 }
 ```
 
-The list of workflows has `dreamstack-contest` too. That is a campaign's own: by hand, start `rival`.
+The list of workflows has `dreamstack-contest` too. That is a campaign's own, and refuses anyone else: by hand, start
+`rival`.
 
 It has eight hours from its start, and a contest with its fresh run two of them. A restart moves neither. A contest that
 couldn't fit in what is left isn't begun. Its result begins with a `summary`, a line a task, and then says of each:
@@ -182,7 +183,8 @@ Only `measured` tasks were measured. After one that failed, was cancelled or ran
 next, and `"stop"` defers the rest. `review` says when a person has to look: a fresh run that a restart, a cancel or its
 time cut short is never begun a second time by itself. The win stays `provisional`, and you can run `rerun.mjs` as above.
 
-Two campaigns at once take turns, a task each. Cancelling one stops its contest first. A campaign that is paused keeps its
+Two campaigns at once take turns, a task each. When one is cancelled, the other waits until its contest has stopped, then
+goes on with all its tasks. A campaign that is paused keeps its
 place, as its contest may still be going: resume or cancel it, or any other campaign defers all it has left.
 
 Paid work is off: no mode calls a model, so a campaign's `cost` is null. The accounting for it is there and tested. The

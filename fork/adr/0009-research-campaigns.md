@@ -22,15 +22,20 @@ they limit starts.
 **The most a task may cost is held before it starts,** in whole minor units, at a rate kept with it. A cost nobody can tell
 stays at what was held and stops further paid work. No mode is paid today.
 
-**A fresh run cut short is a person's.** It is a process the engine doesn't know, and after a crash nothing says whether it
-is still going. A second one beside it would spoil both their times, so none is started.
+**What a campaign starts ends with it.** A cancelled run gives its place in the pool back at once, while what it started
+still has to stop. So the place in the ledger is given back only once the contest is over and its processes are gone. A
+campaign that finds the place held by one that has ended waits for that, and gives it back. Each process holds a pipe from
+the server and stops when it closes, so a killed server leaves none behind.
+
+**A fresh run cut short is a person's.** It is a process the engine doesn't know. After a crash it is waited for, for
+seconds, and what it came to is read. A second one is never started by itself.
 
 ## Alternatives
 
 - **The pool alone.** Simpler, but a paused campaign would let a second contest start beside its own.
 - **Files for the ledger, as for evidence.** They would need a lock of their own. The store has transactions.
-- **Starting an interrupted fresh run again.** It would need a way to know the first one is dead, such as a process id,
-  which another process can have by then.
+- **Starting an interrupted fresh run again.** One that never says how it ended may still be going, and a process id
+  doesn't tell, as another process can have it by then.
 
 ## Consequences
 
