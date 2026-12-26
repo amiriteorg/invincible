@@ -80,8 +80,11 @@ export const CampaignPayload = checked(
     onFailure: Schema.Literals(["continue", "stop"]).annotate({
       description: "What a contest that fails does to the ones after it.",
     }),
-    nightly: Schema.optional(Schema.Boolean).annotate({
-      description: "Set by the nightly schedule: begin no contest once that is turned off.",
+    nightly: Schema.optional(
+      Schema.Struct({ night: Schema.String, deadline: Schema.Number }),
+    ).annotate({
+      description:
+        "Set by the nightly schedule: its night and when that is over. No contest begins once it is turned off.",
     }),
   },
   campaignProblems,
@@ -97,6 +100,8 @@ const Ledger = Schema.Struct({
       at: Schema.Number,
       deadline: Schema.Number,
       settled: Schema.Boolean,
+      /** Whose switch it goes by, for one of a night's campaign. */
+      nightly: Schema.optional(Schema.NullOr(Schema.String)),
       currency: Schema.NullOr(Schema.String),
       perUsdBp: Schema.NullOr(Schema.Number),
       held: Schema.NullOr(Schema.Number),

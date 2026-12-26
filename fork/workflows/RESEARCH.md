@@ -216,11 +216,12 @@ start, so that a campaign you forgot doesn't go on for good. A setup that doesn'
 `stopped`, with the reason. With none, or one switched off, the run is `skipped`, which the list leaves out.
 
 - **To turn it off**, set the same with `"enabled": false`. A contest already going finishes, and no other begins. To end
-  that one too, cancel the night's run.
+  that one too, cancel the night's run. Another campaign put in its place turns off tonight's in the same way.
 - **A campaign has one night a day,** whatever its schedule or tasks are changed to in between. To run it again the same
   night, start `dreamstack` by hand.
 - **A server that is down at 23:00** still starts it when it's back within ten minutes. Later than that, the night is
-  skipped. One that goes down during the night goes on where it was, within the same eight hours.
+  skipped. One that goes down during the night goes on where it was. The night is over eight hours after 23:00, however
+  late it began: what doesn't fit by then is deferred.
 - **For another time**, change `T3.daily("23:00")` in your copy.
 
 ## Try it

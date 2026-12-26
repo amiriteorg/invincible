@@ -36,11 +36,18 @@ const CAMPAIGN = record({
   },
   onFailure: oneOf(["continue", "stop"]),
 });
+const DAY = (value, at) => {
+  const day = typeof value === "string" ? new Date(`${value}T00:00:00Z`) : new Date(NaN);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === value
+    ? []
+    : [`${at} isn't a date such as 2027-01-31`];
+};
+const SCHEDULED = record({ night: DAY, deadline: whole() });
 /** What is wrong with a request for a campaign, a line each. `nightly`, which the schedule sets, may be left out. */
 export const campaignProblems = (payload) => {
-  const { nightly: scheduled = false, ...rest } = payload ?? {};
+  const { nightly: scheduled, ...rest } = payload ?? {};
   return [
-    ...(typeof scheduled === "boolean" ? [] : ["nightly isn't true or false"]),
+    ...(scheduled === undefined ? [] : SCHEDULED(scheduled, "nightly")),
     ...CAMPAIGN(rest, ""),
   ];
 };
@@ -48,7 +55,7 @@ export const campaignProblems = (payload) => {
 const NIGHTLY = record({
   enabled: oneOf([true, false]),
   timezone: text(64),
-  until: matching(/^\d{4}-\d{2}-\d{2}$/u, "a date such as 2027-01-31"),
+  until: DAY,
   campaign: (value, at) => CAMPAIGN(value, "").map((problem) => `${at}: ${problem}`),
 });
 /**
@@ -67,6 +74,12 @@ export function nightly(value, { night, timezone }) {
   if (night > value.until) return refused(`it was set up until ${value.until}`);
   return { state: "on", reason: null };
 }
+
+/** Whose switch a night's campaign goes by. Another campaign switched on in its place is no leave for this one. */
+export const switchOf = ({ project, campaign }) => JSON.stringify([project, campaign]);
+/** Whether what the store holds now still lets the campaign `name` (`switchOf`) begin a contest. */
+export const isOn = (value, name) =>
+  value?.enabled === true && value.campaign != null && switchOf(value.campaign) === name;
 
 const two = (value) => String(value).padStart(2, "0");
 /** The night `at` is in, by the day it began, noon to noon on this machine's clock. A night's month is that day's. */
@@ -114,6 +127,7 @@ const unpayable = (places, { night, bound, budget }) => {
  */
 export function admitTask(ledger, ask) {
   const { campaign, task, night, at, deadline, contestMinutes, bound, budget } = ask;
+  const { nightly = null } = ask;
   const no = (refused) => ({ ledger, refused, reservation: null });
   const { places } = ledger;
   const before = places.find((one) => one.campaign === campaign && one.task === task);
@@ -135,6 +149,7 @@ export function admitTask(ledger, ask) {
     at,
     deadline: until,
     settled: false,
+    nightly,
     // The rate stays the one it was held at.
     currency: bound === null ? null : budget.currency,
     perUsdBp: bound === null ? null : budget.perUsdBp,

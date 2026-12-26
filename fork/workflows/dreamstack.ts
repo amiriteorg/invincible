@@ -10,11 +10,13 @@ import {
   chargeOf,
   checkAgain,
   EMPTY,
+  isOn,
   LIMITS,
   nightOf,
   placeOf,
   release,
   summaryOf,
+  switchOf,
 } from "./lib/campaign.mjs";
 import { alone, contest, evidenceOf, HOME, stepOf } from "./lib/contest-run.ts";
 import { readConfig, toolsOf } from "./lib/contest.mjs";
@@ -67,14 +69,21 @@ const contestRun = (key: string) =>
     found.find((one) => one.key === key),
   );
 const OUT_OF_TIME = "its time was up";
+const TURNED_OFF = "nightly campaigns were turned off";
+/** Whether the night's campaign `name` may begin no more contests. One started by hand, null, goes by no switch. */
+const isOff = (name: string | null) =>
+  name === null
+    ? Effect.succeed(false)
+    : Effect.map(NIGHTLY.get, (kept) => !isOn(Option.getOrNull(kept), name));
 const campaignContest = contest(CONTEST, (runId) =>
   Effect.gen(function* () {
     const { places } = Option.getOrElse(yield* ledger.get, () => EMPTY);
     const open = places.find((one) => !one.settled);
     const asked = open && (yield* contestRun(keyOf(open.campaign, open.task)));
     if (asked?.id !== runId) return "only a campaign starts this one: by hand, start rival";
-    // As after a restart, which can come between the place and the contest.
-    return open!.deadline <= Date.now() ? OUT_OF_TIME : null;
+    // A restart can come between the place and the contest, and its time or its night's switch go meanwhile.
+    if (open!.deadline <= Date.now()) return OUT_OF_TIME;
+    return (yield* isOff(open!.nightly ?? null)) ? TURNED_OFF : null;
   }),
 );
 // The threads a contest used, or null when that can't be told. Nothing reads what one cost yet, as no mode starts any.
@@ -150,7 +159,8 @@ export default workflow(
   },
   Effect.fn(function* (payload, run) {
     yield* title(`Campaign: ${payload.campaign}`);
-    const { project, baseCommit, adapter, mode, policy, tasks } = payload;
+    const { project, baseCommit, adapter, mode, policy, tasks, nightly } = payload;
+    const goesBy = nightly === undefined ? null : switchOf(payload);
     const doing = stepOf(NAME, run.id);
     const contestOf = ({ task, seed }: (typeof tasks)[number]) => ({
       ...{ project, baseCommit, task, adapter, mode, policy, seed },
@@ -161,9 +171,11 @@ export default workflow(
     const terms = yield* doing("admit", Admitted, async () => {
       const at = Date.now();
       const rules = POLICIES[policy as keyof typeof POLICIES];
+      const end = at + LIMITS.campaignMinutes * 60_000;
       const fixed = {
-        night: nightOf(at),
-        deadline: at + LIMITS.campaignMinutes * 60_000,
+        // The schedule's own, however late this begins, as after the server was down.
+        night: nightly?.night ?? nightOf(at),
+        deadline: Math.min(end, nightly?.deadline ?? end),
         contestMinutes: rules.contestMinutes,
         policyDigest: digestOf(rules),
       };
@@ -189,12 +201,7 @@ export default workflow(
               return { refused: "its policy changed since it began", deadline: 0 };
             }
             yield* clearEnded(run.id);
-            if (payload.nightly === true) {
-              const kept = Option.getOrNull(yield* NIGHTLY.get) as { enabled?: unknown } | null;
-              if (kept?.enabled !== true) {
-                return { refused: "nightly campaigns were turned off", deadline: 0 };
-              }
-            }
+            if (yield* isOff(goesBy)) return { refused: TURNED_OFF, deadline: 0 };
             const now = Date.now();
             const ask = {
               campaign: run.id,
@@ -203,6 +210,7 @@ export default workflow(
               at: now,
               deadline: terms.deadline,
               contestMinutes: terms.contestMinutes,
+              nightly: goesBy,
               // No mode there is calls a paid model. One that does says the most a contest may cost here.
               bound: null,
               budget: terms.budget,
@@ -288,9 +296,11 @@ export default workflow(
           const isLate = late || ended.reason === OUT_OF_TIME;
           const state = isLate
             ? "timed_out"
-            : ended.outcome === "cancelled"
-              ? "cancelled"
-              : "failed";
+            : ended.reason === TURNED_OFF
+              ? "deferred"
+              : ended.outcome === "cancelled"
+                ? "cancelled"
+                : "failed";
           outcome = unmeasured(one.id, state, ended.reason);
         }
         yield* step(at("settle"), { returns: Schema.Null }, Effect.as(giveBack(run.id), null));

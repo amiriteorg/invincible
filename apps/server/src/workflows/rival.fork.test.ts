@@ -854,6 +854,7 @@ describe("the dreamstack-nightly workflow in the engine", () => {
     return (yield* workflows.list()).filter((run) => run.workflow === "dreamstack");
   });
   interface Night {
+    readonly night: string;
     readonly summary: string;
     readonly campaign: unknown;
   }
@@ -890,19 +891,19 @@ describe("the dreamstack-nightly workflow in the engine", () => {
       const set = {
         enabled: true,
         timezone,
-        until: "2026-12-31",
+        until: "2099-12-31",
         campaign: { ...campaign, tasks },
       };
       const runId = yield* Effect.gen(function* () {
         yield* setNightly(set);
-        const [, id] = yield* Effect.all([held, tick("2026-12-26")], { concurrency: "unbounded" });
+        const [, id] = yield* Effect.all([held, tick("2099-12-26")], { concurrency: "unbounded" });
         return id;
       }).pipe(Effect.provide(runtime));
       NodeFS.rmSync(hold);
       yield* Effect.gen(function* () {
         // Moved to a later time the same night, with the tasks changed: that campaign has had its night.
         yield* setNightly({ ...set, campaign });
-        const again = yield* ended(yield* tick("2026-12-26", "23:30:00"));
+        const again = yield* ended(yield* tick("2099-12-26", "23:30:00"));
         assert.deepEqual([again.status, again.detail], ["skipped", "nightly has had its night"]);
         const run = yield* ended(runId);
         assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
@@ -921,10 +922,10 @@ describe("the dreamstack-nightly workflow in the engine", () => {
       const { allow, runtime, campaign, hold, holding, held } = yield* setup();
       allow(holding);
       NodeFS.writeFileSync(hold, "");
-      const set = { enabled: true, timezone, until: "2026-12-31", campaign };
+      const set = { enabled: true, timezone, until: "2099-12-31", campaign };
       yield* Effect.gen(function* () {
         yield* setNightly(set);
-        const [, runId] = yield* Effect.all([held, tick("2026-12-26")], {
+        const [, runId] = yield* Effect.all([held, tick("2099-12-26")], {
           concurrency: "unbounded",
         });
         yield* setNightly({ ...set, enabled: false });
@@ -935,9 +936,62 @@ describe("the dreamstack-nightly workflow in the engine", () => {
         assert.deepInclude(a, { state: "measured", standing: "reproduced" });
         assert.deepInclude(b, { state: "deferred", reason: "nightly campaigns were turned off" });
         assert.lengthOf(yield* contests, 1);
-        assert.equal((yield* ended(yield* tick("2026-12-27"))).status, "skipped");
+        assert.equal((yield* ended(yield* tick("2099-12-27"))).status, "skipped");
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "a night begun after its time is over begins no contest, and is reported as its own",
+    () =>
+      Effect.gen(function* () {
+        const { allow, runtime, campaign } = yield* setup();
+        allow();
+        yield* Effect.gen(function* () {
+          // As when the server went down once the night was planned, and came back days later.
+          yield* setNightly({ enabled: true, timezone, until: "2026-12-31", campaign });
+          const run = yield* ended(yield* tick("2026-01-31"));
+          const { night, campaign: result, summary } = run.result as unknown as Night;
+          assert.deepEqual([night, (result as Night).night], ["2026-01-31", "2026-01-31"]);
+          assert.include(summary, "Night of 2026-01-31");
+          for (const one of outcomes({ ...run, result })) {
+            assert.deepInclude(one, {
+              state: "deferred",
+              reason: "there is not enough time left for it",
+            });
+          }
+          assert.lengthOf(yield* contests, 0);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live.each([
+    ["turned off", "{ ...now, enabled: false }"],
+    ["given to another campaign", '{ ...now, campaign: { ...now.campaign, campaign: "other" } }'],
+  ] as const)(
+    "the switch %s between a contest's place and its start keeps it from starting",
+    ([, off]) =>
+      Effect.gen(function* () {
+        const { home, allow, runtime, campaign, workflowsDir } = yield* setup();
+        allow();
+        // As when that happens while the server is down between the two.
+        const file = NodePath.join(workflowsDir, "dreamstack.ts");
+        const text = NodeFS.readFileSync(file, "utf8");
+        const given = "            return { refused, deadline };";
+        assert.include(text, given);
+        const then = `yield* NIGHTLY.update((kept) => { const now: any = Option.getOrNull(kept); return ${off}; });`;
+        NodeFS.writeFileSync(file, text.replace(given, `${then}\n${given}`));
+        yield* Effect.gen(function* () {
+          yield* setNightly({ enabled: true, timezone, until: "2099-12-31", campaign });
+          const run = yield* ended(yield* tick("2099-12-26"));
+          const all = outcomes({ ...run, result: (run.result as unknown as Night).campaign });
+          assert.deepEqual(
+            all.map((one) => [one.state, one.reason]),
+            all.map(() => ["deferred", "nightly campaigns were turned off"]),
+          );
+          assert.isFalse(NodeFS.existsSync(NodePath.join(home, "research")));
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it.effect("it is due at 23:00 every night, those the clock changes in too", () =>

@@ -4,7 +4,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { EMPTY, leftOf, morningOf, nightly, nightOf } from "./lib/campaign.mjs";
+import { EMPTY, leftOf, LIMITS, morningOf, nightly, nightOf } from "./lib/campaign.mjs";
 import { HOME } from "./lib/contest-run.ts";
 import { readConfig } from "./lib/contest.mjs";
 import { digestOf } from "./lib/evidence.mjs";
@@ -76,7 +76,13 @@ export default workflow(
     const ended = yield* invoke(
       "campaign",
       dreamstack,
-      { ...(plan.campaign as typeof CampaignPayload.Type), nightly: true },
+      {
+        ...(plan.campaign as typeof CampaignPayload.Type),
+        nightly: {
+          night: plan.night,
+          deadline: Date.parse(scheduledAt) + LIMITS.campaignMinutes * 60_000,
+        },
+      },
       { key: plan.key },
     );
 
