@@ -64,7 +64,9 @@ impl<T: TokenStream> TokenStream for StartsLikeStream<T> {
             return false;
         }
         let token = self.tail.token_mut();
-        if !token.text.starts_with(&*self.letters) {
+        // Folding makes some letters capitals ("ʀ"), and a snippet looks a word up in lower case.
+        let first = token.text.chars().next().and_then(|letter| letter.to_lowercase().next());
+        if !first.is_some_and(|letter| self.letters.contains(&letter)) {
             token.text.clear();
         }
         true
