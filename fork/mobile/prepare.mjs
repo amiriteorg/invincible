@@ -7,7 +7,7 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import { DISPLAY_NAME, PRODUCT } from "../ids.ts";
-import { rebrand, rekeyCatalog, rekeyMapFor } from "../rebrand.ts";
+import { rebrand, rekeyCatalog, rekeyMapFor, WRAPPED_RANK } from "../rebrand.ts";
 import { leftIn, readInside } from "./check-native.mjs";
 
 const require = NodeModule.createRequire(import.meta.url);
@@ -151,7 +151,7 @@ export const WRAPPED = "apps/mobile/src/features/wrapped/wrappedWebBundle.genera
 
 /** WRAPPED with T3's name and mark replaced, and nothing else: it is minified code, where the wording would find more. */
 export function preparedWrapped(text) {
-  return text
+  return WRAPPED_RANK.reduce((out, [pattern, to]) => out.replace(pattern, to), text)
     .replaceAll("T3 Code", PRODUCT)
     .replace(/M33\.4509 93V47\.56H15\.5309[A-Za-z\d. -]*/g, (mark) => rebrand(mark));
 }

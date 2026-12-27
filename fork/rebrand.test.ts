@@ -18,6 +18,7 @@ import {
   SCHEME,
   SERVER_PORT,
 } from "./ids.ts";
+import { preparedWrapped, WRAPPED } from "./mobile/prepare.mjs";
 import {
   isRebranded,
   isServerStatusFile,
@@ -781,6 +782,48 @@ NodeTest.test(
           `${file}: point ${index}`,
         );
     }
+  },
+);
+
+NodeTest.test(
+  "Wrapped ranks a person among people, never the fork's: the table is T3 Code's users",
+  () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(root, file), "utf8");
+    const slides = "apps/web/src/components/wrapped/slides.tsx";
+    NodeAssert.match(read(slides), /You outspent[\s\S]{0,160}of people in T3 Code\./);
+    NodeAssert.match(rebrand(read(slides), slides), /You outspent[\s\S]{0,160}of people\.\s*<\/T>/);
+
+    // Upstream's hash of the sentence, by which every language's catalog holds it.
+    const key = "43f77ac1986763a8";
+    const said = (entry: unknown) =>
+      (entry as ReadonlyArray<unknown>)
+        .map((part) => (typeof part === "string" ? part : "93%"))
+        .join("");
+    const catalogs = "apps/web/src/i18n/translations";
+    const pages: Array<readonly [string, string, unknown]> = NodeFS.readdirSync(
+      NodePath.join(root, catalogs),
+    )
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => {
+        const file = `${catalogs}/${name}`;
+        return [
+          name,
+          said(JSON.parse(read(file))[key]),
+          JSON.parse(rebrand(read(file), file))[key],
+        ];
+      });
+    NodeAssert.ok(pages.length >= 11);
+    for (const [name, before, after] of pages) {
+      NodeAssert.match(before, /T3 Code/, name);
+      // Korean named the product first, so its sentence opens with the space that followed, which a page doesn't draw.
+      NodeAssert.doesNotMatch(said(after).trimStart(), new RegExp(`T3|${PRODUCT}| {2}| \\.`), name);
+    }
+
+    const phone = JSON.parse(preparedWrapped(read(WRAPPED))) as { readonly js: string };
+    NodeAssert.match(phone.js, /"You outspent"/);
+    NodeAssert.match(phone.js, /"of people\."/);
+    NodeAssert.doesNotMatch(phone.js, new RegExp(`of people in ${PRODUCT}`));
   },
 );
 
