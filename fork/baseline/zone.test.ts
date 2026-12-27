@@ -374,6 +374,16 @@ NodeTest.test(
       /^ExecStartPre=\+\/usr\/local\/sbin\/invz-nft-load \S+\/meter\.nft$/mu,
     );
     NodeAssert.doesNotMatch(dropin("claude-code"), /meter\.nft/u);
+    // Both tables name the meter's slice, and nft refuses a cgroup that isn't there: at boot the team's zone waits for
+    // that slice too. No other harness's zone starts it.
+    for (const order of ["Wants", "After"]) {
+      const slices = (harness: string) =>
+        dropin(harness)
+          .split("\n")
+          .find((line) => line.startsWith(`${order}=`));
+      NodeAssert.equal(slices("team"), `${order}=invz-inv2t-baseline.slice invz-meter-proxy.slice`);
+      NodeAssert.equal(slices("claude-code"), `${order}=invz-inv2t-baseline.slice`);
+    }
   },
 );
 

@@ -572,6 +572,11 @@ key_line() {
 meter_line() {
   [ "${WALLS_HARNESS:-}" != team ] || echo "ExecStartPre=+/usr/local/sbin/invz-nft-load $METER_RULE"
 }
+# The slices whose cgroups the zone's nft rules name, there before the zone starts: its headless tasks' and, for the
+# team's zone, the metering proxy's. At boot nothing else orders them, and nft refuses a rule whose cgroup isn't there.
+rule_slices() {
+  if [ "${WALLS_HARNESS:-}" = team ]; then echo "$SLICE $METER_SLICE"; else echo "$SLICE"; fi
+}
 key_note() {
   [ "${WALLS_HARNESS:-}" = team ] || echo " Its DeepSeek key, a credential only the zone's unit reads."
 }
@@ -583,9 +588,9 @@ zone_dropin() {
   cat << DROPIN
 # fork/baseline/zone.sh: the baseline's test zone alone.$(key_note)
 [Unit]
-# Its headless tasks' slice, there before the zone starts: the baseline's own table below names its cgroup.
-Wants=$SLICE
-After=$SLICE
+# Each slice its rules name (the baseline's own table below, and the meter's), there before the zone starts.
+Wants=$(rule_slices)
+After=$(rule_slices)
 [Service]
 $(key_line)
 # The tasks replay this fork's and Invincible-Agent's fixes: no newer copy of the fork in reach of the zone's agents. Of
