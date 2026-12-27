@@ -43,11 +43,21 @@ const FIELD = {
 };
 const RECEIPT = record(FIELD);
 
+/** A problem fit to print: a field's name is whatever a file says, so what nobody could see in it is spelled out. */
+export const onOneLine = (problem) => {
+  const line = problem.replaceAll(
+    /(?! )[\p{C}\p{Z}\p{DI}]/gu,
+    (one) => `\\u{${one.codePointAt(0).toString(16)}}`,
+  );
+  // What is wrong stands at the end, after the name.
+  return line.length > 300 ? `${line.slice(0, 200)}...${line.slice(-90)}` : line;
+};
+
 /** What is wrong with a receipt, a line each; none for one that can be kept. */
 export function receiptProblems(receipt) {
-  const problems = RECEIPT(receipt, "");
+  const problems = RECEIPT(receipt, "").map(onOneLine);
   if (problems.length > 0) return problems;
-  const { outcome, queuedAt, startedAt, finishedAt, reason } = receipt;
+  const { outcome, queuedAt, startedAt, finishedAt, reason, artifactDigest, cacheStatus } = receipt;
   const seen = [queuedAt, startedAt, finishedAt].filter((at) => at !== null);
   const say = (bad, line) => (bad ? [line] : []);
   return [
@@ -64,6 +74,15 @@ export function receiptProblems(receipt) {
       `it is ${outcome} but has a finishedAt`,
     ),
     ...say(outcome === "queued" && startedAt !== null, "it is queued but has a startedAt"),
+    ...say(
+      outcome === "queued" && (artifactDigest !== null || cacheStatus !== null),
+      "it is queued but says what it made or used",
+    ),
+    ...say(
+      outcome === "cancelled" && startedAt !== null && finishedAt === null,
+      "it is cancelled but has no finishedAt, so nobody saw it end",
+    ),
+    ...say(outcome === "completed" && reason !== null, "it is completed but gives a reason"),
     ...say(outcome === "running" && startedAt === null, "it is running but has no startedAt"),
     ...say(
       ["failed", "cancelled", "unknown"].includes(outcome) && reason === null,
