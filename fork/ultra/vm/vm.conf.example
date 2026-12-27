@@ -11,6 +11,13 @@ pids = 4096
 vms = 4
 # None until the zone's VM network is in (step 2's egress change).
 network = none
+# For Alchemi's checks that run the project's code in its VM (docs/enclosing-vm.md in its repository): how much memory
+# their files may take, then the image's own Node and Python, each left out where it has none. With scratch, a VM gets an
+# empty folder in memory (/run/alchemi) and root's word on its image and network (/etc/alchemi/enclosure.json), which says
+# of any network but none that an allowlist outside the VM decides what leaves it. The image needs Alchemi in it.
+# scratch = 256m
+# node = /usr/local/bin/node
+# python = /usr/local/bin/python3
 # Written out here, their defaults: the zone's projects folder and its user.
 # projects = /home/invz-<zone>/projects
 # user = invz-<zone>

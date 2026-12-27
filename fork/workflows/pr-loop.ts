@@ -4,11 +4,20 @@
 //   invapp workflow start pr-loop --key <key> --input '{"project":"/…","task":"…","command":"vp run check:changed"}'
 import * as NodePath from "node:path";
 
+import {
+  AlchemiSettings,
+  type Reviewed,
+  outcome,
+  outcomeFields,
+  unusable,
+} from "./lib/alchemi-gate.mjs";
+import { CHANGE, ledger } from "./lib/alchemi.mjs";
 import { askStall, breaker } from "./lib/breaker.mjs";
 import { deliver } from "./lib/deliver.mjs";
 import { gate } from "./lib/gate.mjs";
 import { branchName, loopLine, loopTitle, repositoryOf, workBrief } from "./lib/loop.mjs";
 import { appendOnce } from "./lib/record.mjs";
+import { readTree } from "./lib/run-checks.mjs";
 import { capOf, failingOf, freshStall, stallQuestion } from "./lib/stall.mjs";
 import { costLabel, spentOf } from "./lib/team.mjs";
 import { addWorktree, originOf, removeWorktree, worktreePool } from "./lib/worktree.mjs";
@@ -31,6 +40,8 @@ const LoopPayload = Schema.Struct({
   reviewWaitMinutes: Schema.optional(Schema.Number),
   /** How long the run goes before it asks whether to go on (fork/workflows/TEAM.md, "Stalls"); 240 minutes. */
   capMinutes: Schema.optional(Schema.Number),
+  /** Alchemi beside the checks (ALCHEMI.md); left out, it doesn't run. */
+  alchemi: Schema.optional(AlchemiSettings),
 });
 
 const LoopResult = Schema.Struct({
@@ -41,6 +52,7 @@ const LoopResult = Schema.Struct({
   reason: Schema.String,
   /** What went wrong beside the run, which leaves how it ended as it was: a measurement line not written. */
   warnings: Schema.Array(Schema.String),
+  ...outcomeFields,
 });
 
 const Repository = Schema.Struct({ host: Schema.String, repository: Schema.String });
@@ -115,6 +127,10 @@ export default workflow(
       });
     // Lines a run couldn't write: they leave how it ended as it was, but aren't silent.
     const warnings: Array<string> = [];
+    // Alchemi's side: the commit the work starts from, and where it stands.
+    const { alchemi } = payload;
+    let from = "";
+    const review = ledger();
     const finish = (status: typeof LoopResult.Type.status, reason: string) =>
       Effect.gen(function* () {
         const recorded = yield* step.try(
@@ -137,7 +153,16 @@ export default workflow(
         if (warnings.length > 0) {
           yield* title(`${loopTitle(payload.task)} · ${warnings.join("; ")}`);
         }
-        return { status, pr, rounds, asks, reason, warnings };
+        const decisions = [{ of: "The change", decision: review.decision }];
+        return {
+          status,
+          pr,
+          rounds,
+          asks,
+          reason,
+          warnings,
+          ...outcome(alchemi, decisions, review.evidence),
+        };
       });
     // The commit the checks passed; a pull request takes no other.
     const checks = (n: number, thread: { threadId: string; environment?: string | undefined }) =>
@@ -149,6 +174,16 @@ export default workflow(
             command: payload.command,
             attempts: payload.attempts,
             timeoutMinutes: payload.timeoutMinutes,
+            alchemi:
+              alchemi === undefined
+                ? undefined
+                : {
+                    settings: alchemi,
+                    base: from,
+                    owner: CHANGE,
+                    upstream: base,
+                    prior: review.prior,
+                  },
           },
           {
             runId: run.id,
@@ -162,9 +197,11 @@ export default workflow(
           verdict: { status: string; reason: string; head: string | null; exit: number | null };
           asks: number;
           warnings: ReadonlyArray<string>;
+          alchemi: typeof Reviewed.Type | null;
         }) => {
           asks += gated.asks;
           warnings.push(...gated.warnings);
+          review.add(gated.alchemi);
           stall.saw({ checks: failingOf(gated.verdict) });
           return gated.verdict;
         },
@@ -195,6 +232,23 @@ export default workflow(
     );
     if (origin.outcome === "failed") {
       return yield* finish("broken", `origin can't be read: ${origin.reason}`);
+    }
+    if (alchemi !== undefined) {
+      const start = yield* step.try(
+        "alchemi/base",
+        { returns: Schema.String },
+        Effect.promise(async () => {
+          const { head } = await readTree(path);
+          if (head === null) throw new Error("the worktree has no commit");
+          return head;
+        }),
+      );
+      if (start.outcome === "failed") {
+        return yield* finish("broken", `the base can't be read: ${start.reason}`);
+      }
+      from = start.value;
+      const why = yield* unusable("alchemi/ready", { cwd: path, base: from, settings: alchemi });
+      if (why !== null) return yield* finish("broken", why);
     }
     const notWorked = yield* mayStart("work");
     if (notWorked !== null) return yield* finish("failed", notWorked);
