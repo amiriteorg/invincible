@@ -1,7 +1,7 @@
 // A plan: the steps a job on several machines would take, as data (fork/adr/0012). Here it is read, put in one order,
 // given the digest an approval names, and compared with another. Nothing here starts anything.
 import { canonical, digestOf, FIELDS } from "../workflows/lib/evidence.mjs";
-import { COMMIT, DIGEST, REPOSITORY } from "./receipt.mjs";
+import { COMMIT, DIGEST, onOneLine, REPOSITORY } from "./receipt.mjs";
 
 const { ID, listOf, oneOf, record, whole } = FIELDS;
 const orNull = (check) => (value, at) => (value === null ? [] : check(value, at));
@@ -105,15 +105,6 @@ const PLAN = record({
   nodes: nodesProblems,
 });
 
-/** A problem fit to print: a field's name is whatever a file says, so what nobody could see in it is spelled out. */
-export const onOneLine = (problem) => {
-  const line = problem.replaceAll(
-    /(?! )[\p{C}\p{Z}\p{DI}]/gu,
-    (one) => `\\u{${one.codePointAt(0).toString(16)}}`,
-  );
-  // What is wrong stands at the end, after the name.
-  return line.length > 300 ? `${line.slice(0, 200)}...${line.slice(-90)}` : line;
-};
 const planProblems = (plan) => PLAN(plan, "plan").map(onOneLine);
 
 /**
