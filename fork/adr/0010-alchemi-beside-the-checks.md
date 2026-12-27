@@ -1,4 +1,4 @@
-# 8. Alchemi reviews a workflow's commits as a program beside its checks
+# 10. Alchemi reviews a workflow's commits as a program beside its checks
 
 - **Status:** Proposed, until the pull request that carries it merges.
 - **Written:** 23 Dec 2026, from the owner's plan for Alchemi in this pipeline.
