@@ -51,13 +51,16 @@ CLIENT_FRAMES = frozenset(b"EICRK")
 VM_FRAMES = frozenset(b"SPOXZF")
 SETTINGS = {
     "image", "runtime", "cpus", "memory", "pids", "vms", "network", "projects", "user", "docker", "state", "supervisor",
-    "route",
+    "route", "scratch", "node", "python",
 }
 FOLDER = (os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
 FILE = (os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
 # What of a project's .git its VM gets read-only, each pinned beside the project.
 GIT_READ_ONLY = ("config", "hooks", "info")
 CONFIG_MAX = 1 << 20
+# Where Alchemi, run in a VM, has its checks' files, in memory, and finds what root says of the VM (vm.conf's scratch).
+SCRATCH = "/run/alchemi"
+STATEMENT = "/etc/alchemi/enclosure.json"
 # How much a read-only folder (hooks, info) may hold for its check: git makes a dozen files and no folder.
 PART_ENTRIES_MAX = 4096
 PART_DEPTH_MAX = 8
@@ -133,15 +136,19 @@ def config(zone, path):
         "vms": r"[1-9][0-9]*",
         "network": r"[A-Za-z0-9][A-Za-z0-9._-]*",
         "user": r"[a-z_][a-z0-9_-]*",
+        "scratch": r"[1-9][0-9]*[kmg]?",
     }
     if "image" not in conf:
         raise Refused(f"{path}: no image")
     for key, pattern in checks.items():
-        if re.fullmatch(pattern, conf[key]) is None:
+        if key in conf and re.fullmatch(pattern, conf[key]) is None:
             raise Refused(f"{path}: {key} is not one" + (", pinned by its digest" if key == "image" else ""))
-    for key in ("projects", "docker", "state", "supervisor", "route"):
-        if not plain_path(conf[key]):
+    for key in ("projects", "docker", "state", "supervisor", "route", "node", "python"):
+        if key in conf and not plain_path(conf[key]):
             raise Refused(f"{path}: {key} is not a plain absolute path")
+    for key in ("node", "python"):
+        if key in conf and "scratch" not in conf:
+            raise Refused(f"{path}: {key} says nothing without scratch")
     return conf
 
 
@@ -680,6 +687,7 @@ class Project:
             f"{conf['state']}/{ident}/git",
             *(f"{conf['state']}/{ident}/git-{name}" for name in GIT_READ_ONLY),
         )
+        self.stated = f"{conf['state']}/{ident}/enclosure.json"
         self.id = None
         self.made_with = None
 
@@ -741,6 +749,8 @@ class Project:
             try:
                 for target, fd in zip(self.pins, folders):
                     pin(fd, target)
+                if "scratch" in self.conf:
+                    self.state_it()
                 asked = True
                 self.id = docker(self.conf, *self.run_args()).stdout.strip()
             except (Refused, OSError) as error:
@@ -767,6 +777,26 @@ class Project:
             for fd in [root, *folders]:
                 os.close(fd)
 
+    def statement(self):
+        """What Alchemi asks about the VM before it runs any of the project's code there: the image it was made from,
+        which no image can hold, its network, and where its interpreters and the folder in memory are."""
+        said = {
+            "version": 1,
+            "image": self.conf["image"].partition("@")[2],
+            "network": "none" if self.conf["network"] == "none" else "allowlist",
+            "scratch": SCRATCH,
+            "landlock": True,
+            **{key: self.conf[key] for key in ("node", "python") if key in self.conf},
+        }
+        return json.dumps(said, sort_keys=True)
+
+    def state_it(self):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
+        with os.fdopen(os.open(self.stated, flags, 0o600), "w", encoding="utf-8") as file:
+            # For the VM's user to read, past the unit's umask; the folder it is in stays root's alone.
+            os.fchmod(file.fileno(), 0o644)
+            file.write(self.statement())
+
     def settings(self):
         """What the VM is made with, as one label's value: vm.conf's settings, the user, the pins and the image."""
         return hashlib.sha256("\0".join(self.run_args(labelled=False)).encode()).hexdigest()[:16]
@@ -774,6 +804,12 @@ class Project:
     def run_args(self, labelled=True):
         conf = self.conf
         made_with = ["--label", f"invz.config={self.settings()}"] if labelled else []
+        checks = [
+            "--tmpfs", f"{SCRATCH}:rw,nosuid,nodev,size={conf['scratch']},mode=1777",
+            "--mount", f"type=bind,source={self.stated},target={STATEMENT},readonly",
+            # Its words among the settings, so a VM never keeps a statement that no longer holds.
+            "--label", f"invz.enclosure={self.statement()}",
+        ] if "scratch" in conf else []  # fmt: skip
         return [
             "run", "-d", "--name", self.container,
             "--runtime", conf["runtime"], "--cpus", conf["cpus"], "--memory", conf["memory"], "--pids-limit", conf["pids"],
@@ -788,6 +824,7 @@ class Project:
             *(arg for name, source in zip(GIT_READ_ONLY, self.pins[3:])
               for arg in ("--mount", f"type=bind,source={source},target={self.path}/.git/{name},readonly")),
             "--mount", f"type=bind,source={conf['supervisor']},target=/invz/sv.py,readonly",
+            *checks,
             *made_with,
             conf["image"], "sleep", "infinity",
         ]  # fmt: skip
@@ -802,9 +839,9 @@ class Project:
         self.unpin()
 
     def unpin(self):
-        """Every pin of the project's and its folders gone; each tried, the first failure said after."""
+        """Every pin of the project's, the statement and their folder gone; each tried, the first failure said after."""
         failed = None
-        for target in self.pins:
+        for target in (*self.pins, self.stated):
             try:
                 if os.path.lexists(target) and mounted(target):
                     unbind(target)
