@@ -163,7 +163,7 @@ Replaying a workflow's trace (`invapp workflow replay`) checks its steps and mea
   repository, so for a live contest they have to be others.
 
 The baseline's p95 may vary by 5% at most. On one MacBook it varied by 13% to 62% in the first four runs, most beside other
-work, and by 0.2% to 1.0% in the next five, at night. Its load was no lower then, so why isn't known. A contest that varies too
+work, and by 0.2% to 1.0% in the next six, at night. Its load was no lower then, so why isn't known. A contest that varies too
 much is inconclusive, never a win: run it again when that happens.
 
 To run one again by hand, say where the checkout is: `rerun.mjs --manifest … --fresh --project /Users/me/research/omnid`. Only
