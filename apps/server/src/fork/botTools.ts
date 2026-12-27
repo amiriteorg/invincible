@@ -1,4 +1,5 @@
-import { OrchestratorMcpFailure, type ThreadToolOverrides } from "@t3tools/contracts";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { applyThreadToolOverrides as applyOverrides } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

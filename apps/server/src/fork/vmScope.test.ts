@@ -5,17 +5,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
-import {
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  type ServerProvider,
-  type TextGenerationError,
-  WorkspaceFoldersError,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { WorkspaceFoldersError } from "@t3tools/contracts/workspaceFolders";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import {
   AgentScope,

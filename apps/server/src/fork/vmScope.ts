@@ -12,7 +12,7 @@ import {
   type AgentScopeCommand,
   type AgentScopeShape,
 } from "@t3tools/shared/AgentScope";
-import { TextGenerationError } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";

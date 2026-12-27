@@ -1,19 +1,18 @@
 // Skills installed once for every agent here: fetched from a git URL or a folder, and copied into each agent's user
 // skills folder (`installFolders`). Each copy holds a marker naming its source, so the list is what's on disk, and an
 // update or removal touches only Invincible's copies, never a same-named skill the user put there themselves.
+import { ClaudeSettings, type ServerSettings } from "@t3tools/contracts/settings";
 import {
-  ClaudeSettings,
   type InstalledSkill,
-  type ServerSettings,
   SkillInstallError,
   type SkillInstallFolder,
   type SkillInstallFolderState,
-  SkillInstallSource,
   type SkillInstallsInstallResult,
   type SkillInstallsListResult,
+  SkillInstallSource,
   type SkillInstallsRemoveResult,
   type SkillInstallsUpdateResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/skillInstalls";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";

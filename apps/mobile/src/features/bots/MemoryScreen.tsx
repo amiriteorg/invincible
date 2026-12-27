@@ -8,9 +8,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { type BotMemoryItem, type BotsMemoryListResult, EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotMemoryItem, BotsMemoryListResult } from "@t3tools/contracts/bots";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { LegendList } from "@legendapp/list/react-native";
 import { Pressable, View } from "react-native";

@@ -1,4 +1,5 @@
-import type { ExecutionEnvironmentPlatformOs, ServerProvider } from "@t3tools/contracts";
+import type { ExecutionEnvironmentPlatformOs } from "@t3tools/contracts/environment";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 /**
  * The fork's sign-in commands for agents whose sign-in only runs on their own machine (FORK.md).

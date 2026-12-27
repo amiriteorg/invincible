@@ -8,12 +8,10 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   type AuthClientSession,
   AuthOrchestrationReadScope,
-  AuthSessionId,
   AuthStandardClientScopes,
-  EnvironmentId,
-  type WorkflowQuestion,
-  type WorkflowRunsUpdate,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRunsUpdate } from "@t3tools/contracts/workflow";
 import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -23,7 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpRouter } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";

@@ -2,16 +2,12 @@
 // the rules' hook (claudeMcpWall.adapter.test.ts opens one through the adapter); every other agent asks before each
 // action instead.
 import { assert, describe, it } from "@effect/vitest";
-import {
-  type GuardRule,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { GuardRule } from "@t3tools/contracts/guardRules";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -6,13 +6,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type ModelSelection,
-  ProviderInstanceId,
-  type ScopedThreadRef,
-  type TurnCriticState,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { TurnCriticState } from "@t3tools/contracts/turnCritic";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";

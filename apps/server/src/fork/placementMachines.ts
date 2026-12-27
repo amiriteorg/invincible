@@ -2,7 +2,7 @@
 // reads them: here, and each linked machine. It reads only what a linked machine already answers any linked caller:
 // its link's probe (platform, capabilities), `t3_environment_read`'s `machine` (its load), `t3_project_list` (its
 // projects' folders and repositories) and `orchestrator_capabilities` (its agents). Nothing new leaves a machine.
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

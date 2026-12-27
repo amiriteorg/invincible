@@ -1,12 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI copy stays English until its words join the catalogs (FORK.md) */
-import type {
-  BotDeliver,
-  BotRecord,
-  BotRecordInput,
-  BotSpentDay,
-  ProviderDriverKind,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import type { BotDeliver, BotRecord, BotRecordInput, BotSpentDay } from "@t3tools/contracts/bots";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 const BOT_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const BOT_BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;

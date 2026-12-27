@@ -13,15 +13,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  ThreadId,
-  type BotListItem,
-  type BotRecord,
-  type EnvironmentId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotListItem, BotRecord } from "@t3tools/contracts/bots";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   BotIcon,
   CalendarClockIcon,

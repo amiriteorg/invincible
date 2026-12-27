@@ -1,4 +1,4 @@
-import type { ProviderInstallState } from "@t3tools/contracts";
+import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
 import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as Effect from "effect/Effect";
 

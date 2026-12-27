@@ -2,12 +2,15 @@
 // Skills installed once for every agent on an environment (apps/server/src/fork/skillInstaller.ts). A skill's name and
 // description come from its source, so they're shown as plain text.
 import { useAtomValue } from "@effect/atom-react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, InstalledSkill } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { InstalledSkill } from "@t3tools/contracts/skillInstalls";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { mSource } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -15,7 +18,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
-import { relativeTime } from "../../lib/time";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "./components/SettingsSection";
@@ -118,7 +120,11 @@ export function SkillInstallsSection({ environmentId }: { readonly environmentId
           description={skill.description}
           meta={
             <Text textRole="footnote" className="text-foreground-muted">
-              {[skill.source.location, relativeTime(skill.installedAt), ...kept(skill)].join(" · ")}
+              {[
+                skill.source.location,
+                formatRelativeTimeLabel(skill.installedAt, mSource),
+                ...kept(skill),
+              ].join(" · ")}
             </Text>
           }
           accessory={

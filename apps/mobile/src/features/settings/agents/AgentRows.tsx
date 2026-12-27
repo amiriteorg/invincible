@@ -1,6 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
-import type { ProviderInstanceId } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react-native";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -26,7 +26,7 @@ import { readSavedAgents, useAgentCommand, useServerProviders } from "./agent-ho
 
 /**
  * Every agent on one server, each with its switch and its own page, then Add agent. Drawn at the
- * top of the server's section on the Providers page, above the sign-in rows that follow it.
+ * top of the server's own section on the Providers page, above its keys row.
  */
 export function AgentRows({ environment }: { readonly environment: SettingsTarget }) {
   const gt = useGT();
@@ -94,11 +94,6 @@ export function AgentRows({ environment }: { readonly environment: SettingsTarge
           {command.error}
         </Text>
       ) : null}
-      <View className="border-t border-border-subtle px-4 pt-4 pb-1">
-        <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-          <T>Sign-in</T>
-        </Text>
-      </View>
     </>
   );
 }

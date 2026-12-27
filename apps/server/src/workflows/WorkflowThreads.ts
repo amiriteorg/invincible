@@ -1,17 +1,14 @@
 // An agent's thread as a workflow step reads it: the tokens its turns used, priced as the Usage page prices them,
 // and run-less posts into a thread (such as keeper-less bot rooms) without starting an agent turn.
-import {
-  EventId,
-  MessageId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2TurnItem,
-  ThreadId,
-  type ThreadUsage,
-  TurnItemId,
-  type UsageTokenTotals,
-} from "@t3tools/contracts";
+import { EventId, MessageId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadUsage } from "@t3tools/contracts/threadUsage";
+import type { UsageTokenTotals } from "@t3tools/contracts/usage";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -33,7 +30,7 @@ import type * as BotMemory from "../fork/botMemory.ts";
 import type * as BotSeen from "../fork/botSeen.ts";
 import type * as PlacementMachines from "../fork/placementMachines.ts";
 
-export { ThreadUsage } from "@t3tools/contracts";
+export { ThreadUsage } from "@t3tools/contracts/threadUsage";
 
 export class WorkflowThreadError extends Schema.TaggedError<WorkflowThreadError>()(
   "WorkflowThreadError",

@@ -6,20 +6,18 @@ import {
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import {
-  isManagedSettingPath,
-  ProviderInstanceEnvironmentVariableName,
-  ProviderInstanceId,
-  type ManagedPolicySummary,
   type ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
+  ProviderInstanceEnvironmentVariableName,
+  ProviderInstanceId,
   type ProviderInstanceMutation,
-  type SecretProviderId,
-  type ServerConfig,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 
 import type { MessageResolver } from "../../../i18n/messages";
@@ -375,10 +373,8 @@ export function keySuggestions(
   driver: ProviderDriverKind,
   environment: Environment,
 ): ReadonlyArray<{ readonly name: string; readonly label: string; readonly sensitive: boolean }> {
-  const fields = providerClients.get(driver)?.environmentFields ?? [];
-  return fields.flatMap((field) =>
-    environment.some((variable) => variable.name === field.name)
-      ? []
-      : [{ name: field.name, label: field.label, sensitive: field.sensitive !== false }],
-  );
+  const field = providerClients.get(driver)?.signInKey;
+  return field === undefined || environment.some((variable) => variable.name === field.name)
+    ? []
+    : [{ name: field.name, label: field.label, sensitive: true }];
 }

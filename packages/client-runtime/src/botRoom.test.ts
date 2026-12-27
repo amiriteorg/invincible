@@ -1,4 +1,5 @@
-import { KEEPERLESS_ROOM_GUARD_MESSAGE, ThreadId, type BotsListResult } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type BotsListResult, KEEPERLESS_ROOM_GUARD_MESSAGE } from "@t3tools/contracts/bots";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -1,7 +1,9 @@
 // An agent step's `mcpServers` (fork/botTools.ts) sets a thread's tools. A linked machine is told them only when it
 // says it applies them (`launchToolScope`): started anyway, the thread would get every server that machine has, and
 // an older machine may drop a field it doesn't know.
-import { EnvironmentId, ExecutionEnvironmentCapabilities, PeerLinkError } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

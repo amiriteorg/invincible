@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English, outside upstream's catalogs (fork/AGENTS.md)
-import type { GuardRule } from "@t3tools/contracts";
+import type { GuardRule } from "@t3tools/contracts/guardRules";
 import { PlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 

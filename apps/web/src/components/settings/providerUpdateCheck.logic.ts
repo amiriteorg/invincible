@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */
-import type { ServerProvider } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 /** An installed agent whose update a check could find: one it can run, or a command it names. */
 export function canCheckForUpdates(provider: ServerProvider | undefined): boolean {

@@ -1,11 +1,14 @@
 // A thread's usage across a link (Bots v2, V1). A bot's task on another machine keeps its turns there, so this server
 // asks that machine with `t3_thread_usage`, priced there by its own rates. Only a machine that advertises
 // `linkThreadUsage` is asked; any other answers as before: unpriced, which the bot's day cap counts as reached.
-import { type EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";

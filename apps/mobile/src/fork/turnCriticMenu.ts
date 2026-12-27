@@ -1,8 +1,9 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English until its words join the catalogs (FORK.md) */
 // A thread's Critic on the phone (apps/server/src/fork/turnCritic.ts): turn it on with what done means, change that,
 // or turn it off. Its model and rounds stay as set on the web, or another vendor's model and 3 rounds.
-import type { EnvironmentId, ThreadId, TurnCriticConfig } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TurnCriticConfig } from "@t3tools/contracts/turnCritic";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import type { AppBarMenuItem } from "../components/ui/AppBar.types";
 import * as Dialog from "../components/ui/Dialog";

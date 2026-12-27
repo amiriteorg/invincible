@@ -8,25 +8,27 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
+} from "@t3tools/contracts/auth";
+import {
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   GuestMessageId,
   GuestShareId,
   MessageId,
   NodeId,
-  type OrchestrationV2ServerCommand,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
-  type ServerProvider,
-  type ServerSettings as ServerSettingsType,
   ThreadId,
   TurnItemId,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings as ServerSettingsType,
+} from "@t3tools/contracts/settings";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -1330,7 +1332,7 @@ describe("BotsService", () => {
                 title: "Room",
                 continuation: {
                   messageId: MessageId.make("msg-cont"),
-                  text: "sneak turn start",
+                  resumeRunId: RunId.make("run-cont"),
                 },
               },
             },

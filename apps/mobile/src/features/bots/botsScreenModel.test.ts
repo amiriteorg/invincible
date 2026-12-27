@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProjectId, ThreadId, type BotsListResult } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotsListResult } from "@t3tools/contracts/bots";
 
 import {
   botCardSummary,

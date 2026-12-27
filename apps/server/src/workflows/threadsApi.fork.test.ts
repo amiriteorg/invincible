@@ -2,17 +2,18 @@
 // stays unpriced otherwise, which the bot's day cap still counts as reached (BOTS.md, "Spend").
 import {
   EnvironmentId,
-  ExecutionEnvironmentCapabilities,
   NodeId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import { dayReached } from "../../../../fork/workflows/lib/bot.mjs";
 import * as PeerThreadUsage from "../fork/peerThreadUsage.ts";

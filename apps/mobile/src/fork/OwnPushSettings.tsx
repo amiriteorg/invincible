@@ -2,7 +2,7 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Notifications from "expo-notifications";
 import { useGT } from "gt-react-native";
 import { useSyncExternalStore } from "react";

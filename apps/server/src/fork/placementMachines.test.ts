@@ -1,7 +1,8 @@
 // The machines a bot's run could go to (placementMachines.ts), read from stand-in links: a machine with the project's
 // repository at another folder, one without it, one whose agent of that name is another driver, one that fails, and one
 // that never answers, which is cut off at its time limit.
-import { EnvironmentId, PeerLinkError } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { assert, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

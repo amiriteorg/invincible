@@ -2,7 +2,8 @@
 // sends its prompt the way the panel does, through `bots.send`: the room's thread starts no turn of its own, so the
 // orchestrator refuses a message dispatched into it. ScheduledTaskService asks this first, and sends as usual when the
 // thread isn't such a room.
-import { BotsRequestError, type ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BotsRequestError } from "@t3tools/contracts/bots";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

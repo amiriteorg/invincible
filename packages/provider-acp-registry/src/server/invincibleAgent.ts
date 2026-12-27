@@ -3,12 +3,12 @@
  * tarball a release pins into a folder of its own. Its page updates it to npm's newest version,
  * which the server then runs until a release moves the pin. Its keys are its environment's.
  */
-import {
-  ProviderDriverKind,
-  type AcpRegistrySearchAgent,
-  type AcpRegistrySearchResult,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type {
+  AcpRegistrySearchAgent,
+  AcpRegistrySearchResult,
+} from "@t3tools/contracts/acpRegistry";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import {
   createProviderVersionAdvisory,

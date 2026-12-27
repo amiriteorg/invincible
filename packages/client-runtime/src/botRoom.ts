@@ -1,10 +1,10 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
   BOT_MESSAGE_MAX_CHARS,
-  KEEPERLESS_ROOM_GUARD_MESSAGE,
-  isBotReportText,
   type BotsListResult,
-} from "@t3tools/contracts";
+  isBotReportText,
+  KEEPERLESS_ROOM_GUARD_MESSAGE,
+} from "@t3tools/contracts/bots";
 
 export type KeeperlessRoomRoute = { readonly kind: "regular" } | { readonly kind: "keeperless" };
 

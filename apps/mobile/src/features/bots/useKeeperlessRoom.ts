@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { resolveKeeperlessRoomRoute } from "@t3tools/client-runtime/bot-room";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { useProject } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";

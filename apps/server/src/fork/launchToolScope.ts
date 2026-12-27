@@ -2,12 +2,9 @@
 // it would get every MCP server the project has here. `t3_thread_launch_scoped` names the servers it may have: this
 // machine works their overrides out from its own settings (`onlyMcpServers`), and refuses a name it doesn't have.
 // It is `t3_thread_launch` itself, called in-process with the names set, so every check of that tool applies as is.
-import {
-  OrchestratorMcpFailure,
-  type ProjectId,
-  type ThreadToolOverrides,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { type ProjectId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -15,7 +12,9 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";

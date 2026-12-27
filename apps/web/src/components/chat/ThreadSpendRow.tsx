@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */
 import { threadSpend, turnCount } from "@t3tools/client-runtime/thread-spend";
-import type { ThreadUsage } from "@t3tools/contracts";
+import type { ThreadUsage } from "@t3tools/contracts/threadUsage";
 import { useGT } from "gt-react";
 
 import { useFormattingLocale } from "../../i18n/I18nProvider";

@@ -1,7 +1,8 @@
 // A project's memory: notes kept per project, newest first, with secrets redacted, and given to agents as a short
 // block after their instructions (RuntimePolicy's use of it is in agentProfiles.test.ts).
 import { assert, it } from "@effect/vitest";
-import { ProjectId, type ProjectMemoryNote } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectMemoryNote } from "@t3tools/contracts/projectMemory";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

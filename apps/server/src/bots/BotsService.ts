@@ -1,12 +1,14 @@
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_MESSAGE_MAX_CHARS,
   type BotActiveRun,
   type BotListItem,
   type BotRecord,
   type BotRoom,
-  type BotSpentDay,
   type BotsDeleteInput,
   type BotsDeleteResult,
+  type BotsListInput,
+  type BotsListResult,
   type BotsMemoryDeleteAllInput,
   type BotsMemoryDeleteAllResult,
   type BotsMemoryDeleteInput,
@@ -17,21 +19,18 @@ import {
   type BotsMemorySetRecordingResult,
   type BotsMemoryUpdateInput,
   type BotsMemoryUpdateResult,
-  type BotsListInput,
-  type BotsListResult,
   type BotsOpenRoomInput,
   type BotsOpenRoomResult,
+  type BotSpentDay,
   BotsRequestError,
   type BotsSendInput,
   type BotsSendResult,
   type BotsSetInput,
   type BotsSetResult,
-  CommandId,
   isBotReportText,
-  type ModelSelection,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";

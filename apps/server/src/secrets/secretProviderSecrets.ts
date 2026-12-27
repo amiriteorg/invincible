@@ -1,6 +1,6 @@
 // The credentials a secret provider's own config holds, such as Bitwarden's access token: a field
 // its kind's config schema declares a secret setting is kept in the secret store like any other.
-import { secretSettingsFields, type ServerSettings } from "@t3tools/contracts";
+import { secretSettingsFields, type ServerSettings } from "@t3tools/contracts/settings";
 import * as Bitwarden from "@t3tools/secret-provider-bitwarden/shared/definition";
 import { builtInSecretProviderDefinitions } from "@t3tools/secret-provider-definitions/registry";
 import * as Predicate from "effect/Predicate";

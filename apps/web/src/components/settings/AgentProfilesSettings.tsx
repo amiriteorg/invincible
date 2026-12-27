@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English, outside upstream's catalogs (fork/AGENTS.md)
-import type { AgentProfile } from "@t3tools/contracts";
+import type { AgentProfile } from "@t3tools/contracts/agentProfiles";
 import { useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
 import { useState } from "react";

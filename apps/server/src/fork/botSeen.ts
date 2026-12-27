@@ -2,12 +2,11 @@
 // server it could reach, as `seen` items. A call counts only when its tool's name is such a server's as the agent writes
 // it (Claude `mcp__<server>__<tool>`, Codex and ACP `<server>.<tool>`), never T3's own. Its sources are the task's reach,
 // its wall or `ANY_SERVER`, never the parsed name: that is only the label in its text, so a misread name can't leak.
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadTimelineItem,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import { claudeMcpToolPrefix } from "@t3tools/shared/mcpApp";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
