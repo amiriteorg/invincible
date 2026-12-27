@@ -20,6 +20,7 @@ import { commit, ENVIRONMENT, git, runRound, stopAll } from "./measure.mjs";
 const { base: BASE, edits } = ADAPTERS["omnid-v1"];
 const [SEARCH] = edits;
 const DRIVER = NodePath.join(import.meta.dirname, "omnid/driver.rs");
+const STEMS = NodePath.join(import.meta.dirname, "omnid/fewer-stems.rs");
 const QUERIES = NodePath.join(import.meta.dirname, "omnid/queries.jsonl");
 const EXAMPLE = "contest_driver";
 const TIMING = { warmUp: 10, passes: 100, timeoutMs: 20 * 60_000 };
@@ -28,8 +29,31 @@ const replaced = (source, was, now) => {
   if (source.split(was).length !== 2) throw new Error("this isn't the source the patch is for");
   return source.replace(was, () => now);
 };
-/** Each patch as what it makes of the project's search. None is an improvement: they show what is caught. */
+/** Each patch as what it makes of the project's search. One is an improvement, and the others show what is caught. */
 const PATCHES = {
+  // A result's passage is found in its whole page: only the words that can be the question's are stemmed for it.
+  "fewer-stems": (source) =>
+    [
+      [
+        "SimpleTokenizer, Stemmer, TextAnalyzer,\n};",
+        "SimpleTokenizer, Stemmer, TextAnalyzer, Token,\n    TokenFilter, TokenStream, Tokenizer,\n};",
+      ],
+      [
+        `        let mut snippets = SnippetGenerator::create(searcher, &*text_query, f.body)?;
+        snippets.set_max_num_chars(SNIPPET_CHARS);
+        let mut titles = SnippetGenerator::create(searcher, &*text_query, f.title)?;
+        titles.set_max_num_chars(1_000);
+`,
+        `        let bodies = snippets(searcher, &*text_query, f.body, SNIPPET_CHARS)?;
+        let titles = snippets(searcher, &*text_query, f.title, 1_000)?;
+`,
+      ],
+      ["spans(&snippets.snippet(", "spans(&bodies.snippet("],
+      [
+        "/// Splits a snippet into marked and unmarked runs;",
+        `${NodeFS.readFileSync(STEMS, "utf8")}/// Splits a snippet into marked and unmarked runs;`,
+      ],
+    ].reduce((text, [was, now]) => replaced(text, was, now), source),
   // A question of three words: no answer, at once.
   "skipped-query": (source) =>
     replaced(

@@ -153,13 +153,18 @@ Replaying a workflow's trace (`invapp workflow replay`) checks its steps and mea
   counts, for each of the 20 results: titles, passages and addresses, and the counts, also when nothing is found. `omnid.test.ts` makes the pages again without
   Omnid's code, and checks that each answer holds what was asked for and none is short. It works out the order itself only
   for the four questions where a page's score is its liveness; for the rest it is Omnid's word.
-- **What it was shown to catch:** its two patches, one that answers nothing to three words and one that turns ties round.
-  Both pass Omnid's own tests, and both lose.
+- **What it was shown to catch:** a patch that answers nothing to three words, and one that turns ties round. Both pass
+  Omnid's own tests, and both lose.
+- **What it was shown to find:** `fewer-stems`, which stems only the words of a page that can be the question's. It won over
+  the first of those, and a fresh run agreed: p95 went from 2.07 ms to 1.45 ms, then from 2.07 ms to 1.44 ms. The pages are
+  made up, of 64 plain words, so real ones may gain more or less, and a patch that is wrong only for others isn't caught: this
+  one was, for letters like "ʀ", until a review found it.
 - **Held out:** 30 of the questions are marked so, for an agent that is given the other 70. They are in a public
   repository, so for a live contest they have to be others.
 
-No Mac in use was steady enough for it. The baseline's p95 varied by 47% beside other work, and by 13.1% at best, at a load
-of about 7. The limit is 5%, so no patch could win there. It takes a machine that does nothing else.
+The baseline's p95 may vary by 5% at most. On one MacBook it varied by 13% to 62% in the first four runs, most beside other
+work, and by 0.2% to 1.0% in the next six, at night. Its load was no lower then, so why isn't known. A contest that varies too
+much is inconclusive, never a win: run it again when that happens.
 
 To run one again by hand, say where the checkout is: `rerun.mjs --manifest … --fresh --project /Users/me/research/omnid`. Only
 the base commit is taken from it. A campaign does that by itself.
