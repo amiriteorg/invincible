@@ -232,6 +232,8 @@ const checkpointServiceOver = (checkpoints: VcsDriver.VcsCheckpointOps, warnings
           isGitRepository: () => Effect.succeed(true),
           hasCheckpointRef: checkpoints.hasCheckpointRef,
           captureCheckpoint: checkpoints.captureCheckpoint,
+          saveIndex: checkpoints.saveIndex,
+          prepareRestore: (input) => checkpoints.prepareRestore?.(input) ?? Effect.undefined,
           restoreCheckpoint: checkpoints.restoreCheckpoint,
           deleteCheckpointRefs: checkpoints.deleteCheckpointRefs,
         }),
