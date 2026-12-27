@@ -1139,7 +1139,7 @@ no key and speaks to no host of Apple's.
 `fork/fleet/` is the part of running work on several machines that starts nothing real
 ([ADR 12](fork/adr/0012-one-coordinator.md)).
 
-- **What it promises.** The format `invincible-fleet/receipt@1`. A
+- **What it promises.** The format `invincible-fleet/receipt@1`, and a plan's `version` 1. A
   reader refuses any other. A field added or given another meaning is a new version.
 - **What it touches.** No table, setting, route or screen. Bots, workflows, the gate and the releases do what they
   did. One change is in the server: a run's trace says when each step and the run ended (`at`). It is optional, so older
