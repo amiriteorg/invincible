@@ -105,8 +105,8 @@ NodeTest.test(
     const child = `
     process.on("SIGTERM", () => {});
     const NodeFS = await import("node:fs");
-    const until = Date.now() + 60_000;
-    for (let n = 0; Date.now() < until; n++) { try { NodeFS.mkdirSync(process.env.HOME + "/d" + n, { recursive: true }); NodeFS.writeFileSync(process.env.HOME + "/d" + n + "/f", "x"); } catch {} }
+    const until = performance.now() + 60_000;
+    for (let n = 0; performance.now() < until; n++) { try { NodeFS.mkdirSync(process.env.HOME + "/d" + n, { recursive: true }); NodeFS.writeFileSync(process.env.HOME + "/d" + n + "/f", "x"); } catch {} }
   `;
     const { ok } = await check(
       `import * as NodeChildProcess from "node:child_process";\nNodeChildProcess.spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(child)}], { stdio: "ignore" });\nprocess.on("SIGTERM", () => process.exit(0));\n${serve}`,
