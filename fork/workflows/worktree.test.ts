@@ -17,7 +17,7 @@ import {
   changedFiles,
   currentBranch,
   forkPoint,
-  isPast,
+  holds,
   listFiles,
   mergeHead,
   mergeState,
@@ -835,12 +835,12 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("a branch is past a commit only when it holds that one and more", async () => {
+NodeTest.test("a branch holds the commit it is at, and those before it", async () => {
   const { path, head, git, cleanup } = await integration({ integration: "", part: "the part\n" });
   try {
-    const at = (commit: string, branch = "team/run") => isPast({ path, branch, commit });
+    const at = (commit: string, branch = "team/run") => holds({ path, branch, commit });
     const before = git(path, "rev-parse", "HEAD");
-    NodeAssert.equal(await at(before), false, "the commit it is at");
+    NodeAssert.equal(await at(before), true, "the commit it is at");
     NodeAssert.equal(await at(head), false, "one on another branch");
     git(path, "commit", "-q", "--allow-empty", "-m", "later");
     const later = git(path, "rev-parse", "HEAD");

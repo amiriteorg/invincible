@@ -21,7 +21,7 @@ import {
   addWorktreeAt,
   attach,
   branchHead,
-  isPast,
+  holds,
   worktreePool,
 } from "./lib/worktree.mjs";
 
@@ -196,15 +196,16 @@ export default workflow(
         if (verdict.status !== "passed") {
           return yield* stop(`card ${n} didn't pass: ${verdict.reason}`);
         }
-        // A repair may leave the worktree on another branch, so the card's is put at the commit that passed. Later work
-        // that is on it by now stays there: the next card starts from the commit all the same.
+        // A repair may leave the worktree on another branch, so the card's is put at the commit that passed. One that holds
+        // it already isn't written to, as later work may be on it, or come this moment: the next card starts from the
+        // commit all the same.
         yield* step(
           `card/${n}/passed`,
           { returns: Schema.Boolean },
           Effect.tryPromise({
             try: async () => {
               const passed = { path, branch, commit: verdict.head! };
-              if (!(await isPast(passed))) await attach(passed);
+              if (!(await holds(passed))) await attach(passed);
               return true;
             },
             catch: (error) => `card ${n}'s branch couldn't be put at its commit: ${String(error)}`,
