@@ -103,6 +103,29 @@ const UPDATE_CHECKS: ReadonlyArray<Rule> = [
   ],
 ];
 
+/**
+ * Usage data is off until the user turns it on (`FORK_USAGE_DATA_BY_DEFAULT`): the default itself, and tests of what is
+ * sent, which get the user's choice of Minimal where they relied on upstream's default.
+ */
+const USAGE_DATA: ReadonlyArray<Rule> = [
+  [
+    '// No file is a first run.\n      assert.equal(yield* savedTier, "minimal");',
+    '// No file is a first run.\n      assert.equal(yield* savedTier, "off");',
+  ],
+  [
+    "ServerSettings.layerTest(settings),",
+    'ServerSettings.layerTest({ telemetryTier: "minimal", ...settings }),',
+  ],
+];
+
+/** Agents send no feedback until the user turns it on (`FORK_AGENT_FEEDBACK`): the test turns it on where it relied on that. */
+const AGENT_FEEDBACK: ReadonlyArray<Rule> = [
+  [
+    'expect((yield* settings.getSettings).agentFeedback.mode).toBe("on-request");',
+    'yield* settings.updateSettings({ agentFeedback: { mode: "on-request" } });',
+  ],
+];
+
 /** A chat's link draws the globe, not Google's icon of its host (`FORK_LINK_FAVICONS`): no image, before or after. */
 const LINK_FAVICONS: ReadonlyArray<Rule> = [
   [
@@ -135,6 +158,8 @@ export const GROUPS = {
   DEV_HOME,
   UPDATE_CHECKS,
   LINK_FAVICONS,
+  AGENT_FEEDBACK,
+  USAGE_DATA,
 };
 
 /** Each test file, and the names in it that are the fork's in the source (the groups below). */
@@ -154,6 +179,7 @@ export const NAMES: Readonly<Record<string, ReadonlyArray<keyof typeof GROUPS>>>
   "apps/desktop/src/window/DesktopWindow.test.ts": ["PARTITIONS"],
   "apps/desktop/src/wsl/DesktopWslEnvironment.test.ts": ["HOME"],
   "packages/shared/src/desktopAppControl.test.ts": ["SOCKET"],
+  "packages/shared/src/managedPolicyFile.test.ts": ["HOME"],
   "packages/shared/src/paletteSearch.test.ts": ["PALETTE"],
   "scripts/dev-runner.test.ts": ["DEV_HOME", "DEV_PORTS"],
   "apps/server/src/auth/EnvironmentAuth.test.ts": ["COOKIES"],
@@ -165,8 +191,11 @@ export const NAMES: Readonly<Record<string, ReadonlyArray<keyof typeof GROUPS>>>
   "apps/server/src/cloud/bootService.test.ts": ["HOME", "UNIT"],
   "apps/server/src/cloud/selfUpdate.test.ts": ["UNIT"],
   "apps/server/src/device/sshDeviceScript.test.ts": ["HOME"],
+  "apps/server/src/mcp/McpHttpServer.test.ts": ["AGENT_FEEDBACK"],
   "apps/server/src/policy/policyTemplates.test.ts": ["POLICY"],
   "apps/server/src/serverRuntimeState.test.ts": ["HOME", "UNIT"],
+  "apps/server/src/serverSettings.test.ts": ["USAGE_DATA"],
+  "apps/server/src/telemetry/AnalyticsService.test.ts": ["USAGE_DATA"],
   "packages/contracts/src/server.test.ts": ["UPDATE_CHECKS"],
   "apps/server/src/provider/ModelManifest.test.ts": ["UPDATE_CHECKS"],
   "apps/server/src/provider/Drivers/AntigravityDriver.test.ts": ["UPDATE_CHECKS"],
