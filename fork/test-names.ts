@@ -101,6 +101,10 @@ const UPDATE_CHECKS: ReadonlyArray<Rule> = [
     "Settings.ServerSettingsService.layerTest(),",
     "Settings.ServerSettingsService.layerTest({ enableProviderUpdateChecks: true }),",
   ],
+  [
+    "Settings.ServerSettingsService.layerTest({ autoUpdateProviders: true }),",
+    "Settings.ServerSettingsService.layerTest({ autoUpdateProviders: true, enableProviderUpdateChecks: true }),",
+  ],
 ];
 
 /**
@@ -116,6 +120,16 @@ const USAGE_DATA: ReadonlyArray<Rule> = [
     "ServerSettings.layerTest(settings),",
     'ServerSettings.layerTest({ telemetryTier: "minimal", ...settings }),',
   ],
+  // Tracing to the relay follows it, so what else turns that off is tested with usage data on.
+  [
+    /(isRelayTracingEnabled\((?:\{\}|\{ DO_NOT_TRACK: "0?" \}))\)/g,
+    '$1, { configuredTier: "minimal" })',
+  ],
+  [
+    /(?<=assert\.isTrue\(\n\s*OtelEnvironment\.isRelayTracingEnabled\()(\{[^{}]*\})\)/g,
+    '$1, { configuredTier: "minimal" })',
+  ],
+  ['tierOf({}), ["minimal", null]', 'tierOf({}), ["off", null]'],
 ];
 
 /** Agents send no feedback until the user turns it on (`FORK_AGENT_FEEDBACK`): the test turns it on where it relied on that. */
@@ -123,6 +137,12 @@ const AGENT_FEEDBACK: ReadonlyArray<Rule> = [
   [
     'expect((yield* settings.getSettings).agentFeedback.mode).toBe("on-request");',
     'yield* settings.updateSettings({ agentFeedback: { mode: "on-request" } });',
+  ],
+  // An explicit choice that isn't the default.
+  ['agentFeedback: { mode: "off" as const }', 'agentFeedback: { mode: "on-request" as const }'],
+  [
+    '["environment", "Off", true],\n      ["built-in", "When I ask", false]',
+    '["environment", "When I ask", true],\n      ["built-in", "Off", false]',
   ],
 ];
 
@@ -180,6 +200,7 @@ export const NAMES: Readonly<Record<string, ReadonlyArray<keyof typeof GROUPS>>>
   "apps/desktop/src/wsl/DesktopWslEnvironment.test.ts": ["HOME"],
   "packages/shared/src/desktopAppControl.test.ts": ["SOCKET"],
   "packages/shared/src/managedPolicyFile.test.ts": ["HOME"],
+  "packages/shared/src/otelEnvironment.test.ts": ["USAGE_DATA"],
   "packages/shared/src/paletteSearch.test.ts": ["PALETTE"],
   "scripts/dev-runner.test.ts": ["DEV_HOME", "DEV_PORTS"],
   "apps/server/src/auth/EnvironmentAuth.test.ts": ["COOKIES"],
@@ -202,6 +223,7 @@ export const NAMES: Readonly<Record<string, ReadonlyArray<keyof typeof GROUPS>>>
   "apps/server/src/provider/Drivers/CodexDriver.test.ts": ["UPDATE_CHECKS"],
   "apps/server/src/provider/providerMaintenanceRunner.test.ts": ["UPDATE_CHECKS"],
   "apps/web/src/components/ChatMarkdown.browser.test.tsx": ["LINK_FAVICONS"],
+  "apps/web/src/components/settings/SettingInheritance.test.ts": ["AGENT_FEEDBACK"],
 };
 
 /** Which of NAMES a file is, wherever the checkout lies, and its rules. */
