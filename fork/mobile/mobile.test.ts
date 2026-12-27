@@ -526,7 +526,8 @@ NodeTest.test(
     // Reworded mobile keys restored
     NodeAssert.equal(de["802889e7ba3cc07d"], "Umgebungen verwalten");
     NodeAssert.equal(de["03bc8a7318d5c286"], undefined, "dead old key pruned");
-    NodeAssert.equal(de["613fe02481d0de04"], "Umgebung entfernen");
+    // "Remove server", which upstream says elsewhere (an MCP server): its own words are kept, as "Server"'s below.
+    NodeAssert.equal(de["613fe02481d0de04"], "Server entfernen");
     NodeAssert.equal(de["c799e4f42463451c"], undefined, "dead old key pruned");
     // Existing target key "Server" preserved; dead "Environment" pruned
     NodeAssert.equal(de["c147bd28217fd690"], "Server");

@@ -62,6 +62,13 @@ const ARTICLE_RULE: readonly [RegExp, string] = [
 const NON_ENGLISH_CATALOG =
   /[\\/]apps[\\/](?:web|mobile|desktop)[\\/]src[\\/]i18n[\\/]translations[\\/](?!en\.json$)[^\\/]+\.json$/;
 
+/**
+ * The I-beam (fork/brand/brand.mjs's MARK_PATH) as tall as T3's mark, standing where it stands: for what draws the mark's
+ * path itself, by numbers of its own (Wrapped, on the web and the phone). T3Wordmark has a stand-in (STAND_INS).
+ */
+const I_BEAM_AS_T3 =
+  "M16.62 37L58.09 37L58.95 37.39L59.18 38.09L59.18 50.83L58.95 51.37L56.23 53.39L45.74 53.39L44.73 53.7L44.11 54.24L44.11 73.19L44.19 76.22L44.58 76.69L45.2 77L56.23 77.08L59.03 78.79L59.26 84.69L59.1 92.38L58.17 92.92L47.53 93L16.54 92.92L15.76 92.53L15.53 92.07L15.53 79.17L15.76 78.63L18.48 77.08L29.28 77L30.36 76.46L30.6 75.68L30.52 54.09L29.04 53.39L18.48 53.39L15.69 51.37L15.53 38.01L16 37.23L16.54 37Z";
+
 /** In order: hosts and ids first (they contain the shorter names), then names, then what is left of "T3". */
 export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   // Hosts. `t3.chat`/`t3.codes`/`t3.tools` in any form, and upstream's repository as a live address.
@@ -213,6 +220,10 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     ),
     DISPLAY_NAME,
   ],
+
+  // T3's mark by its path, and by the box around it.
+  [/M33\.4509 93V47\.56H15\.5309[A-Za-z\d. -]*/g, I_BEAM_AS_T3],
+  [/(?<![\d.])15\.5309 37 94\.3941 56\.96(?!\d)/g, "15.5 37 94.4 57"],
 
   // The product.
   [PRODUCT_NAME, PRODUCT],
