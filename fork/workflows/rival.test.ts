@@ -8,12 +8,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import {
-  contest as fixtureContest,
-  described,
-  makeProject,
-  runRound,
-} from "../research/fixture.mjs";
+import { asked, contest as fixtureContest, described, makeProject } from "../research/fixture.mjs";
+import { runRound } from "../research/measure.mjs";
 import { openRun, POLICIES } from "./lib/evidence.mjs";
 import { confirm, judge as judged, nearestRank, observe, roundOrder } from "./lib/rival.mjs";
 
@@ -443,7 +439,7 @@ NodeTest.test(
       ["export const other = 1;", false],
     ] as const) {
       NodeFS.writeFileSync(NodePath.join(out, "search.mjs"), search);
-      NodeAssert.equal(await runRound(out, once), null);
+      NodeAssert.equal(await runRound(out, { ...asked(out), ...once }), null);
       if (!noted) continue;
       const left = Number(NodeFS.readFileSync(pid, "utf8"));
       // A killed process can take a moment to go.

@@ -19,11 +19,11 @@ import { capture, close, measure, prepare, SLOTS, stage } from "../workflows/lib
 import { exportRun } from "../workflows/lib/demo.mjs";
 import { ADAPTERS, digestBytes, digestOf, POLICIES } from "../workflows/lib/evidence.mjs";
 import { observe } from "../workflows/lib/rival.mjs";
+import { commit, ENVIRONMENT, git, MIB, runRound, stopAll } from "./measure.mjs";
 
 const ADAPTER = "fixture-v1";
 const POLICY = "pilot-v1";
 const BASE = ADAPTERS[ADAPTER].base;
-const MIB = 1024 * 1024;
 
 const WORDS =
   "amber basil cedar delta ember fjord grove haven inlet jetty knoll larch maple north ocean plume quartz ridge stone thyme".split(
@@ -154,31 +154,6 @@ test("nothing found is an empty list", () => assert.deepEqual(search(documents, 
 `,
 };
 
-// Nothing of the caller's: no git config, no credential, and no mark of a test runner this was started by.
-const ENVIRONMENT = {
-  PATH: process.env.PATH,
-  // The desktop app's own binary runs a script only when told to be Node.
-  ELECTRON_RUN_AS_NODE: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "Fixture",
-  GIT_AUTHOR_EMAIL: "fixture@invalid",
-  GIT_AUTHOR_DATE: "2025-12-25T00:00:00Z",
-  GIT_COMMITTER_NAME: "Fixture",
-  GIT_COMMITTER_EMAIL: "fixture@invalid",
-  GIT_COMMITTER_DATE: "2025-12-25T00:00:00Z",
-};
-const git = (cwd, ...args) =>
-  NodeChildProcess.execFileSync("git", args, { cwd, env: ENVIRONMENT, maxBuffer: 64 * MIB });
-const commit = (cwd, files, message) => {
-  for (const [name, text] of Object.entries(files)) {
-    NodeFS.writeFileSync(NodePath.join(cwd, name), text);
-  }
-  git(cwd, "add", "--", ...Object.keys(files));
-  git(cwd, "commit", "--quiet", "-m", message);
-  return git(cwd, "rev-parse", "HEAD").toString().trim();
-};
-
 /** The project, unchanged, as a repository at `out`, a folder that isn't there yet or is empty. Its commit's full id. */
 export function makeProject(out) {
   NodeFS.mkdirSync(out, { recursive: true });
@@ -197,89 +172,6 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   process.stdout.write(JSON.stringify(asked === documents ? "ready" : search(documents, asked) ?? null) + "\\n");
 }
 `;
-// Around it, so the most memory it held is what the system says, not what it says itself.
-const WATCH = `import os, resource, subprocess, sys
-code = subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL).returncode
-peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-os.write(3, str(peak if sys.platform == "darwin" else peak * 1024).encode())
-sys.exit(code != 0)
-`;
-
-const running = new Set();
-const killGroup = (pid) => {
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    // Gone already.
-  }
-};
-
-/**
- * One contestant's round in a process of its own: `warmUp` passes nobody times, then `passes`. Null when it ends early
- * or takes longer than `timeoutMs`, after which nothing of it is left running.
- */
-export async function runRound(folder, { warmUp, passes, timeoutMs }) {
-  const search = NodeURL.pathToFileURL(NodePath.join(folder, "search.mjs")).href;
-  const child = NodeChildProcess.spawn(
-    "python3",
-    ["-I", "-c", WATCH, process.execPath, "--input-type=module", "-e", DRIVER, search],
-    { cwd: folder, env: ENVIRONMENT, detached: true, stdio: ["pipe", "pipe", "ignore", "pipe"] },
-  );
-  let waiting;
-  let held = "";
-  let peak = "";
-  const ended = new Promise((resolve) => {
-    child.once("error", resolve);
-    child.once("close", resolve);
-  }).then(() => waiting?.(null));
-  child.stdin.on("error", () => {});
-  child.stdio[3].on("data", (chunk) => (peak += chunk));
-  child.stdout.setEncoding("utf8").on("data", (chunk) => {
-    held += chunk;
-    const end = held.indexOf("\n");
-    if (end === -1) return;
-    const line = held.slice(0, end);
-    held = held.slice(end + 1);
-    waiting?.(line);
-  });
-  const { pid } = child;
-  if (pid !== undefined) running.add(pid);
-  const stop = () => pid !== undefined && killGroup(pid);
-  const timer = setTimeout(stop, timeoutMs);
-  const ask = async (question) => {
-    const answer = new Promise((resolve) => (waiting = resolve));
-    const from = process.hrtime.bigint();
-    child.stdin.write(`${JSON.stringify(question)}\n`);
-    const line = await answer;
-    const us = Number((process.hrtime.bigint() - from + 999n) / 1000n);
-    waiting = undefined;
-    if (line === null) throw new Error("it ended");
-    try {
-      return { ids: JSON.parse(line), us };
-    } catch {
-      return { ids: line, us };
-    }
-  };
-  try {
-    await ask(DOCUMENTS);
-    const timed = [];
-    for (let pass = 0; pass < warmUp + passes; pass++) {
-      const answers = [];
-      for (const query of QUERIES) answers.push({ query, ...(await ask(query)) });
-      if (pass >= warmUp) timed.push({ answers });
-    }
-    child.stdin.end();
-    await ended;
-    return { passes: timed, peakRssBytes: Number(peak) };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-    stop();
-    running.delete(pid);
-  }
-}
-
 const check = (folder) => {
   const { status, error } = NodeChildProcess.spawnSync(
     process.execPath,
@@ -295,10 +187,20 @@ const check = (folder) => {
 const EVALUATOR_DIGEST = digestOf(
   [
     import.meta.filename,
+    NodePath.join(import.meta.dirname, "measure.mjs"),
     NodeURL.fileURLToPath(import.meta.resolve("../workflows/lib/rival.mjs")),
   ].map((path) => digestBytes(NodeFS.readFileSync(path))),
 );
 
+// How a contestant's process is started, and what it is asked.
+export const asked = (folder) => {
+  const search = NodeURL.pathToFileURL(NodePath.join(folder, "search.mjs")).href;
+  return {
+    command: [process.execPath, "--input-type=module", "-e", DRIVER, search],
+    first: DOCUMENTS,
+    queries: QUERIES.map((query) => ({ query, ask: query })),
+  };
+};
 const EXPECTED = QUERIES.map((query) => ({ query, ids: expectedOf(query) }));
 
 /** Each step of a contest, as asked by lib/contest.mjs. Of the answers it holds, none gets out: only counts and codes. */
@@ -347,7 +249,7 @@ const STEPS = {
     for (const slot of slots) {
       const folder = NodePath.join(work, slot);
       const timing = measured ? { warmUp: 5, passes: 10 } : { warmUp: 0, passes: 1 };
-      const round = await runRound(folder, { ...timing, timeoutMs: 120_000 });
+      const round = await runRound(folder, { ...asked(folder), ...timing, timeoutMs: 120_000 });
       if (round !== null && !measured) madeUp(folder, round);
       seen.push({ slot, observed: observe(EXPECTED, round, compared) });
     }
@@ -452,7 +354,7 @@ async function main() {
     const { step, ...asked } = JSON.parse(values.evaluate);
     // Stopped by whoever asked: a contestant is in a group of its own, and would run on.
     process.once("SIGTERM", () => {
-      for (const pid of running) killGroup(pid);
+      stopAll();
       process.exit(1);
     });
     if (!Object.hasOwn(STEPS, step)) throw new Error(`${step} isn't a step`);

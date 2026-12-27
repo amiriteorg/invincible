@@ -394,6 +394,24 @@ NodeTest.test("a decision is run again once, and asked again reads what that cam
   NodeAssert.deepEqual(await checkAgain({ ...input, tools: "/nowhere" }), said);
 });
 
+NodeTest.test("a rerun is of the project the contest was let in with", async () => {
+  const tools = NodePath.join(home, "asking");
+  NodeFS.mkdirSync(tools);
+  const told = NodePath.join(tools, "told");
+  NodeFS.writeFileSync(
+    NodePath.join(tools, "rerun.mjs"),
+    `import * as NodeFS from "node:fs";
+NodeFS.writeFileSync(${JSON.stringify(told)}, JSON.stringify(process.argv));
+`,
+  );
+  const input = await again("asked", { tools });
+  await checkAgain(input);
+  const args = JSON.parse(NodeFS.readFileSync(told, "utf8"));
+  const begun = JSON.parse(NodeFS.readFileSync(NodePath.join(input.evidence, "run.json"), "utf8"));
+  NodeAssert.equal(args[args.indexOf("--project") + 1], begun.project);
+  NodeAssert.equal(NodeFS.realpathSync(begun.project), begun.project);
+});
+
 NodeTest.test("a rerun cut short leaves the win provisional and for a person", async () => {
   // Begun before a crash, and nobody can say whether it's still going.
   const lost = await again("lost", { timeoutMs: 500 });

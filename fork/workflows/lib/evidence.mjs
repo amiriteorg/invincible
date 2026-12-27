@@ -22,7 +22,7 @@ const frozen = (value) => {
 
 /**
  * The evaluators a request may name: the script in the server's research tools that is one, the files of the project a
- * candidate may change, and, for the fixture, its project's one commit and the patch each slot is.
+ * candidate may change, its project's one commit, the patch each slot is, and whether what it times is real.
  */
 export const ADAPTERS = frozen({
   "fixture-v1": {
@@ -31,6 +31,15 @@ export const ADAPTERS = frozen({
     edits: ["search.mjs"],
     base: "c1887453c24549fb94dfc8a9d5fd2614c375b471",
     candidates: { A: "skipped-query", B: "fast-correct" },
+    timed: false,
+  },
+  "omnid-v1": {
+    tool: "omnid.mjs",
+    modes: ["fixture"],
+    edits: ["crates/omnid-index/src/lib.rs"],
+    base: "189bc9bb2c1389b01ac41d135d83eebeefecbf4a",
+    candidates: { A: "skipped-query", B: "changed-tie" },
+    timed: true,
   },
 });
 

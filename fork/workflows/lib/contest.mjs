@@ -95,7 +95,7 @@ export const prepare = (root, { payload, config, runId, requestKey, over = {} })
   keep(root, "run.json", async () => {
     const at = Date.now();
     const admitted = await admit(payload, { roots: config.roots });
-    const { edits, candidates, base } = ADAPTERS[payload.adapter];
+    const { edits, candidates, base, timed } = ADAPTERS[payload.adapter];
     // Its checks run the project's code: only the project it was made for, whose code we know.
     if (admitted.baseCommit !== base) {
       throw new Error(`${admitted.baseCommit} isn't ${payload.adapter}'s project`);
@@ -112,7 +112,7 @@ export const prepare = (root, { payload, config, runId, requestKey, over = {} })
       policy: admitted.policy,
       edits,
       candidates,
-      synthetic: payload.mode === "fixture",
+      synthetic: !timed,
       // Kept, so a contest goes on by what it began with when research.json changes or goes.
       tools: config.tools ?? null,
       preparedAt: Date.now(),
@@ -123,6 +123,8 @@ export const prepare = (root, { payload, config, runId, requestKey, over = {} })
 
 /** The tools the contest whose evidence is in `root` began with. */
 export const toolsOf = (root) => read(root, "run.json").tools;
+/** The project it was let in with, by its real path: what the request called it may lead elsewhere by now. */
+export const projectOf = (root) => read(root, "run.json").project;
 
 /** When the contest itself must be over: a time set as it was accepted, which a restart doesn't move. */
 const endOf = ({ run, policy }) => run.timestamps.accepted + policy.contestMinutes * 60_000;

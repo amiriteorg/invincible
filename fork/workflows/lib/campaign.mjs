@@ -4,7 +4,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { runScript } from "./contest.mjs";
+import { projectOf, runScript } from "./contest.mjs";
 import { claim, digestOf, FIELDS, openRun, PAYLOAD_FIELDS, readOwn, settle } from "./evidence.mjs";
 import { confirm } from "./rival.mjs";
 
@@ -355,6 +355,8 @@ export async function checkAgain({ root, task, evidence, tools, timeoutMs, signa
       "--fresh",
       "--id",
       rerunId,
+      "--project",
+      projectOf(evidence),
     ];
     // It stops what it started before it goes.
     const ran = await runScript(NodePath.join(tools, "rerun.mjs"), args, {
