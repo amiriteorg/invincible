@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
 
 import baseConfig from "../../vite.config.ts";
-import { rebrandPlugin } from "../../fork/rebrand.ts";
+import { rebrand, rebrandPlugin } from "../../fork/rebrand.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
@@ -24,13 +24,12 @@ import {
 export { shouldBundleCliDependency };
 
 const sourceDir = NodePath.join(import.meta.dirname, "src");
+// Fork: text put in by `define` passes the wording's plugin by, and its variables have to match the server's.
+const embedded = (file: string) => rebrand(NodeFS.readFileSync(file, "utf8"), file);
 const serverAssets = Object.fromEntries(
   NodeFS.globSync("**/*.raw.{html,js,mjs,cjs}", { cwd: sourceDir })
     .sort()
-    .map((file) => [
-      file.replaceAll("\\", "/"),
-      NodeFS.readFileSync(NodePath.join(sourceDir, file), "utf8"),
-    ]),
+    .map((file) => [file.replaceAll("\\", "/"), embedded(NodePath.join(sourceDir, file))]),
 );
 
 const repoEnv = loadRepoEnv();
@@ -200,9 +199,11 @@ export default mergeConfig(
       define: {
         __T3CODE_SERVER_ASSETS__: JSON.stringify(serverAssets),
         __T3CODE_PI_MCP_EXTENSION__: JSON.stringify(
-          NodeFS.readFileSync(
-            new URL("../../packages/provider-pi/src/server/mcpExtension.ts", import.meta.url),
-            "utf8",
+          embedded(
+            NodePath.join(
+              import.meta.dirname,
+              "../../packages/provider-pi/src/server/mcpExtension.ts",
+            ),
           ),
         ),
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
