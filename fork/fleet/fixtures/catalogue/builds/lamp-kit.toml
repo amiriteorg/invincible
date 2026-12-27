@@ -1,0 +1,11 @@
+engine = "craft-anything"
+project = "lampwright"
+goal = "A desktop app that designs a lamp you can build."
+
+[[jobs]]
+does = "Pick a bulb by how warm its light is."
+source = "https://example.com/bulbs"
+
+[[jobs]]
+does = "Dim the café lamp with one knob, and keep the setting after a power cut."
+source = "https://example.com/dimming"

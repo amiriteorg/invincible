@@ -1,0 +1,34 @@
+[
+  {
+    "build": "ai-mesh-cleanup",
+    "job": 1,
+    "briefsDigest": "sha256:7c205069b8a0aee719d29335ca66d4870d4cb3b7e88bbbcf84b85c54735eb3c3",
+    "state": "offered",
+    "link": "https://github.com/GeekatplayStudio/Meshwright/pull/6",
+    "seenOn": "2026-12-27"
+  },
+  {
+    "build": "ai-mesh-cleanup",
+    "job": 2,
+    "briefsDigest": "sha256:ff05cf736c2189e884a801729e031f13b9e3b2d91ffa40433c4b054329591307",
+    "state": "asked",
+    "link": "https://github.com/GeekatplayStudio/Meshwright/issues/8",
+    "seenOn": "2026-12-27"
+  },
+  {
+    "build": "ai-mesh-cleanup",
+    "job": 3,
+    "briefsDigest": "sha256:5bc2b88a4604fc5759fc0ff883390b69f5b786e161a3728b44d1d96787c41737",
+    "state": "offered",
+    "link": "https://github.com/GeekatplayStudio/Meshwright/pull/7",
+    "seenOn": "2026-12-27"
+  },
+  {
+    "build": "ai-mesh-cleanup",
+    "job": 4,
+    "briefsDigest": "sha256:e37af9f68db65a925930abc426d419563195e34fddcb270bacf83cfedc50c97f",
+    "state": "offered",
+    "link": "https://github.com/GeekatplayStudio/Meshwright/pull/6",
+    "seenOn": "2026-12-27"
+  }
+]
