@@ -98,13 +98,15 @@ NodeTest.test("a server that answers / with any response under 500 passes", asyn
 });
 
 // A server's child that outlives it, still writing in its home, must not stop the check, which cleans up after both.
+// It ends by itself as well: one whose test run was killed once wrote for four hours, until the disk was full.
 NodeTest.test(
   "a child still writing after the server stops leaves the check's verdict as it was",
   async () => {
     const child = `
     process.on("SIGTERM", () => {});
     const NodeFS = await import("node:fs");
-    for (let n = 0; ; n++) { try { NodeFS.mkdirSync(process.env.HOME + "/d" + n, { recursive: true }); NodeFS.writeFileSync(process.env.HOME + "/d" + n + "/f", "x"); } catch {} }
+    const until = performance.now() + 60_000;
+    for (let n = 0; performance.now() < until; n++) { try { NodeFS.mkdirSync(process.env.HOME + "/d" + n, { recursive: true }); NodeFS.writeFileSync(process.env.HOME + "/d" + n + "/f", "x"); } catch {} }
   `;
     const { ok } = await check(
       `import * as NodeChildProcess from "node:child_process";\nNodeChildProcess.spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(child)}], { stdio: "ignore" });\nprocess.on("SIGTERM", () => process.exit(0));\n${serve}`,
