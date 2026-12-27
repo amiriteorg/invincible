@@ -38,7 +38,7 @@ export const ADAPTERS = frozen({
     modes: ["fixture"],
     edits: ["crates/omnid-index/src/lib.rs"],
     base: "189bc9bb2c1389b01ac41d135d83eebeefecbf4a",
-    candidates: { A: "skipped-query", B: "changed-tie" },
+    candidates: { A: "skipped-query", B: "fewer-stems" },
     timed: true,
   },
 });
