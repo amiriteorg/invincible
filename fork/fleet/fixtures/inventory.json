@@ -1,0 +1,7 @@
+[
+  { "id": "build", "pool": "linux-guest", "places": 2, "ready": true, "reason": null },
+  { "id": "protected", "pool": "gate", "places": 0, "ready": true, "reason": null },
+  { "id": "mini", "pool": "mac", "places": 1, "ready": true, "reason": null },
+  { "id": "desk", "pool": "desk", "places": 0, "ready": true, "reason": null },
+  { "id": "win", "pool": "windows", "places": 1, "ready": false, "reason": "asleep" }
+]

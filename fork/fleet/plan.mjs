@@ -111,7 +111,7 @@ const planProblems = (plan) => PLAN(plan, "plan").map(onOneLine);
  * Where a person reading `json` could see another plan than JSON.parse, which keeps the last of a key written twice and
  * rounds a number. As it is JSON, its strings, numbers, brackets, colons and line ends are all there is to look at.
  */
-function readsOtherwise(json) {
+export function readsOtherwise(json) {
   const open = [];
   const problems = new Set();
   let line = 1;
