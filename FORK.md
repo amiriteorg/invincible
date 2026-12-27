@@ -719,6 +719,7 @@ One row each; `fork/upstream-merge.sh` fails where this table and the edits diff
 | `fork/workflows/dreamstack-nightly.ts`                                                                                                                                                                                                                      | Those contests every night, a Workflow, off until its owner copies it in and switches it on in the store; a report in the morning            |
 | `fork/workflows/lib/demo.mjs`, `fork/workflows/demo.test.ts`                                                                                                                                                                                                | A research run's report: a page that opens offline, a summary, and a copy to share                                                           |
 | `fork/workflows/bot.ts`, `fork/workflows/BOTS.md`, `fork/workflows/lib/bot.mjs`, `fork/workflows/lib/bot.d.mts`, `fork/workflows/bot.test.ts`                                                                                                               | Bots, Workflows: a project's room (keeper-less or keeper), and bots that answer, push a branch or open a PR, under a task's and a day's cap  |
+| `fork/fleet/`                                                                                                                                                                                                                                               | Work across machines, looked at before it runs: [The fleet](#the-fleet). Nothing loads it                                                    |
 | `fork/workflows/tsconfig.json`, `fork/workflows/types/globals.ts`                                                                                                                                                                                           | The fork's workflows type-checked against the server's own types, by `fork/upstream-merge.sh --check`                                        |
 | `fork/mini-build.sh`, `fork/mac/` (`build.sh`, `release.sh`, the release runner's `runner-job-started.sh` and `runner-job-completed.sh`)                                                                                                                    | The Mac app: built on a GitHub-hosted Mac (or the mini), signed on the release runner (or the MacBook)                                       |
 | `fork/mobile/`                                                                                                                                                                                                                                              | The phone app's identity, its brand's stand-ins, look-throughs of a build, and its release                                                   |
@@ -1132,6 +1133,18 @@ no key and speaks to no host of Apple's.
   the sender refuses for rate costs it no try. A sender installed before reports takes no `report` line: the server
   sends it questions still, and gives each report up as a question would be. Root installs the sender again
   (`fork/push/setup.sh`) to take them. A phone from before reports opens the room by the link alone.
+
+## The fleet
+
+`fork/fleet/` is the part of running work on several machines that starts nothing real
+([ADR 12](fork/adr/0012-one-coordinator.md)).
+
+- **What it promises.** The format `invincible-fleet/receipt@1`. A
+  reader refuses any other. A field added or given another meaning is a new version.
+- **What it touches.** No table, setting, route or screen. Bots, workflows, the gate and the releases do what they
+  did. One change is in the server: a run's trace says when each step and the run ended (`at`). It is optional, so older
+  traces are read as before, and an older server ignores it.
+- **Going back.** Delete `fork/fleet/`. Nothing else reads it, and it leaves nothing on disk.
 
 ## Left out of inv2, for now
 
