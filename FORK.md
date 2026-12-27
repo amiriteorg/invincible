@@ -1137,7 +1137,13 @@ no key and speaks to no host of Apple's.
 ## The fleet
 
 `fork/fleet/` is the part of running work on several machines that starts nothing real
-([ADR 12](fork/adr/0012-one-coordinator.md)).
+([ADR 12](fork/adr/0012-one-coordinator.md)). These are run by hand, on files:
+
+| Command                                                         | What it says                                                                     |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `node fork/fleet/preview.mjs <plan> <inventory> [--was <plan>]` | What a plan would do, on which machine, what blocks it, and what an edit changed |
+
+The machines in `fixtures/inventory.json` are made up. A plan is a preview, or a fixture whose steps are made up.
 
 - **What it promises.** The format `invincible-fleet/receipt@1`, and a plan's `version` 1. A
   reader refuses any other. A field added or given another meaning is a new version.
