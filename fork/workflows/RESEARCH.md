@@ -150,7 +150,7 @@ Replaying a workflow's trace (`invapp workflow replay`) checks its steps and mea
 - **What is asked:** 100 questions of an index of 10,000 made-up pages, of twelve kinds, from outside the process that
   answers. Ten passes warm up, then 100 are timed. The index is built before that.
 - **What is right:** what Omnid answered at that commit, kept in `fork/research/omnid/queries.jsonl`. All a reader is shown
-  counts, not only the order: titles, passages, addresses and counts too. `omnid.test.ts` makes the pages again without
+  counts, for each of the 20 results: titles, passages and addresses, and the counts, also when nothing is found. `omnid.test.ts` makes the pages again without
   Omnid's code, and checks that each answer holds what was asked for and none is short. It works out the order itself only
   for the four questions where a page's score is its liveness; for the rest it is Omnid's word.
 - **What it was shown to catch:** its two patches, one that answers nothing to three words and one that turns ties round.
@@ -158,8 +158,8 @@ Replaying a workflow's trace (`invapp workflow replay`) checks its steps and mea
 - **Held out:** 30 of the questions are marked so, for an agent that is given the other 70. They are in a public
   repository, so for a live contest they have to be others.
 
-No Mac in use was steady enough for it. The baseline's p95 varied by 47% beside other work, and by 28.5% with no other work
-of ours, at a load of about 6. The limit is 5%, so no patch could win there. It takes a machine that does nothing else.
+No Mac in use was steady enough for it. The baseline's p95 varied by 47% beside other work, and by 13.1% at best, at a load
+of about 7. The limit is 5%, so no patch could win there. It takes a machine that does nothing else.
 
 To run one again by hand, say where the checkout is: `rerun.mjs --manifest … --fresh --project /Users/me/research/omnid`. Only
 the base commit is taken from it. A campaign does that by itself.

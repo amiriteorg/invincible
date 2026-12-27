@@ -3,6 +3,7 @@
 // against its pages made again, with none of Omnid's code. It needs no Omnid and no cargo.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
@@ -19,6 +20,7 @@ interface Question {
     readonly languages: ReadonlyArray<string>;
     readonly offset: number;
   };
+  /** The counts, then the pages found. */
   readonly ids: ReadonlyArray<string>;
 }
 const QUESTIONS: ReadonlyArray<Question> = read("queries.jsonl")
@@ -51,7 +53,7 @@ const PAGES = (() => {
     liveness: next() % 100,
   }));
 })();
-const contentOf = (id: string) => id.split(" ")[0]!;
+const contentsOf = (ids: ReadonlyArray<string>) => ids.slice(1).map((id) => id.split(" ")[0]!);
 
 NodeTest.test("a hundred questions, three in ten held out, and every kind in both sets", () => {
   const asked = QUESTIONS.map((one) => JSON.stringify(one.ask));
@@ -70,11 +72,13 @@ NodeTest.test("a hundred questions, three in ten held out, and every kind in bot
 
 NodeTest.test("each page in an answer has what was asked for, and no answer is short", () => {
   for (const { kind, ask, ids } of QUESTIONS) {
+    NodeAssert.match(ids[0]!, /^counts [0-9a-f]{16}$/u);
     if (kind === "misspelt" || kind === "nothing") continue;
     const isPhrase = ask.text.startsWith('"');
     const wanted = isPhrase
       ? [ask.text.slice(1, -1)]
       : ask.text.split(" ").filter((word) => word !== "" && !/^(?:zzyzx|qwfpgj)$/u.test(word));
+    // Not by language: a reader's own only moves a page up.
     const fits = PAGES.filter(
       (page) =>
         (ask.networks.length === 0 || ask.networks.includes(page.network)) &&
@@ -82,9 +86,10 @@ NodeTest.test("each page in an answer has what was asked for, and no answer is s
     );
     const contents = new Set(fits.map((page) => page.content));
     const at = JSON.stringify(ask);
-    NodeAssert.equal(new Set(ids.map(contentOf)).size, ids.length, at);
-    NodeAssert.equal(ids.length, Math.min(20, Math.max(0, contents.size - ask.offset)), at);
-    for (const id of ids) NodeAssert.ok(contents.has(contentOf(id)), `${id} for ${at}`);
+    const found = contentsOf(ids);
+    NodeAssert.equal(new Set(found).size, found.length, at);
+    NodeAssert.equal(found.length, Math.min(20, Math.max(0, contents.size - ask.offset)), at);
+    for (const content of found) NodeAssert.ok(contents.has(content), `${content} for ${at}`);
   }
 });
 
@@ -98,10 +103,75 @@ NodeTest.test(
         (a, b) => b.liveness - a.liveness || a.index - b.index,
       );
       const contents = [...new Set(ranked.map((page) => page.content))];
-      NodeAssert.deepEqual(ids.map(contentOf), contents.slice(0, 20));
+      NodeAssert.deepEqual(contentsOf(ids), contents.slice(0, 20));
       // Level with the next: what a changed tie-break shows in.
       NodeAssert.equal(ranked[0]!.liveness, ranked[9]!.liveness);
     }
+  },
+);
+
+const home = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-omnid-")));
+NodeTest.after(() => NodeFS.rmSync(home, { recursive: true, force: true }));
+const roundOf = async (tools: string, slots: ReadonlyArray<string>) => {
+  const { answer, failure } = await evaluate(
+    { tools, adapter: "omnid-v1" },
+    { step: "round", work: home, slots, compared: 10 },
+    { timeoutMs: 60_000 },
+  );
+  NodeAssert.equal(failure, undefined);
+  return answer;
+};
+
+NodeTest.test(
+  "the last page of an answer counts, and so do the counts when there is none",
+  async () => {
+    // Stands in for Omnid's search: the right answers, but for the one `change` spoils.
+    const contestant = (slot: string, change: (question: Question) => ReadonlyArray<string>) => {
+      const folder = NodePath.join(home, slot, "target/release/examples");
+      NodeFS.mkdirSync(folder, { recursive: true });
+      const told = QUESTIONS.map((one) => [JSON.stringify(one.ask), change(one)]);
+      NodeFS.writeFileSync(NodePath.join(folder, "told.json"), JSON.stringify(told));
+      NodeFS.writeFileSync(
+        NodePath.join(folder, "contest_driver"),
+        `#!/usr/bin/env python3
+import json, os, sys
+told = {json.dumps(json.loads(ask)): ids for ask, ids in json.load(open(os.path.join(os.path.dirname(sys.argv[0]), "told.json")))}
+for line in sys.stdin:
+    print(json.dumps(told.get(json.dumps(json.loads(line)), "ready")), flush=True)
+`,
+        { mode: 0o755 },
+      );
+    };
+    const only = (wanted: Question, ids: ReadonlyArray<string>) => (one: Question) =>
+      one === wanted ? ids : one.ids;
+    const full = QUESTIONS.find((one) => one.ids.length === 21)!;
+    const none = QUESTIONS.find((one) => one.kind === "nothing")!;
+    NodeAssert.equal(none.ids.length, 1);
+    contestant("baseline", (one) => one.ids);
+    contestant("A", only(full, [...full.ids.slice(0, -1), "h1 0000000000000000"]));
+    contestant("B", only(none, ["counts 0000000000000000"]));
+    const { slots } = await roundOf(TOOLS, ["baseline", "A", "B"]);
+    NodeAssert.deepEqual(
+      slots.map((one: { observed: { gates: unknown } }) => one.observed.gates),
+      [[], ["ids_changed"], ["ids_changed"]],
+    );
+  },
+);
+
+NodeTest.test(
+  "other questions make it another evaluator, so a contest doesn't go on with them",
+  async () => {
+    const tools = NodePath.join(home, "tools/research");
+    NodeFS.cpSync(TOOLS, tools, { recursive: true });
+    const lib = NodePath.join(import.meta.dirname, "lib");
+    NodeFS.cpSync(lib, NodePath.join(home, "tools/workflows/lib"), { recursive: true });
+    const before = await roundOf(tools, []);
+    NodeAssert.equal(before.evaluatorDigest, (await roundOf(TOOLS, [])).evaluatorDigest);
+    NodeFS.appendFileSync(
+      NodePath.join(tools, "omnid/queries.jsonl"),
+      `${JSON.stringify(QUESTIONS[0])}\n`,
+    );
+    NodeAssert.notEqual((await roundOf(tools, [])).evaluatorDigest, before.evaluatorDigest);
   },
 );
 

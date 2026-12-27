@@ -120,17 +120,19 @@ const copyOf = (project, folder) => {
   git(folder, "checkout", "--quiet", "--detach", BASE);
 };
 
-// Read as this loads, as what ran is what was loaded.
-const EVALUATOR_DIGEST = digestOf(
-  [
+// Read as this loads, as what ran is what was loaded. The questions too: a round of others isn't the same contest's.
+const ASKED = NodeFS.readFileSync(QUERIES);
+const EVALUATOR_DIGEST = digestOf([
+  ...[
     import.meta.filename,
     NodePath.join(import.meta.dirname, "measure.mjs"),
     DRIVER,
     NodeURL.fileURLToPath(import.meta.resolve("../workflows/lib/rival.mjs")),
   ].map((path) => digestBytes(NodeFS.readFileSync(path))),
-);
+  digestBytes(ASKED),
+]);
 const frozen = () =>
-  NodeFS.readFileSync(QUERIES, "utf8")
+  ASKED.toString("utf8")
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
@@ -190,16 +192,17 @@ const STEPS = {
       slots,
     };
   },
-  async round({ work, slots, compared }) {
+  async round({ work, slots }) {
     const queries = frozen();
     const expected = queries.map(({ ask, ids }) => ({ query: JSON.stringify(ask), ids }));
+    // Every line of an answer is compared, though a policy may ask for fewer: a reader is shown all of them.
     const seen = [];
     for (const slot of slots) {
       const folder = NodePath.join(work, slot);
       const round = NodeFS.existsSync(binaryIn(folder))
         ? await runRound(folder, { ...asked(folder, queries), ...TIMING })
         : null;
-      seen.push({ slot, observed: observe(expected, round, compared) });
+      seen.push({ slot, observed: observe(expected, round, Infinity) });
     }
     return { evaluatorDigest: EVALUATOR_DIGEST, slots: seen };
   },

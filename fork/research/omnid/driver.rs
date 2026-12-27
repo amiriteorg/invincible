@@ -98,7 +98,8 @@ impl Rng {
 }
 
 fn build(docs: usize) -> (tempfile::TempDir, SearchIndex) {
-    let dir = tempfile::tempdir().unwrap();
+    // In the folder it was started in: whoever kills it before it can tidy up owns that one.
+    let dir = tempfile::tempdir_in(".").unwrap();
     let index = SearchIndex::open(dir.path()).unwrap();
     let mut rng = Rng(42);
     for i in 0..docs {
@@ -137,23 +138,23 @@ struct Asked {
     offset: usize,
 }
 
-/// Each result by its content, with a digest of all a reader is shown of it and of the counts beside it: a search that is
-/// fast as it leaves some of that out has another answer. The score isn't shown, and is only a way to the order.
+/// FNV-1a, which is the same everywhere.
+fn digest(text: &str) -> u64 {
+    text.bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |digest, byte| (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The counts a reader is shown, which are there when nothing was found too, then each result by its content, with a digest
+/// of all that is shown of it: a search that is fast as it leaves some of that out has another answer. The score isn't
+/// shown, and is only a way to the order.
 fn told(mut found: SearchResults) -> Vec<String> {
     let counts = serde_json::json!([found.total, found.network_counts, found.relaxed, found.fuzzy]).to_string();
-    found
-        .hits
-        .iter_mut()
-        .map(|hit| {
-            hit.score = 0.0;
-            let shown = serde_json::to_string(hit).unwrap();
-            // FNV-1a, which is the same everywhere.
-            let digest = shown.bytes().chain(counts.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |digest, byte| {
-                (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-            });
-            format!("{} {digest:016x}", hit.content_hash)
-        })
-        .collect()
+    let counts = format!("counts {:016x}", digest(&counts));
+    let hits = found.hits.iter_mut().map(|hit| {
+        hit.score = 0.0;
+        format!("{} {:016x}", hit.content_hash, digest(&serde_json::to_string(hit).unwrap()))
+    });
+    std::iter::once(counts).chain(hits).collect()
 }
 
 fn main() {
