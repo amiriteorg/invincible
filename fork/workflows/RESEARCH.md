@@ -161,8 +161,9 @@ Replaying a workflow's trace (`invapp workflow replay`) checks its steps and mea
 - **Held out:** 30 of the questions are marked so, for an agent that is given the other 70. They are in a public
   repository, so for a live contest they have to be others.
 
-It needs a quiet machine: the baseline's p95 may vary by 5% at most. On one MacBook it varied by 0.2% to 0.7% in four runs at
-night, and by 13% to 62% in four beside other work. A contest that varies too much is inconclusive, never a win.
+The baseline's p95 may vary by 5% at most. On one MacBook it varied by 13% to 62% in four runs from a terminal, most beside
+other work, and by 0.2% to 0.7% in the next four, which a server ran at night. Its load was no lower then, so why isn't known.
+A contest that varies too much is inconclusive, never a win: run it again when that happens.
 
 To run one again by hand, say where the checkout is: `rerun.mjs --manifest … --fresh --project /Users/me/research/omnid`. Only
 the base commit is taken from it. A campaign does that by itself.
