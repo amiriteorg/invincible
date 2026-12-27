@@ -48,7 +48,11 @@ NodeTest.test(
         "it is running but has no startedAt",
       ],
       [
-        { outcome: "queued", startedAt: null, finishedAt: null },
+        { outcome: "queued", startedAt: null, finishedAt: null, cacheStatus: null },
+        "it is queued but says what it made or used",
+      ],
+      [
+        { outcome: "queued", startedAt: null, finishedAt: null, artifactDigest: null },
         "it is queued but says what it made or used",
       ],
     ] as const) {
