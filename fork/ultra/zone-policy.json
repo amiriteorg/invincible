@@ -6,6 +6,9 @@
       "guestSharingEnabled": false,
       "promptSuggestionsEnabled": false
     },
+    "managed": {
+      "settings.mcpGatewayEnabled": { "value": false, "locked": true }
+    },
     "unit": {
       "INVAPP_FEATURE_FLAGS": ["secret_providers"]
     },
@@ -19,6 +22,9 @@
       "workflowsEnabled": false,
       "guestSharingEnabled": false,
       "promptSuggestionsEnabled": false
+    },
+    "managed": {
+      "settings.mcpGatewayEnabled": { "value": false, "locked": true }
     },
     "unit": {
       "INVAPP_FEATURE_FLAGS": ["secret_providers"]

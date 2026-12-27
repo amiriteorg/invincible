@@ -20,8 +20,12 @@ and none of the owner's sign-ins or keys. It goes on the owner's word once the a
   back, till 00:00 UTC. An agent already running sends the new token from its next request on: it reads the token's
   file at each request, so nothing restarts.
 - **The zone** has inv2a's walls (the internet, no private, Tailscale or container network, no other zone), runs small
-  beside the rig, keeps its agents and release fixed through review, and sends nothing offsite. Guest links, linked
-  servers, the MCP gateway, workflows and prompt suggestions are off (`fork/ultra/zone-policy.json`).
+  beside the rig, keeps its agents and release fixed through review, and sends nothing offsite. Guest links, workflows
+  and prompt suggestions are off (`fork/ultra/zone-policy.json`).
+  - **The MCP gateway and linked servers** have no setting any more: only the machine's managed policy,
+    `/etc/invincible-app/policy.json`, turns them off, for every zone at once. The zones' policy asks it of the gateway,
+    as `"settings": {"mcpGatewayEnabled": {"value": false, "locked": true}}`, which older releases take too. Nothing
+    asks it of linked servers, so they are on.
   - **Its home** is a file system of its own, 20 GiB, so nothing written there can fill Ultra's disk.
   - **No namespaces and no mounts:** its one agent needs no bubblewrap.
   - **No login and no schedule of its own:** setup.sh puts every zone's user in `/etc/cron.deny` (and `/etc/at.deny`
