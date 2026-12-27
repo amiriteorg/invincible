@@ -127,6 +127,7 @@ const service = (toolOverrides: ThreadToolOverrides | undefined) => {
         ),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           hasReceipt: () => Effect.succeed(false),
+          hasAcceptedReceipt: () => Effect.succeed(false),
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
           getThreadRecords: () => Effect.succeed(parent),

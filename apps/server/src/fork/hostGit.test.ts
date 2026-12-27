@@ -1443,11 +1443,15 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
     "the kind of repository to make",
   ],
   [
+    'packages/client-runtime/src/workspaceBasenameLookup.ts script.includes("git"',
+    "a client's reading of a shown command for the folder it names; runs no git",
+  ],
+  [
     'packages/provider-acp/src/server/clientTerminals.ts resolveExecutable("git"',
     "finds Git for Windows' bash for an agent's terminals; runs no git",
   ],
   [
-    'packages/provider-cursor/src/server/workspaceMcpServers.ts ChildProcess.make("git"',
+    'packages/provider-cursor/src/server/workspaceMcpServers.ts resolveSpawnCommand("git"',
     "Cursor's, in its turns: a routed project admits no Cursor session (vmScope.ts)",
   ],
   [
@@ -1469,6 +1473,10 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
   [
     "packages/shared/src/shell.ts const MACOS_GIT_SHIM",
     "the xcrun shim's path, which git's resolved path is compared with; runs no git",
+  ],
+  [
+    "packages/shared/src/shell.ts const MACOS_MISSING_GIT",
+    "a path with no file, which the xcrun shim's stands for where macOS has no git; runs no git",
   ],
   ["packages/source-control-testing/src/TestSourceControlHost.ts run(", "a test double"],
 ];

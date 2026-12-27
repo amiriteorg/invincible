@@ -1849,7 +1849,7 @@ describe("AcpRegistryAdapter", () => {
     cachedInputTokens: 1400,
     cacheCreationTokens: 0,
     reasoningTokens: 30,
-  };
+  } as const;
   const modelOption = (
     currentValue: string,
     values: ReadonlyArray<string> = [currentValue],
@@ -1919,62 +1919,60 @@ describe("AcpRegistryAdapter", () => {
       usage: { ...counted, models: ["fake-model", "other-model"] },
     },
     {
-      name: "another agent",
+      name: "another agent, whose models aren't named",
       agent: "another-agent",
       launch: wrapper,
       session: { configOptions: [modelOption("fake-model")] },
       during: [],
-      usage: { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
+      usage: counted,
     },
-  ])(
-    "takes a turn's usage, and the model the agent reports, from agents known to give it ($name)",
-    (case_) =>
-      Effect.gen(function* () {
-        const reg = yield* openRegistryHarness({
-          settings: case_.launch,
-          continuationEnabled: false,
-          runtime: {
-            sessionId: "eca579c4-cc36-4d9c-90b5-d6f873d05c24",
-            initializeResult: defaultAcpInitializeResult({
-              protocolVersion: 1,
-              agentCapabilities: {
-                loadSession: true,
-                promptCapabilities: { image: false, audio: false, embeddedContext: true },
-                mcpCapabilities: { http: true, sse: false },
-                sessionCapabilities: { close: {}, list: {}, delete: {}, resume: {} },
-                _meta: { "invincible-agent/maxBudgetUsd": true },
-              },
-              agentInfo: { name: case_.agent, title: "Invincible-agent", version: "0.1.0" },
-            }),
-            ...case_.session,
-            onPrompt: (_p, _o, ctrl) =>
-              emit(
-                ctrl,
-                u.usage(1100, 128000),
-                u.chunk("Done."),
-                ...case_.during,
-                u.usage(3050, 128000),
-              ).pipe(
-                Effect.as({
-                  ...END_TURN,
-                  usage: {
-                    totalTokens: 4150,
-                    inputTokens: 4000,
-                    outputTokens: 150,
-                    thoughtTokens: 30,
-                    cachedReadTokens: 1400,
-                    cachedWriteTokens: 0,
-                  },
-                }),
-              ),
-          },
-        });
-        assert.equal((yield* reg.thread.turn("test prompt")).terminal.status, "completed");
-        const completed = reg.harness
-          .eventsOf("provider_turn.updated")
-          .findLast((event) => event.providerTurn.status === "completed");
-        assert.deepEqual(completed?.providerTurn.turnTokenUsage ?? null, case_.usage);
-      }).pipe(Effect.provide(layerTest)),
+  ])("takes a turn's usage, and from agents known to report it the model ($name)", (case_) =>
+    Effect.gen(function* () {
+      const reg = yield* openRegistryHarness({
+        settings: case_.launch,
+        continuationEnabled: false,
+        runtime: {
+          sessionId: "eca579c4-cc36-4d9c-90b5-d6f873d05c24",
+          initializeResult: defaultAcpInitializeResult({
+            protocolVersion: 1,
+            agentCapabilities: {
+              loadSession: true,
+              promptCapabilities: { image: false, audio: false, embeddedContext: true },
+              mcpCapabilities: { http: true, sse: false },
+              sessionCapabilities: { close: {}, list: {}, delete: {}, resume: {} },
+              _meta: { "invincible-agent/maxBudgetUsd": true },
+            },
+            agentInfo: { name: case_.agent, title: "Invincible-agent", version: "0.1.0" },
+          }),
+          ...case_.session,
+          onPrompt: (_p, _o, ctrl) =>
+            emit(
+              ctrl,
+              u.usage(1100, 128000),
+              u.chunk("Done."),
+              ...case_.during,
+              u.usage(3050, 128000),
+            ).pipe(
+              Effect.as({
+                ...END_TURN,
+                usage: {
+                  totalTokens: 4150,
+                  inputTokens: 4000,
+                  outputTokens: 150,
+                  thoughtTokens: 30,
+                  cachedReadTokens: 1400,
+                  cachedWriteTokens: 0,
+                },
+              }),
+            ),
+        },
+      });
+      assert.equal((yield* reg.thread.turn("test prompt")).terminal.status, "completed");
+      const completed = reg.harness
+        .eventsOf("provider_turn.updated")
+        .findLast((event) => event.providerTurn.status === "completed");
+      assert.deepEqual(completed?.providerTurn.turnTokenUsage ?? null, case_.usage);
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("keeps Copilot's MCP and glob identity", () =>
