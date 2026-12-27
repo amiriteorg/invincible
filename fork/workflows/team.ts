@@ -5,6 +5,24 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import {
+  AlchemiSettings,
+  type Decision,
+  Reviewed,
+  outcome,
+  outcomeFields,
+  unusable,
+} from "./lib/alchemi-gate.mjs";
+import {
+  CHANGE,
+  LET_THROUGH,
+  agreedOn,
+  countsOf,
+  findingsAsk,
+  findingsBrief,
+  findingsNote,
+  ledger,
+} from "./lib/alchemi.mjs";
 import { askStall, breaker } from "./lib/breaker.mjs";
 import { UNCLEAN, cleanBrief } from "./lib/checks.mjs";
 import { deliver } from "./lib/deliver.mjs";
@@ -108,6 +126,8 @@ const TeamPayload = Schema.Struct({
   deliver: Schema.optional(Schema.Literals(["pr", "branch"])),
   /** A check for the scaffold alone, such as a typecheck: the whole suite isn't expected to pass on stubs. */
   scaffoldCommand: Schema.optional(Schema.String),
+  /** Alchemi beside the checks of each part and of the whole (ALCHEMI.md); left out, it doesn't run. */
+  alchemi: Schema.optional(AlchemiSettings),
   reviewWaitMinutes: Schema.optional(Schema.Number),
   /** How long the run goes before it asks whether to go on (TEAM.md, "Stalls"); 240 minutes. */
   capMinutes: Schema.optional(Schema.Number),
@@ -159,6 +179,7 @@ const TeamResult = Schema.Struct({
   warnings: Schema.Array(Schema.String),
   /** How its budget held across its threads (TEAM.md, "Spend"): parts run one at a time, ceilings spent past. */
   spendNotes: Schema.Array(Schema.String),
+  ...outcomeFields,
 });
 
 const SPENT = "the budget is spent";
@@ -173,7 +194,9 @@ type Tested = {
   tail: string;
   stopped: string | null;
   warnings: ReadonlyArray<string>;
+  alchemi: typeof Reviewed.Type | null;
 };
+type Finding = (typeof Decision.Type)["tasks"][number];
 type Seen = Record<string, ReadonlyArray<string>>;
 
 export default workflow(
@@ -282,6 +305,21 @@ export default workflow(
     let wiring = "";
     let review = "";
     let integrator: ThreadRef | null = null;
+    // Alchemi's side (ALCHEMI.md): where it stands on the whole and on each attempt of each part, and the findings a
+    // person let through.
+    const whole = ledger();
+    const ofParts = new Map<string, ReturnType<typeof ledger>>();
+    const ofPart = (index: number, attempt: number) => {
+      const key = `${index}/${attempt}`;
+      if (!ofParts.has(key)) ofParts.set(key, ledger());
+      return ofParts.get(key)!;
+    };
+    const letThrough: Array<string> = [];
+    const settings = () => ({
+      ...payload.alchemi,
+      accept: [...(payload.alchemi?.accept ?? []), ...letThrough],
+    });
+    const binary = payload.alchemi?.binary ?? "alchemi";
 
     // The title names the phase and what the run has cost so far.
     const phase = (now: string) =>
@@ -330,6 +368,15 @@ export default workflow(
       Effect.gen(function* () {
         const total = yield* spentSoFar("cost", run.id);
         yield* title(teamTitle(payload.task, status, total));
+        const reviews = parts.map((part, index) => ({
+          of: `Part ${part.result.id}`,
+          ...ofPart(index, part.attempt).reviewed,
+        }));
+        const reviewed = outcome(
+          payload.alchemi,
+          [...reviews, { of: split ? "The whole" : "The change", decision: whole.decision }],
+          [...reviews.flatMap((one) => one.evidence), ...whole.evidence],
+        );
         const result = {
           status,
           pr,
@@ -356,6 +403,7 @@ export default workflow(
             ...(ranOneByOne === null ? [] : [ranOneByOne]),
             ...(budgeted ? yield* ceilingsPassed("ceilings", run.id) : []),
           ],
+          ...reviewed,
         };
         // The measurement's line, in the server's home (TEAM.md, "7. Deliver"), whatever folder the definitions are in.
         const recorded = yield* step.try(
@@ -381,6 +429,10 @@ export default workflow(
                 asks,
                 cost: total,
                 wallMs: Date.now() - started,
+                alchemi:
+                  payload.alchemi === undefined
+                    ? undefined
+                    : countsOf({ decision: whole.decision, evidence: reviewed.evidence ?? [] }),
               }),
               { field: "run", value: run.id },
             );
@@ -530,11 +582,35 @@ export default workflow(
           return true;
         }),
       );
+    // What Alchemi is asked of the whole: each part's merged commits by its name, so a finding there stays the part's
+    // and isn't the integration's, and the base branch's own once a delivery merges them in.
+    const wholeReview = () =>
+      payload.alchemi === undefined
+        ? undefined
+        : {
+            settings: settings(),
+            base: baseCommit,
+            owner: split ? "integration" : CHANGE,
+            origins: [
+              ...(partsBase === baseCommit ? [] : [{ owner: "scaffold", commit: partsBase }]),
+              ...plan.parts.flatMap(({ id }, index) =>
+                merged.has(index) ? [{ owner: id, commit: merged.get(index)! }] : [],
+              ),
+            ],
+            ...(split ? { plan: agreedOn(plan) } : {}),
+            upstream: base,
+            prior: whole.prior,
+          };
     // The team's checks on the integration's head, under the gate's lock and the zone's pool for suites.
     const checkWhole = (n: number) =>
       checkOnce(
-        { cwd: integration, command: payload.command, timeoutMinutes: payload.timeoutMinutes },
-        { prefix: `check/${n}/`, pool: SUITES },
+        {
+          cwd: integration,
+          command: payload.command,
+          timeoutMinutes: payload.timeoutMinutes,
+          alchemi: wholeReview(),
+        },
+        { runId: run.id, prefix: `check/${n}/`, pool: SUITES },
       );
     // A merge that conflicts goes to the integrator, `rounds` tries at a time; then a person says whether to go on.
     const resolve = (
@@ -686,6 +762,16 @@ export default workflow(
         ...(agentOf === undefined ? {} : { agent: agentOf }),
         ...(ceilingUsd === null ? {} : { ceilingUsd }),
         ...(payload.timeoutMinutes === undefined ? {} : { timeoutMinutes: payload.timeoutMinutes }),
+        ...(payload.alchemi === undefined
+          ? {}
+          : {
+              alchemi: {
+                settings: settings(),
+                base: baseCommit,
+                plan: agreedOn(plan),
+                prior: ofPart(index, attempt).prior ?? undefined,
+              },
+            }),
         clock: { deadline, cap },
       };
     };
@@ -696,6 +782,7 @@ export default workflow(
     ): Result => {
       if (child.outcome === "completed") {
         warnings.push(...child.value!.warnings);
+        ofPart(index, attempt).add(child.value!.alchemi);
         return child.value!;
       }
       return {
@@ -717,7 +804,9 @@ export default workflow(
     };
     // A part's second attempt, on the next agent, from its first's state, notes and failing output.
     const retryPart = (index: number, first: Result) => {
-      const retry = { state: first.state, notes: first.notes, failing: first.failing };
+      const found = findingsNote(ofPart(index, 1).decision?.tasks ?? []);
+      const failing = [first.failing, found].filter((one) => one !== "").join("\n\n");
+      const retry = { state: first.state, notes: first.notes, failing };
       return Effect.map(
         invoke(`part/${index + 1}/retry`, teamPart, { ...partPayload(index, 2), retry }),
         (retried) => {
@@ -849,33 +938,47 @@ export default workflow(
       }
     });
     // Routed failures (TEAM.md, "5. Test and route"): each owning part fixes its own, at once, and is merged again;
-    // the integrator fixes those across parts. Why it couldn't go on, if it couldn't.
+    // the integrator fixes those across parts. Alchemi's findings go the same way, by the owner each one names. Why it
+    // couldn't go on, if it couldn't.
     const route = (
       n: number,
       failures: ReadonlyArray<typeof Failure.Type>,
       routed: Record<string, number>,
       tail?: string,
+      findings: ReadonlyArray<Finding> = [],
     ) =>
       Effect.gen(function* () {
-        const owned = byOwner(failures, plan);
-        for (const [owner, list] of Object.entries(owned)) {
-          routed[owner] = list.length;
-          routedBy.set(owner, (routedBy.get(owner) ?? 0) + list.length);
+        const owned = new Map<string, ReadonlyArray<typeof Failure.Type>>(
+          Object.entries(byOwner(failures, plan)),
+        );
+        const found = new Map<string, ReadonlyArray<Finding>>(
+          Object.entries(byOwner(findings, plan)),
+        );
+        for (const owner of new Set([...owned.keys(), ...found.keys()])) {
+          const sent = (owned.get(owner)?.length ?? 0) + (found.get(owner)?.length ?? 0);
+          routed[owner] = sent;
+          routedBy.set(owner, (routedBy.get(owner) ?? 0) + sent);
         }
         const order = (owner: string) => plan.parts.findIndex((part) => part.id === owner);
-        const owners = Object.keys(owned)
+        const owners = Object.keys(routed)
           .filter((owner) => owner !== "integration")
           .toSorted((a, b) => order(a) - order(b));
         const fixed = yield* Effect.all(
           owners.map((owner) => {
             const index = plan.parts.findIndex((part) => part.id === owner);
             const current = parts[index]!;
+            // Its findings on the whole are the ones it goes on from, and its brief lists them from there.
+            if (found.has(owner)) ofPart(index, current.attempt).goOnFrom(whole.prior);
             return Effect.map(
               invoke(`part/${index + 1}/fix/${n}`, teamPart, {
                 ...partPayload(index, current.attempt, current.ceiling),
                 ...(current.result.agent === null ? {} : { agent: current.result.agent }),
                 stall: current.result.stall,
-                fix: { round: n, thread: current.result.thread!, failures: owned[owner]! },
+                fix: {
+                  round: n,
+                  thread: current.result.thread!,
+                  failures: owned.get(owner) ?? [],
+                },
               }),
               (child) => ({ index, result: ended(index, current.attempt, child) }),
             );
@@ -888,7 +991,7 @@ export default workflow(
           parts[index] = {
             ...current,
             rounds: current.rounds + 1,
-            fixing: owned[plan.parts[index]!.id]!,
+            fixing: owned.get(plan.parts[index]!.id) ?? [],
             result: {
               ...result,
               head: result.head ?? current.result.head,
@@ -903,13 +1006,18 @@ export default workflow(
           const why = yield* mergePart(`merge/${plan.parts[index]!.id}/${n}`, index);
           if (why !== null) return why;
         }
-        const across = owned.integration;
-        if (across !== undefined) {
+        const across = owned.get("integration") ?? [];
+        const theirs = found.get("integration") ?? [];
+        if (across.length > 0 || theirs.length > 0) {
           const notFixed = yield* mayStart(`route/${n}/integration`);
           if (notFixed !== null) return notFixed;
           const turn = yield* integratorTurn(
             `route/${n}/integration`,
-            integrationFixBrief({ failures: across, ...(tail === undefined ? {} : { tail }) }),
+            integrationFixBrief({
+              failures: across,
+              ...(tail === undefined ? {} : { tail }),
+              findings: theirs.length === 0 ? "" : findingsBrief(theirs, { binary }),
+            }),
             { timeout: "2 hours" },
           );
           if (turn.outcome === "failed")
@@ -977,6 +1085,14 @@ export default workflow(
       return yield* finish("broken", `the base can't be read: ${at.reason}`);
     const baseCommit = at.value;
     let partsBase = baseCommit;
+    if (payload.alchemi !== undefined) {
+      const why = yield* unusable("alchemi/ready", {
+        cwd: integration,
+        base: baseCommit,
+        settings: payload.alchemi,
+      });
+      if (why !== null) return yield* finish("broken", why);
+    }
     let origin: typeof Repository.Type | null = null;
     if (delivery === "pr") {
       // The repository origin names, read before any agent runs: a pull request anywhere else isn't the team's.
@@ -1009,7 +1125,13 @@ export default workflow(
           const files = await listFiles(integration);
           return [
             ...(edited ? ["the planner changed the worktree, which a plan doesn't"] : []),
-            ...(proposed.split ? planProblems(proposed, { maxParts: bounds.maxParts, files }) : []),
+            ...(proposed.split
+              ? planProblems(proposed, {
+                  maxParts: bounds.maxParts,
+                  files,
+                  alchemi: payload.alchemi !== undefined,
+                })
+              : []),
           ];
         }),
       );
@@ -1151,6 +1273,7 @@ export default workflow(
           cwd: integration,
           command: payload.command,
           timeoutMinutes: payload.timeoutMinutes,
+          alchemi: wholeReview(),
         },
         {
           runId: run.id,
@@ -1163,6 +1286,7 @@ export default workflow(
       );
       asks += tested.asks;
       warnings.push(...tested.warnings);
+      whole.add(tested.alchemi);
       own.saw({ checks: failingOf(tested.verdict) });
       round = 1;
       checked.push({ verdict: tested.verdict, routed: {} });
@@ -1199,6 +1323,10 @@ export default workflow(
               cwd: integration,
               command: payload.scaffoldCommand,
               timeoutMinutes: payload.timeoutMinutes,
+              secretsOf:
+                payload.alchemi === undefined
+                  ? undefined
+                  : { settings: settings(), base: baseCommit },
             },
             {
               runId: run.id,
@@ -1298,6 +1426,9 @@ export default workflow(
       let reviewed = !payload.review || mode === "merge";
       for (let batch = 1; head === null; batch += 1) {
         let last: Verdict | null = null;
+        // Alchemi's findings in the last round, and whether they were all that failed.
+        let open: ReadonlyArray<Finding> = [];
+        let alone = false;
         // A clean-up or fixes routed in the last round are checked once more before anyone is asked: once a batch.
         let extended = false;
         const lastRound = (n: number) => {
@@ -1310,7 +1441,10 @@ export default workflow(
           yield* phase(`checks, round ${round}`);
           const dropped = yield* held(`check/${round}/held`);
           if (dropped !== null) return yield* finish("failed", dropped);
-          const ran: { verdict: Verdict; tail: string } = yield* checkWhole(round);
+          const ran = yield* checkWhole(round);
+          whole.add(ran.alchemi);
+          open = ran.alchemi?.decision?.tasks ?? [];
+          alone = ran.own.status === "passed";
           own.saw({ checks: failingOf(ran.verdict) });
           // No inherited names: a part may be called `constructor`.
           const routed: Record<string, number> = Object.create(null);
@@ -1371,7 +1505,7 @@ export default workflow(
           // Checks that can't run at all ask at once: no change to the code fixes them.
           if (ran.verdict.status === "broken") break;
           // Checks that passed on a tree holding changes go back to be cleaned up, as the gate sends them.
-          if (ran.verdict.reason === UNCLEAN) {
+          if (ran.own.reason === UNCLEAN) {
             const notCleaned = yield* mayStart(`check/${round}/clean`);
             if (notCleaned !== null) return yield* finish("failed", notCleaned);
             const turn = yield* integratorTurn(
@@ -1384,6 +1518,13 @@ export default workflow(
             }
             const kept = yield* committed(`check/${round}/clean`);
             if (kept !== null) return yield* finish("failed", kept);
+            n = lastRound(n);
+            continue;
+          }
+          // Findings name their owners: nothing is left to route when the command passed.
+          if (alone) {
+            const why = yield* route(round, [], routed, undefined, open);
+            if (why !== null) return yield* finish("failed", why);
             n = lastRound(n);
             continue;
           }
@@ -1422,22 +1563,26 @@ export default workflow(
             failures,
             routed,
             named.length > 0 ? undefined : ran.tail,
+            open,
           );
           if (why !== null) return yield* finish("failed", why);
           n = lastRound(n);
         }
         if (head !== null) break;
         asks += 1;
+        const { shown, question } = findingsAsk(open, alone);
         const answer = yield* ask(`checks/after/${batch}`, {
           kind: "checks",
           title:
             last?.status === "broken"
               ? `The team's checks couldn't run: ${last.reason}`
               : `The team's checks still fail after ${round} round${round === 1 ? "" : "s"}: ${last?.reason ?? ""}`,
-          choices: ["retry", "give up"],
+          ...question,
           timeout: "3 days",
         });
-        if (Option.isNone(answer) || answer.value.choice !== "retry") {
+        if (Option.isSome(answer) && answer.value.choice === LET_THROUGH) {
+          letThrough.push(...shown.map(({ id }: { id: string }) => id));
+        } else if (Option.isNone(answer) || answer.value.choice !== "retry") {
           return yield* finish(last?.status === "broken" ? "broken" : "failed", last?.reason ?? "");
         }
       }
@@ -1486,6 +1631,7 @@ export default workflow(
                   cwd: integration,
                   command: payload.command,
                   timeoutMinutes: payload.timeoutMinutes,
+                  alchemi: wholeReview(),
                 },
                 {
                   runId: run.id,
@@ -1498,6 +1644,7 @@ export default workflow(
               );
               asks += tested.asks;
               warnings.push(...tested.warnings);
+              whole.add(tested.alchemi);
               own.saw({ checks: failingOf(tested.verdict) });
               if (tested.verdict.status !== "passed") return tested.verdict;
               const kept = yield* step.try(

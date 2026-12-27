@@ -64,6 +64,8 @@ NodeTest.test("attempts and the timeout stay within their bounds", () => {
   NodeAssert.equal(bounds({ command: 'TOKEN="zz planted value" make check' }).name, "make");
   NodeAssert.equal(bounds({ command: 'TOKEN="zz planted make check' }).name, "checks");
   NodeAssert.equal(bounds({ command: "TOKEN=$(echo zz planted) make check" }).name, "checks");
+  // A gate of Alchemi's alone has no command to name.
+  NodeAssert.deepEqual(bounds({}), { attempts: 3, timeoutMs: 30 * 60_000, name: "checks" });
 });
 
 NodeTest.test("the agent's brief carries the output's tail as fenced data", () => {
@@ -112,6 +114,9 @@ NodeTest.test(
       durationMs: 1234,
       head: "0cc0abe7bdcd361ad734e33393454b6b509da582",
     });
+    // With Alchemi beside them, how it decided and how many findings, never which.
+    const alchemi = { decision: "failed", open: 1, accepted: 0, closed: 2 };
+    NodeAssert.deepEqual(JSON.parse(runLine({ ...JSON.parse(line), alchemi })).alchemi, alchemi);
   },
 );
 
@@ -275,6 +280,53 @@ NodeTest.test("the checks never see the server's secrets", async () => {
     delete process.env.GIT_CONFIG_COUNT;
     delete process.env.GIT_CONFIG_KEY_0;
     delete process.env.GIT_CONFIG_VALUE_0;
+  }
+});
+
+NodeTest.test("a command's output is kept without the work's secrets, or not at all", async () => {
+  const root = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-gate-redact-")),
+  );
+  try {
+    const cwd = NodePath.join(root, "tree");
+    NodeFS.mkdirSync(cwd);
+    // A program in Alchemi's place: it gets the output on its stdin.
+    const check = (command: string, script: string, timeoutMs = 10_000) => {
+      const binary = NodePath.join(root, "program");
+      NodeFS.writeFileSync(binary, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      const redact = { binary, args: ["a b", "--c"], timeoutMs };
+      return runChecks({ command, cwd, timeoutMs: 10_000, redact });
+    };
+    const marks = "sed s/zz-planted/MARK/";
+    const ran = await check("echo zz-planted; exit 3", `echo "$#:$1:$2:$PWD"; ${marks}`);
+    NodeAssert.equal(ran.exitCode, 3);
+    NodeAssert.equal(ran.output, `2:a b:--c:${cwd}\nMARK\n`);
+    NodeAssert.equal((await check("true", "echo it ran")).output, "");
+
+    // Past what is kept, the first line starts anywhere, and could hold the end of a secret.
+    const long = await check("yes zz-planted | head -c 70000; echo; echo end", marks);
+    NodeAssert.match(long.output, /^MARK\n(?:MARK\n)+zz-plan\nend\n$/);
+
+    const kept = (why: string) =>
+      `The output isn't kept: Alchemi couldn't take the secrets out of it (${why}).\n`;
+    const asked = "echo zz-planted; exit 3";
+    for (const [script, why] of [
+      ["cat; echo 'alchemi: cannot read a.ts' >&2; echo more >&2; exit 2", "cannot read a.ts"],
+      ["cat; exit 1", "exit 1"],
+      ["exit 0", "exit 0"],
+    ] as const) {
+      const withheld = await check(asked, script);
+      NodeAssert.equal(withheld.output, kept(why));
+      NodeAssert.equal(withheld.exitCode, 3);
+    }
+    const slow = await check(asked, "cat; sleep 600", 300);
+    NodeAssert.equal(slow.output, kept("it ran past its time"));
+    NodeAssert.equal(slow.timedOut, false);
+    const none = { binary: NodePath.join(root, "none"), args: [], timeoutMs: 10_000 };
+    const without = await runChecks({ command: asked, cwd, timeoutMs: 10_000, redact: none });
+    NodeAssert.match(without.output, /^The output isn't kept: .* \(no \S+\/none to run: /);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
 

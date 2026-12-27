@@ -33,6 +33,9 @@ import { type ThreadUsage, WorkflowThreads } from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
 const WORKFLOWS_SRC = NodePath.resolve(import.meta.dirname, "../../../../fork/workflows");
+// As in alchemi.fork.test.ts: a stand-in, or the real one that ALCHEMI_BIN names.
+const ALCHEMI =
+  process.env.ALCHEMI_BIN ?? NodePath.resolve(WORKFLOWS_SRC, "../alchemi-standin.mjs");
 
 const USED: ThreadUsage = {
   turns: 1,
@@ -57,11 +60,25 @@ const LoopResult = Schema.Struct({
   warnings: Schema.Array(Schema.String),
 });
 const decodeLoopResult = Schema.decodeUnknownEffect(LoopResult);
+/** What a run with Alchemi beside its checks returns of it. */
+const decodeReviewed = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    alchemi: Schema.String,
+    evidence: Schema.Array(Schema.Struct({ rule: Schema.String, step: Schema.String })),
+  }),
+);
 
 const setup = Effect.fn("prLoopForkTest.setup")(function* (
   options: {
     /** The agent pushes one more commit as it opens the pull request, one the checks never saw. */
     readonly openPushesUnchecked?: boolean;
+    /** More that the agent does in its worktree at a step, `main` moving on beside it. */
+    readonly also?: (turn: {
+      readonly step: string;
+      readonly tree: string;
+      readonly project: string;
+      readonly git: (cwd: string, ...args: ReadonlyArray<string>) => string;
+    }) => void;
   } = {},
 ) {
   const home = yield* Effect.acquireRelease(
@@ -211,6 +228,7 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
         } else if (/^review\/\d+$/.test(step)) {
           outputs.set(input.key, { changed: false });
         }
+        options.also?.({ step, tree, project, git });
         return { threadId, turnId: input.key };
       }),
     result: (turn) =>
@@ -252,12 +270,18 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
   return { home, project, origin, git, steps, briefs, runtime };
 });
 
-const start = (project: string, key: string) =>
+const start = (project: string, key: string, more: Readonly<Record<string, Schema.Json>> = {}) =>
   Effect.gen(function* () {
     const workflows = yield* Workflows.Workflows;
     const { runId } = yield* workflows.start(
       "pr-loop",
-      { project, task: "Add the done file", command: "test -f done", reviewWaitMinutes: 0 },
+      {
+        project,
+        task: "Add the done file",
+        command: "test -f done",
+        reviewWaitMinutes: 0,
+        ...more,
+      },
       { idempotencyKey: key },
     );
     return runId;
@@ -316,6 +340,94 @@ describe("the PR loop in the engine", () => {
           assert.isFalse(NodeFS.existsSync(NodePath.join(home, "loop", runId)));
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "pushes nothing Alchemi has open, and doesn't answer for what main brought in meanwhile",
+    () =>
+      Effect.gen(function* () {
+        const { project, origin, git, steps, briefs, runtime } = yield* setup({
+          also: ({ step, tree, project, git }) => {
+            // A module that reads its text as `how` says, and a test that calls it.
+            const commit = (at: string, name: string, how: string) => {
+              const files = {
+                [`${name}.ts`]: `export const read = (text: string) => ${how}(text);\n`,
+                [`${name}.test.ts`]: `import test from "node:test";\nimport { read } from "./${name}.ts";\ntest("reads", () => read("1"));\n`,
+              };
+              for (const [file, text] of Object.entries(files)) {
+                NodeFS.writeFileSync(NodePath.join(at, file), text);
+                git(at, "add", file);
+              }
+              git(at, "commit", "-qm", name);
+            };
+            if (step === "work") {
+              commit(tree, "read", "eval");
+              commit(tree, "kept", "eval");
+            }
+            if (step === "gate/1/fix/1.1") commit(tree, "read", "JSON.parse");
+            // main takes someone else's finding, and the CI fix takes main in.
+            if (step === "ci/1/fix") {
+              commit(project, "theirs", "eval");
+              git(project, "push", "-q", "origin", "HEAD:main");
+              git(tree, "fetch", "-q", "origin", "main");
+              git(tree, "merge", "-q", "--no-edit", "FETCH_HEAD");
+            }
+          },
+        });
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const runId = yield* start(project, "reviewed", {
+            attempts: 2,
+            alchemi: { binary: ALCHEMI },
+          });
+          const asks = (name: string) =>
+            Effect.map(
+              workflows.waitFor(
+                runId,
+                (one) =>
+                  (one.status === "waiting" && one.detail === name) ||
+                  (one.status === "waiting" && /^gate\/2/.test(one.detail ?? "")) ||
+                  one.endedAt !== null ||
+                  one.status === "paused",
+              ),
+              (one) => assert.equal(one.detail, name, `${one.status}: ${String(one.detail)}`),
+            );
+          // A person lets the one it doesn't repair through, and the checks after CI's fix don't bring it back.
+          yield* asks("gate/1/after/1");
+          yield* workflows.answer(runId, "gate/1/after/1", { choice: "let them through" });
+          yield* asks("ready");
+          assert.deepStrictEqual(steps, ["work", "gate/1/fix/1.1", "open", "ci/1/fix", "review/2"]);
+          assert.include(briefs.get("gate/1/fix/1.1"), "dynamic-code at read.ts:1");
+          // The branch that was pushed first already held the repair; the last holds main's file too.
+          const branch = `inv/${runId.slice(0, 12)}`;
+          assert.include(git(origin, "show", `refs/heads/${branch}:read.ts`), "JSON.parse");
+          assert.include(git(origin, "show", `refs/heads/${branch}:theirs.ts`), "eval(");
+          yield* workflows.answer(runId, "ready", { choice: "leave it to you" });
+          const run = yield* workflows.waitFor(runId, (one) => one.endedAt !== null);
+          const { alchemi, evidence } = yield* decodeReviewed(run.result);
+          assert.match(alchemi, /^The change: passed at /);
+          assert.include(
+            alchemi,
+            "Let through by a person:\n- alchemi.security.dynamic-code at kept.ts:1",
+          );
+          assert.deepStrictEqual(evidence, [
+            { rule: "alchemi.security.dynamic-code", step: "gate/1/alchemi/1.2" },
+          ]);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("an Alchemi that can't run ends the loop before its agent starts", () =>
+    Effect.gen(function* () {
+      const { project, steps, runtime } = yield* setup();
+      yield* Effect.gen(function* () {
+        const alchemi = { binary: "/nowhere/alchemi" };
+        const result = yield* ended(yield* start(project, "missing", { alchemi }));
+        assert.equal(result.status, "broken");
+        assert.match(result.reason, /^Alchemi couldn't start: /);
+        assert.deepStrictEqual(steps, []);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it.live(

@@ -15,6 +15,7 @@ old one's status names it.
 | [7](0007-restore-after-unroute.md)        | A checkpoint restored after unroute is fetched into the project     | Accepted                  |
 | [8](0008-research-evidence.md)            | A research run's evidence: fixed inputs, files on disk              | Accepted                  |
 | [9](0009-research-campaigns.md)           | A campaign of contests: one place, held in the workflow store       | Proposed                  |
+| [10](0010-alchemi-beside-the-checks.md)   | Alchemi reviews a workflow's commits as a program beside its checks | Proposed                  |
 
 Records 1 to 4 were written on 10 Dec 2026, after the decisions, from FORK.md, the code and its history, and the
 agents' notes; the orchestrator confirmed the facts of 2 and 4. Their alternatives are the ones those sources show, or

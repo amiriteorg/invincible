@@ -23,10 +23,17 @@ export function freshStall() {
   return { turns: 0, trees: [], failing: {} };
 }
 
-/** What a run of checks failed, for the record: nothing when it passed, else how it ended. */
+/**
+ * What a run of checks failed, for the record: nothing when it passed, else how it ended, and which of Alchemi's
+ * findings are open (`findings`), so closing one is progress.
+ */
 export function failingOf(verdict) {
   if (verdict.status === "passed") return [];
-  return [verdict.exit === null ? verdict.status : `exit ${verdict.exit}`];
+  const ended = verdict.exit === null ? verdict.status : `exit ${verdict.exit}`;
+  if (verdict.findings === undefined) return [ended];
+  return verdict.exit === null || verdict.exit === 0
+    ? [verdict.findings]
+    : [ended, verdict.findings];
 }
 
 const sameSet = (a, b) => a.length === b.length && a.every((one) => b.includes(one));

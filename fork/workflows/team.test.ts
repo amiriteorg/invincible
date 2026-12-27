@@ -76,10 +76,10 @@ const plan = (parts: ReturnType<typeof part>[], contracts: Record<string, unknow
   parts,
 });
 
-const contract = (name: string, owner: string) => ({
+const contract = (name: string, owner: string, files = ["src/api/types.ts"]) => ({
   name,
   kind: "type",
-  files: ["src/api/types.ts"],
+  files,
   shape: "{ id: string }",
   owner,
 });
@@ -213,16 +213,70 @@ NodeTest.test("a plan needs 2 to maxParts parts, each with its own id", () => {
 });
 
 NodeTest.test("a part's id is letters, digits and dashes, as step names carry it", () => {
-  const problems = (id: string) =>
+  const problems = (id: string, alchemi = false) =>
     planProblems(plan([part(id, ["src/api/"]), part("ui", ["src/ui/"])]), {
       maxParts: 4,
       files: FILES,
+      alchemi,
     }).join("\n");
   for (const id of ["api/1", "a b", "-api", "api.v2", ""]) {
     NodeAssert.match(problems(id), /isn't an id: letters, digits and `-` only/, id);
   }
   NodeAssert.equal(problems("api-2"), "");
+  // Only with Alchemi, whose findings name a part by it.
+  NodeAssert.equal(problems("a".repeat(101)), "");
+  NodeAssert.equal(problems("a".repeat(100), true), "");
+  NodeAssert.match(
+    problems("a".repeat(101), true),
+    /is too long for an id: 100 characters at most/,
+  );
 });
+
+NodeTest.test(
+  "with Alchemi a contract's file has one owner, and each path is one it can read",
+  () => {
+    const problems = (contracts: Record<string, unknown>[], scope = "src/ui/", alchemi = true) =>
+      planProblems(
+        plan(
+          [
+            part("api", ["src/api/"], { provides: ["Route"] }),
+            part("ui", [scope], { uses: ["Route", "Item"] }),
+          ],
+          contracts,
+        ),
+        { maxParts: 4, files: FILES, alchemi },
+      );
+    const route = contract("Route", "api");
+    NodeAssert.deepEqual(problems([route, contract("Item", "scaffold", ["src/item.ts"])]), []);
+    // One owner may have several contracts in a file.
+    NodeAssert.deepEqual(problems([contract("Route", "scaffold"), contract("Item", "scaffold")]), [
+      "`api` provides `Route`, which the scaffold owns",
+    ]);
+    for (const [files, shared] of [
+      [["src/item.ts", "src/api/types.ts"], "src/api/types.ts"],
+      [["src/api/"], "src/api/types.ts"],
+      [["src/api/types.ts/"], null],
+      [["src/api/types.tsx"], null],
+    ] as const) {
+      const two = [route, contract("Item", "scaffold", [...files])];
+      const why = `\`Route\` and \`Item\` share ${shared} and not an owner: give each file one`;
+      NodeAssert.deepEqual(problems(two), shared === null ? [] : [why]);
+      NodeAssert.deepEqual(problems(two.toReversed()).length, shared === null ? 0 : 1);
+      // Without it, the plan runs as it always did.
+      NodeAssert.deepEqual(problems(two, "src/ui/", false), []);
+    }
+    for (const entry of ["/src/item.ts", "./item.ts", "src/../item.ts", ""]) {
+      NodeAssert.deepEqual(problems([route, contract("Item", "scaffold", [entry])]), [
+        `\`${entry}\`, in \`Item\`, isn't a path from the repository's root`,
+      ]);
+    }
+    for (const entry of ["src/a:b.ts", "src\\b.ts", "src/a\nb.ts"]) {
+      const why = `\`${entry}\` has a character Alchemi reads in no path`;
+      NodeAssert.deepEqual(problems([route, contract("Item", "scaffold", [entry])]), [why]);
+      NodeAssert.deepEqual(problems([route, contract("Item", "scaffold", ["i.ts"])], entry), [why]);
+    }
+  },
+);
 
 NodeTest.test(
   "no part takes the scaffold's or the integration's name, which own contracts and failures",
@@ -865,6 +919,9 @@ NodeTest.test(
     NodeAssert.equal(line.split("\n").length, 2, "one line");
     NodeAssert.deepEqual(JSON.parse(line), record);
     NodeAssert.deepEqual(Object.keys(JSON.parse(line)), Object.keys(record), "its fields in order");
+    // Where Alchemi ran, how it decided the whole and how many findings it left and closed.
+    const alchemi = { decision: "passed", open: 0, accepted: 1, closed: 2 };
+    NodeAssert.deepEqual(JSON.parse(teamLine({ ...record, alchemi })).alchemi, alchemi);
   },
 );
 
@@ -903,6 +960,40 @@ NodeTest.test(
       /^Your part stopped: no progress in 3 turns before fix, at 1a2b3c4d5e\. A person has read where it stood and said to go on: if what you tried didn't move it, try another way\./,
     );
     NodeAssert.doesNotMatch(stalled, /budget/);
+    // Its open findings go with it, whatever else it goes on with.
+    NodeAssert.ok(
+      resumeBrief({ failures: [], findings: "zz findings" }).endsWith("\n\nzz findings"),
+    );
+  },
+);
+
+NodeTest.test(
+  "Alchemi's findings go to a part or the integrator beside the checks' failures, or alone",
+  () => {
+    const failures = [{ owner: "api", summary: "zz fails", files: ["src/api/a.test.ts"] }];
+    const findings = "zz findings";
+    const both = partFixBrief({ failures, findings });
+    NodeAssert.match(both, /^The team's checks, run on every part merged together, failed/);
+    NodeAssert.match(
+      both,
+      /~~~~failures\nzz fails \(src\/api\/a\.test\.ts\)\n~~~~\n\nzz findings\n/,
+    );
+    NodeAssert.match(
+      both,
+      /outside your part's files goes in your notes\.\n\nReply with your notes/,
+    );
+    // Checks that passed aren't said to have failed.
+    const alone = partFixBrief({ failures: [], findings });
+    NodeAssert.match(alone, /^zz findings\n/);
+    NodeAssert.doesNotMatch(alone, /checks/);
+    NodeAssert.match(alone, /Reply with your notes again\.$/);
+    NodeAssert.doesNotMatch(partFixBrief({ failures }), /findings/);
+
+    const across = [{ owner: "integration", summary: "zz fails", files: [] }];
+    const whole = integrationFixBrief({ failures: across, tail: "zz tail", findings });
+    NodeAssert.match(whole, /^The team's checks failed across the parts\./);
+    NodeAssert.match(whole, /~~~~output\nzz tail\n~~~~\n\nzz findings$/);
+    NodeAssert.equal(integrationFixBrief({ failures: [], findings }), findings);
   },
 );
 
