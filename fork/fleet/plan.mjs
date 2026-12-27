@@ -3,7 +3,7 @@
 import { canonical, digestOf, FIELDS } from "../workflows/lib/evidence.mjs";
 import { COMMIT, DIGEST, REPOSITORY } from "./receipt.mjs";
 
-const { ID, listOf, oneOf, record, text, whole } = FIELDS;
+const { ID, listOf, oneOf, record, whole } = FIELDS;
 const orNull = (check) => (value, at) => (value === null ? [] : check(value, at));
 
 /** The most a plan may be or ask for. A pool may well have less (schedule.mjs). */
@@ -105,39 +105,42 @@ const PLAN = record({
   nodes: nodesProblems,
 });
 
-/** A problem fit to print: a field's name is whatever a file says, a line's end or a terminal's code included. */
+/** A problem fit to print: a field's name is whatever a file says, so what nobody could see in it is spelled out. */
 export const onOneLine = (problem) => {
-  const line = problem.replaceAll(/[\p{C}\p{Z}]+/gu, " ").trim();
-  return line.length > 300 ? `${line.slice(0, 300)}...` : line;
+  const line = problem.replaceAll(
+    /(?! )[\p{C}\p{Z}\p{DI}]/gu,
+    (one) => `\\u{${one.codePointAt(0).toString(16)}}`,
+  );
+  // What is wrong stands at the end, after the name.
+  return line.length > 300 ? `${line.slice(0, 200)}...${line.slice(-90)}` : line;
 };
 const planProblems = (plan) => PLAN(plan, "plan").map(onOneLine);
 
 /**
- * The keys written twice in one object of `json`, which JSON.parse took without a word and kept the last of. As it is
- * JSON, its strings, brackets and commas are all there is to look at.
+ * Where a person reading `json` could see another plan than JSON.parse, which keeps the last of a key written twice and
+ * rounds a number. As it is JSON, its strings, numbers, brackets, colons and line ends are all there is to look at.
  */
-function writtenTwice(json, plan) {
+function readsOtherwise(json) {
   const open = [];
   const problems = new Set();
-  const place = () => {
-    const [{ key }, inside] = open;
-    if (inside === undefined || key === null) return "plan";
-    return key === "nodes" ? nameOf(plan.nodes?.[inside.index], inside.index) : `plan.${key}`;
-  };
-  for (const [token, string, colon] of json.matchAll(
-    /("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|[{}[\],]/gu,
+  let line = 1;
+  let string = "";
+  const say = (problem) => problems.add(onOneLine(`line ${line}: ${problem}`));
+  for (const [token] of json.matchAll(
+    /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[^\s,\]}]*|\r\n|[{}[\]:\r\n]/gu,
   )) {
-    if (token === "{" || token === "[") open.push({ keys: new Set(), key: null, index: 0 });
+    if (token === "\n" || token === "\r\n") line += 1;
+    else if (token === "\r") say("a carriage return lets what follows cover what came before");
+    else if (token === "{" || token === "[") open.push(new Set());
     else if (token === "}" || token === "]") open.pop();
-    else if (token === ",") open.at(-1).index += 1;
-    else if (colon !== undefined) {
-      const inside = open.at(-1);
-      inside.key = JSON.parse(string);
-      if (inside.keys.has(inside.key)) problems.add(`${place()}: ${inside.key} is written twice`);
-      inside.keys.add(inside.key);
-    }
+    else if (token === ":") {
+      const key = JSON.parse(string);
+      if (open.at(-1).has(key)) say(`${key} is written twice`);
+      open.at(-1).add(key);
+    } else if (token.startsWith('"')) string = token;
+    else if (!/^(?:0|[1-9]\d*)$/u.test(token)) say(`${token} isn't a plain whole number`);
   }
-  return [...problems].map(onOneLine);
+  return [...problems];
 }
 
 /** The plan `json` says, or null and what is wrong with it, a line each. */
@@ -153,7 +156,7 @@ export function readPlan(json) {
   } catch (error) {
     return refused([onOneLine(`the plan isn't JSON: ${error.message}`)]);
   }
-  const problems = [...writtenTwice(json, plan), ...planProblems(plan)];
+  const problems = [...readsOtherwise(json), ...planProblems(plan)];
   return problems.length > 0 ? refused(problems) : { plan, problems };
 }
 
@@ -231,14 +234,14 @@ export function diffPlans(before, after) {
   };
 }
 
-const APPROVAL = record({ actor: text(128), digest: DIGEST, expiresAt: whole() });
+const APPROVAL = record({ actor: ID, digest: DIGEST, expiresAt: whole() });
 /** Why an approval doesn't cover the plan with this digest now, a line each; none for one that does. */
 export function approvalProblems(approval, { digest, now }) {
   const problems = APPROVAL(approval, "approval").map(onOneLine);
   if (problems.length > 0) return problems;
   return [
     ...(approval.digest === digest ? [] : ["the approval is for another plan"]),
-    // Asked this way round, a `now` nobody gave is past it too.
-    ...(now < approval.expiresAt ? [] : ["the approval has run out"]),
+    // `null < 1` holds, so a time that isn't a number has to be past it.
+    ...(Number.isFinite(now) && now < approval.expiresAt ? [] : ["the approval has run out"]),
   ];
 }

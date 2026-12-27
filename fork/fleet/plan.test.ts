@@ -72,7 +72,12 @@ NodeTest.test(
       [{ ...plan, version: 2 }, "plan.version isn't one of 1"],
       [{ ...plan, mode: "run" }, "plan.mode isn't one of preview, fixture"],
       [{ ...plan, layout: {} }, "plan.layout isn't a field"],
-      [{ ...plan, "a\u001b[2J\nb": 1 }, "plan.a [2J b isn't a field"],
+      [{ ...plan, "a\u001b[2J\nb": 1 }, "plan.a\\u{1b}[2J\\u{a}b isn't a field"],
+      [{ ...plan, "version\u200b": 1 }, "plan.version\\u{200b} isn't a field"],
+      [
+        { ...plan, [`x is fine. ${"-".repeat(400)}`]: 1 },
+        `plan.x is fine. ${"-".repeat(184)}...${"-".repeat(76)} isn't a field`,
+      ],
       [
         { ...plan, source: { ...plan.source, repository: "/home/someone/repo" } },
         "plan.source.repository isn't a repository as owner/name",
@@ -81,9 +86,13 @@ NodeTest.test(
         { ...plan, source: { ...plan.source, revision: "d06f8c4" } },
         "plan.source.revision isn't a full commit id",
       ],
+      ...Object.entries({ maxWriters: 4, maxGuests: 16, maxMinutes: 480 }).map(([name, most]) => [
+        { ...plan, limits: { ...plan.limits, [name]: most + 1 } },
+        `plan.limits.${name} isn't a whole number from 1 to ${most}`,
+      ]),
       [
-        { ...plan, limits: { ...plan.limits, maxGuests: 17 } },
-        "plan.limits.maxGuests isn't a whole number from 1 to 16",
+        { ...plan, limits: { ...plan.limits, maxPaidCents: 10_001 } },
+        "plan.limits.maxPaidCents isn't a whole number from 0 to 10000",
       ],
       [withNodes(), "plan.nodes holds 0, and takes 1 to 32"],
       [withNodes(brief, poolless), "node check: pool is missing"],
@@ -109,30 +118,50 @@ NodeTest.test(
     ]) {
       NodeAssert.deepEqual(problemsOf(value), [said]);
     }
+    // Every field there is, holding something it can't.
+    const spoiled = (value: object): ReadonlyArray<unknown> =>
+      Object.entries(value).flatMap(([key, one]) => {
+        const put = (other: unknown) =>
+          Array.isArray(value) ? value.with(Number(key), other) : { ...value, [key]: other };
+        return [
+          put(true),
+          ...(one !== null && typeof one === "object" ? spoiled(one).map(put) : []),
+        ];
+      });
+    const all = spoiled(plan);
+    NodeAssert.equal(all.length, 43);
+    for (const value of all) NodeAssert.notDeepEqual(problemsOf(value), [], JSON.stringify(value));
   },
 );
 
-NodeTest.test(
-  "a key written twice is refused, as a reader could see another plan than the program",
-  () => {
-    for (const [from, to, said] of [
-      [
-        '"kind": "patch"',
-        '"kind": "brief", "k\\u0069nd": "patch"',
-        "node change: kind is written twice",
-      ],
-      [
-        '"maxGuests": 2',
-        '"maxGuests": 1, "maxGuests": 2',
-        "plan.limits: maxGuests is written twice",
-      ],
-      ['"version": 1', '"mode": "preview", "version": 1', "plan: mode is written twice"],
-    ]) {
-      NodeAssert.ok(mesh.includes(from));
-      NodeAssert.deepEqual(readPlan(mesh.replace(from, to)), { plan: null, problems: [said] });
-    }
-  },
-);
+NodeTest.test("a file that a person could read as another plan than the program is refused", () => {
+  const lineOf = (part: string) => mesh.slice(0, mesh.indexOf(part)).split("\n").length;
+  const hidden = '{ "id": "extra", "kind": "patch", "needs": [], "pool": "protected" },\r';
+  for (const [from, to, said] of [
+    ['"kind": "patch"', '"kind": "brief", "k\\u0069nd": "patch"', "kind is written twice"],
+    ['"maxGuests": 2', '"maxGuests" : 1, "maxGuests" : 2', "maxGuests is written twice"],
+    ['"nodes": [', '"nodes": [], "nodes": [', "nodes is written twice"],
+    [
+      '"maxGuests": 2',
+      '"maxGuests": 1.99999999999999999',
+      "1.99999999999999999 isn't a plain whole number",
+    ],
+    [
+      '{ "id": "brief"',
+      `${hidden}{ "id": "brief"`,
+      "a carriage return lets what follows cover what came before",
+    ],
+  ] as const) {
+    NodeAssert.ok(mesh.includes(from));
+    NodeAssert.deepEqual(readPlan(mesh.replace(from, to)), {
+      plan: null,
+      problems: [`line ${lineOf(from)}: ${said}`],
+    });
+  }
+  // A file from Windows is as good as another.
+  NodeAssert.deepEqual(readPlan(mesh.replaceAll("\n", "\r\n")), { plan, problems: [] });
+  NodeAssert.match(readPlan("{").problems.join(), /^the plan isn't JSON: /u);
+});
 
 NodeTest.test(
   "a circle, a plan that is too deep and one that is too big each end with a problem",
@@ -178,19 +207,43 @@ NodeTest.test("an approval is for one digest, until it runs out", () => {
       ["the approval is for another plan"],
     );
   }
-  for (const now of [2000, 2001, NaN]) {
+  for (const now of [2000, 2001, NaN, null, undefined, "", "1999", false]) {
     NodeAssert.deepEqual(approvalProblems(approval, { digest, now }), ["the approval has run out"]);
   }
+  NodeAssert.deepEqual(approvalProblems({ ...approval, actor: "\u200b" }, { digest, now: 1 }), [
+    "approval.actor isn't an id of letters, digits, - and _",
+  ]);
   const { actor: _, ...nobodys } = approval;
   NodeAssert.deepEqual(approvalProblems(nobodys, { digest, now: 1 }), [
     "approval.actor is missing",
   ]);
   NodeAssert.deepEqual(approvalProblems(null, { digest, now: 1 }), ["approval isn't an object"]);
+  for (const [field, value] of [
+    ["digest", digest.slice(0, -1)],
+    ["expiresAt", "2000"],
+  ] as const) {
+    const [said, ...more] = approvalProblems({ ...approval, [field]: value }, { digest, now: 1 });
+    NodeAssert.ok(said?.startsWith(`approval.${field} isn't `));
+    NodeAssert.deepEqual(more, []);
+  }
 });
 
 NodeTest.test(
   "a digest says all it is bound to, and a machine's load or a layout has no field",
   () => {
+    for (const [name, other] of Object.entries({
+      targetRepository: "example/other",
+      targetSha: "2".repeat(40),
+      workDigest: null,
+      policy: "fleet-v2",
+      machines: ["build"],
+      toolchainDigest: `sha256:${"b".repeat(64)}`,
+    })) {
+      NodeAssert.notEqual(planDigest(plan, { ...bound, [name]: other }), planDigest(plan, bound));
+      NodeAssert.throws(() => planDigest(plan, { ...bound, [name]: true }), {
+        message: new RegExp(`^bound\\.${name} isn't `, "u"),
+      });
+    }
     const { targetSha: _, ...without } = bound;
     for (const [value, to, said] of [
       [plan, without, "bound.targetSha is missing"],
@@ -226,6 +279,27 @@ NodeTest.test("an edit is told part by part, and writing it in another order is 
     ],
     digestChanged: true,
   });
+  const added = { ...plan, nodes: [...plan.nodes, step("more")] };
+  NodeAssert.deepEqual(diffPlans(plan, added), {
+    added: ["node more"],
+    removed: [],
+    changed: [],
+    digestChanged: true,
+  });
+  const { pool: _, ...poolless } = check;
+  const rest = { ...plan, mode: "fixture", source: { ...plan.source, job: 5 } };
+  NodeAssert.deepEqual(
+    diffPlans(plan, {
+      ...rest,
+      nodes: [brief, change, { ...poolless, kind: "brief" }, demo, review],
+    }).changed,
+    [
+      { part: "plan", field: "mode", was: "preview", now: "fixture" },
+      { part: "source", field: "job", was: 4, now: 5 },
+      { part: "node check", field: "kind", was: "verify", now: "brief" },
+      { part: "node check", field: "pool", was: "linux-guest", now: null },
+    ],
+  );
   NodeAssert.deepEqual(diffPlans(plan, turned(plan)), {
     added: [],
     removed: [],
