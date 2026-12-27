@@ -1,6 +1,7 @@
 // Does this node send an HTTP response whole, however it is written? Run once by a release against the node it ships
 // (fork/ultra/release.sh): exit 0 when every way comes whole, 1 when one doesn't. Node 26.9.0 to 26.13.1 stop sending a
-// response written in many pieces of text that isn't ASCII (é, €) once the client falls behind; 26.8 and 26.14.0 don't.
+// response written in many pieces of text that isn't ASCII (é, €) once the client falls behind; 26.8, 26.14.0 and
+// 26.15.1 don't.
 // usage: node node-writes.mjs
 import * as NodeHttp from "node:http";
 

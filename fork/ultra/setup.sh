@@ -27,7 +27,7 @@ if [ -n "$METER" ]; then
   taken=$(meter_port_taken "$METER")
   [ -z "$taken" ] || { echo "INVAPP_METER_PORT: $METER is taken: $taken's port" >&2; exit 1; }
 fi
-NODE=v26.14.0 SUM=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
+NODE=v26.15.1 SUM=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
 for u in invbuild invrelease; do id "$u" > /dev/null 2>&1 || { echo "no $u: the machine's builders first" >&2; exit 1; }; done
 # The zone's offsite backups encrypt with age (backup.sh): installed first (apt-get install age), or nothing is made.
 command -v age > /dev/null || { echo "no age here: apt-get install age first (the zone's backups encrypt with it)" >&2; exit 1; }
