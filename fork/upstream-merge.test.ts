@@ -50,7 +50,7 @@ const lines = (from: number, to: number, change: Readonly<Record<number, string>
     .map((line) => `${line}\n`)
     .join("");
 
-/** FORK.md as the script reads it: the table of upstream files the fork edits. */
+/** FORK.md as the script reads it: the table of upstream files the fork edits, its columns padded as oxfmt pads them. */
 const forkMd = (edited: ReadonlyArray<string>) =>
   [
     "# The fork",
@@ -59,9 +59,9 @@ const forkMd = (edited: ReadonlyArray<string>) =>
     "",
     "One row each.",
     "",
-    "| File | Why |",
-    "| ---- | --- |",
-    ...edited.map((file) => `| \`${file}\` | the fork's |`),
+    `| ${"File".padEnd(24)} | Why                |`,
+    `| ${"-".repeat(24)} | ------------------ |`,
+    ...edited.map((file) => `| ${`\`${file}\``.padEnd(24)} | ${`the fork's ${file}`.padEnd(18)} |`),
     "",
     "## The fork's own files",
     "",
@@ -167,6 +167,23 @@ NodeTest.test(
     NodeAssert.equal(git(fork, "show", "HEAD:a.txt"), "two");
   },
 );
+
+NodeTest.test("a conflict lists every file, with what FORK.md says the fork changed in it", () => {
+  const { up, fork } = world({
+    upstream: { "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" },
+    fork: { "a.txt": "the fork's\n", "b.txt": "the fork's\n", "c.txt": "the fork's\n" },
+    // b.txt has no row: it is listed all the same, and so is what comes after it.
+    edited: ["a.txt", "c.txt"],
+    reviewed: {},
+  });
+  upstreamCommits(up, { "a.txt": "two\n", "b.txt": "two\n", "c.txt": "two\n" });
+  const stopped = merge(fork);
+  NodeAssert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
+  NodeAssert.match(
+    stopped.stdout,
+    /^conflicts:\n {2}a\.txt {2}\(in the fork: the fork's a\.txt\)\n {2}b\.txt\n {2}c\.txt {2}\(in the fork: the fork's c\.txt\)\n\nTake upstream's side/m,
+  );
+});
 
 // The fork edits one file of upstream's, as FORK.md's table says.
 const EDITS = {
