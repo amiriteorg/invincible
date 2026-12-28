@@ -89,8 +89,8 @@ export const PRIVACY_MANIFEST = {
 /** Every image the app is given is drawn by fork/mobile/icons.mjs, here (as Expo resolves it, from apps/mobile). */
 export const ICON_DIR = "../../fork/mobile/icon/";
 const icon = (name: string) => `${ICON_DIR}${name}`;
-/** The adaptive icon's ground: the tile's gradient (icons.mjs), and its middle's colour where an image can't go. */
-const ICON_GROUND = "#18191C";
+/** The adaptive icon's ground: the white tile (icons.mjs), and its colour where an image can't go. */
+const ICON_GROUND = "#FFFFFF";
 const ICON_GROUND_IMAGE = icon("android-background.png");
 const ADAPTIVE_FOREGROUND = icon("android-foreground.png");
 
@@ -122,7 +122,7 @@ function plugin(one: Plugin): Plugin {
       return SHARE_NAME[1];
     case "expo-sharing":
       return NO_GROUP ? [name, { ...options, ios: { enabled: false } }] : one;
-    // A launch is the list's own ground, as each existing app's was: nothing on it on the iPhone, the I-beam on Android.
+    // A launch is the list's own ground, as each existing app's was: nothing on it on the iPhone, the app's tile on Android.
     // Upstream's own iPhone splash (`ios`, T3's mark as its welcome's first frame) goes.
     case "expo-splash-screen": {
       const { ios: _ios, ...rest } = options ?? {};
@@ -141,7 +141,7 @@ function plugin(one: Plugin): Plugin {
         },
       ];
     }
-    // A notification's small icon is the I-beam's silhouette, in the system's colour, as the existing app's was.
+    // A notification's small icon is the monogram, in the system's colour, as the existing app's was.
     case "expo-notifications": {
       const { color: _color, ...rest } = options ?? {};
       return [name, { ...rest, icon: icon("notification.png") }];

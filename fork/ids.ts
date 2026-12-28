@@ -8,7 +8,7 @@
 export const PRODUCT = "Invincible";
 /**
  * The app's name where it is shown as the app's (the owner, 5 Dec 2026): the Mac's Dock, Finder, menus and About, window and
- * page titles, the PWA, the phone's home screen and share sheet, and the name beside the I-beam. Only shown: every id, path,
+ * page titles, the PWA, the phone's home screen and share sheet, and the name beside the monogram. Only shown: every id, path,
  * scheme, command and the Keychain item keep their names, so installs, updates and data stay where they are.
  */
 export const DISPLAY_NAME = "Invincible Wrangler";
