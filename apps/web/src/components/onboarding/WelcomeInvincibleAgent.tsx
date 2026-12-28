@@ -58,7 +58,8 @@ export function WelcomeInvincibleAgent({
   readonly needsSetUp: boolean;
   readonly primary?: boolean;
   readonly canSetUp: boolean;
-  readonly onSetUp: (instanceId: ProviderInstanceId) => void;
+  /** Has the agent checked again. The sign-in waits for it: it offers Install until the server lists it as installed. */
+  readonly onSetUp: (instanceId: ProviderInstanceId) => unknown;
   /** Its row once it needs no set-up. */
   readonly children?: ReactNode;
 }) {
@@ -87,15 +88,15 @@ export function WelcomeInvincibleAgent({
               config: { agentId: INVINCIBLE_AGENT_ID, distribution: "auto" },
             },
           });
-    setInstalling(false);
     if (result._tag === "Success") {
       const added = instanceId ?? NEW_INSTANCE_ID;
+      await onSetUp(added);
       setSigningIn(added);
-      onSetUp(added);
     } else if (!isAtomCommandInterrupted(result)) {
       const cause = squashAtomCommandFailure(result);
       setError(cause instanceof Error ? cause.message : `${NAME} could not be installed.`);
     }
+    setInstalling(false);
   };
 
   const offer = (

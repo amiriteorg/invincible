@@ -834,7 +834,7 @@ function AgentsSection({
               needsSetUp={ownState === "setUp"}
               primary={openId === null}
               canSetUp={canSetUp}
-              onSetUp={() => void refreshProviders({ environmentId, input: {} })}
+              onSetUp={(instanceId) => refreshProviders({ environmentId, input: { instanceId } })}
             >
               {own && ownState && ownState !== "setUp" ? (
                 <AgentRow provider={own} state={ownState} action={actionFor(own)} />

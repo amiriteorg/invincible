@@ -193,16 +193,23 @@ export function BotsHome({
   const withBots = new Set(
     sections.map(({ environmentId, project }) => `${environmentId}:${project}`),
   );
-  const others = projects.filter(
+  const isOff = ({ overview }: (typeof servers)[number]) => overview?.workflowsEnabled === false;
+  const withoutBots = projects.filter(
     (project) =>
       project.archivedAt == null &&
       project.isScratch !== true &&
-      servers.some(({ environmentId }) => environmentId === project.environmentId) &&
       !withBots.has(`${project.environmentId}:${project.workspaceRoot}`),
+  );
+  const others = withoutBots.filter((project) =>
+    servers.some((server) => server.environmentId === project.environmentId && !isOff(server)),
   );
   const outdated = servers.filter((server) => server.outdated);
   const failed = servers.filter((server) => server.error !== null && !server.outdated);
-  const off = servers.filter(({ overview }) => overview?.workflowsEnabled === false);
+  const off = servers.filter(
+    (server) =>
+      isOff(server) &&
+      [...withoutBots, ...work].some(({ environmentId }) => environmentId === server.environmentId),
+  );
   const showStarters = home !== undefined && (add || personal.length === 0);
 
   const addBot = async (starter: BotStarter | null) => {
@@ -413,7 +420,7 @@ export function BotsHome({
         )}
         {off.map(({ environmentId }) => (
           <div key={environmentId} className="rounded-xl border border-dashed py-6">
-            <BotsOff environmentId={environmentId} onTurnedOn={() => undefined} />
+            <BotsOff environmentId={environmentId} besideOwn onTurnedOn={() => undefined} />
           </div>
         ))}
         {outdated.length === 0 ? null : (
