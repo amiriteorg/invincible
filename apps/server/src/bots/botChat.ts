@@ -39,7 +39,7 @@ const parseAny = (json: string | undefined) =>
   json === undefined ? null : Option.getOrNull(decodeAny(json));
 
 /** What a bot's chat is told on each turn, before the project's memory. */
-export function botChatInstructions(input: {
+function botChatInstructions(input: {
   readonly name: string;
   readonly instructions: string;
   readonly memory: ReadonlyArray<string>;

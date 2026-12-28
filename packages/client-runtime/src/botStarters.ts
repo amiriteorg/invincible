@@ -37,7 +37,7 @@ export const MORNING_BRIEF_PROMPT = "@brief your morning brief, please";
 export const BRIEF_STARTER_NAME = "brief";
 
 /** The owner's own bots. Each is met in its chat, so none answers in a room or touches a repository. */
-export const PERSONAL_BOT_STARTERS: ReadonlyArray<BotStarter> = [
+const PERSONAL_BOT_STARTERS: ReadonlyArray<BotStarter> = [
   {
     name: "assistant",
     title: "Assistant",

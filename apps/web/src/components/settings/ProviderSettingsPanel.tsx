@@ -1499,7 +1499,11 @@ function ProviderInstanceRow({
             enabled={resolveProviderInstanceEnabled(instance)}
             readOnly={readOnly}
             onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
-            displayName={driverOption?.label ?? liveProvider.displayName ?? String(driver)}
+            displayName={
+              // Registry agents share one driver, whose label is the registry's.
+              (driver === "acpRegistry" ? liveProvider.displayName : driverOption?.label) ??
+              String(driver)
+            }
           />
         ) : mode === "editor" &&
           !readOnly &&

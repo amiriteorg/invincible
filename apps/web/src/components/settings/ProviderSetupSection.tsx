@@ -353,13 +353,16 @@ function ProviderSetupActions({
         }
       />
 
-      <ProviderAuthenticationSection
-        environmentId={environmentId}
-        environmentLabel={environmentLabel}
-        instanceId={instanceId}
-        provider={provider}
-        readOnly={false}
-      />
+      {/* A registry agent says how to sign in once it runs; before that there is nothing to follow. */}
+      {provider.driver === "acpRegistry" && !provider.installed ? null : (
+        <ProviderAuthenticationSection
+          environmentId={environmentId}
+          environmentLabel={environmentLabel}
+          instanceId={instanceId}
+          provider={provider}
+          readOnly={false}
+        />
+      )}
 
       {error || queryError ? (
         <div className="grid gap-2 px-3 py-3 sm:px-4">

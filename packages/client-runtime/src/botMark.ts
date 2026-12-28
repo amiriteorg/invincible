@@ -96,7 +96,7 @@ function finish(
   };
 }
 
-export const BOT_FINISHES = {
+const BOT_FINISHES = {
   opal: finish(OPAL, "chrome", "upperLeft"),
   glacier: finish(GLACIER, "satin", "upperRight"),
   ember: finish(EMBER, "satin", "upperLeft"),
