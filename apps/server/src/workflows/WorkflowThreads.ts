@@ -184,7 +184,8 @@ export const sumUsage = Effect.fn("WorkflowThreads.sumUsage")(function* (
     usage.reasoningTokens += totals.reasoningTokens;
     const tokens = totals.uncachedInputTokens + cached + written + totals.outputTokens;
     const model = turn.model ?? (reported.models?.length === 1 ? reported.models[0] : undefined);
-    const cost = model === undefined ? null : yield* price(model, totals, turn);
+    const cost =
+      reported.costUsd ?? (model === undefined ? null : yield* price(model, totals, turn));
     if (cost === null) usage.unpricedTokens += tokens;
     else usage.pricedUsd += cost;
     // Subagents' and compaction's tokens come with no model to price them by.

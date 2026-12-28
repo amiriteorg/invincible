@@ -43,7 +43,7 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useRef, useState, type ReactNode } from "react";
 import { getMessages, msg, plural, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../../i18n/messages";
 
@@ -111,6 +111,7 @@ import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
+import { AgentModelsSection } from "./AgentModelsSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
@@ -1505,14 +1506,20 @@ function ProviderInstanceRow({
           liveProvider &&
           (liveProvider.setup?.canAuthenticate ||
             (liveProvider.driver === "acpRegistry" && liveProvider.installed)) ? (
-          <ProviderAuthenticationSection
-            key={`${environmentId}:${instanceId}`}
-            environmentId={environmentId}
-            environmentLabel={environmentLabel}
-            instanceId={instanceId}
-            provider={liveProvider}
-            readOnly={readOnly}
-          />
+          <Fragment key={`${environmentId}:${instanceId}`}>
+            <ProviderAuthenticationSection
+              environmentId={environmentId}
+              environmentLabel={environmentLabel}
+              instanceId={instanceId}
+              provider={liveProvider}
+              readOnly={readOnly}
+            />
+            <AgentModelsSection
+              instance={instance}
+              readOnly={readOnly}
+              onUpdate={(next) => actions.updateInstance(instanceId, instance, next)}
+            />
+          </Fragment>
         ) : mode === "editor" &&
           !readOnly &&
           driver === "cursor" &&

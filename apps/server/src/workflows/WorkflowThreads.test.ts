@@ -151,6 +151,12 @@ it.effect(
       assert.include(unpriced, { incompleteTurns: 0, costUsd: null, pricedUsd: 30 });
       const whole = yield* WorkflowThreads.sumUsage([seen], price);
       assert.include(whole, { costUsd: 30, pricedUsd: 30 });
+      // Several models under one choice: no rate of the choice's own, so what the agent says it cost counts.
+      const routed = yield* WorkflowThreads.sumUsage(
+        [seen, turn({ model: "auto", turnTokenUsage: used(5, 1, { costUsd: 0.5 }) })],
+        price,
+      );
+      assert.include(routed, { costUsd: 30.5, pricedUsd: 30.5, unpricedTokens: 0 });
     }),
 );
 

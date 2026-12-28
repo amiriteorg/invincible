@@ -2,7 +2,6 @@
  * The price an Invincible-Agent instance is given for its model (FORK.md, 11.). The agent holds a
  * spending limit by it, and the server counts that agent's spend by it.
  */
-import type { ProviderInstanceConfig } from "./providerInstance.ts";
 import type { UsageModelPriceOverride } from "./settings.ts";
 
 export const AGENT_PRICE_VARIABLE = "INVINCIBLE_AGENT_PRICE";
@@ -20,9 +19,3 @@ export function parseAgentPrice(value: string): UsageModelPriceOverride | null {
     ...(cacheWrite === undefined ? {} : { cacheWriteCostPerMillionTokens: cacheWrite }),
   };
 }
-
-/** The price an instance was given, for whatever model it runs. */
-export const agentPriceOf = (instance: ProviderInstanceConfig | undefined) => {
-  const value = instance?.environment?.find(({ name }) => name === AGENT_PRICE_VARIABLE)?.value;
-  return typeof value === "string" ? parseAgentPrice(value) : null;
-};

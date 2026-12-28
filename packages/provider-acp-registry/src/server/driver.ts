@@ -1,4 +1,5 @@
 import {
+  agentRouteId,
   officialAcpRegistryIconUrlForAgentId,
   ProviderDriverKind,
   ProviderSetupError,
@@ -64,6 +65,7 @@ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistryAuthenticationState from "./authenticationState.ts";
 import {
+  endpointRoutes,
   endpointSignInMessage,
   signsInToEndpoint,
   withVariableChanges,
@@ -762,6 +764,23 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         processEnvironment,
       });
     const confirmedAuthentication = yield* authenticationStateFor(environment);
+    // Fork: the models Invincible-Agent has keys for. A check that starts a session with them finds it signed in, also
+    // after its owner reorders or removes them in its settings; the picker names each one's endpoint.
+    const agentRoutes = endpointRoutes(effectiveConfig, processEnvironment);
+    const withLearnedOptions = (
+      ...input: Parameters<typeof withAcpRegistryLearnedModelOptions>
+    ): ServerProvider => {
+      const provider = withAcpRegistryLearnedModelOptions(...input);
+      if (agentRoutes.length === 0) return provider;
+      const endpoints = new Map(agentRoutes.map((route) => [agentRouteId(route), route.name]));
+      return {
+        ...provider,
+        models: provider.models.map((model) => {
+          const subProvider = endpoints.get(model.slug)?.trim();
+          return subProvider ? { ...model, subProvider } : model;
+        }),
+      };
+    };
     // Refreshes rebuild the snapshot from the probe, so per-model options
     // reported by sessions and probe discovery are kept here and on disk.
     const learnedModelOptions = yield* makeAcpRegistryLearnedModelOptionsStore({
@@ -777,7 +796,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       if (reported !== undefined) {
         yield* learnedModelOptions.learn(reported.modelId, reported.options, "live");
       }
-      return withAcpRegistryLearnedModelOptions(
+      return withLearnedOptions(
         applyAcpRegistryLiveConfiguration(provider, configuration, effectiveConfig.customModels),
         yield* learnedModelOptions.get,
       );
@@ -810,7 +829,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         input.enabled &&
         input.installed &&
         input.auth.status === "unknown" &&
-        (yield* confirmedAuthentication.get)
+        ((yield* confirmedAuthentication.get) || agentRoutes.length > 0)
           ? { ...input, auth: { ...input.auth, status: "authenticated" as const } }
           : input;
       const withAcceptedFallback = Effect.fnUntraced(function* (candidate: ServerProvider) {
@@ -828,9 +847,9 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             [...accepted, ...custom],
             (cached?.provider.models ?? accepted)[0]?.supportsAudioInput === true,
           );
-          return withAcpRegistryLearnedModelOptions({ ...candidate, models }, learned);
+          return withLearnedOptions({ ...candidate, models }, learned);
         }
-        return withAcpRegistryLearnedModelOptions(candidate, learned);
+        return withLearnedOptions(candidate, learned);
       });
       if (Option.isNone(runtimeCoordinator)) {
         return yield* withAcceptedFallback(provider);

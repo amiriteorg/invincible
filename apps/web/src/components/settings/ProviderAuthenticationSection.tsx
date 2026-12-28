@@ -26,6 +26,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { ADD_MODEL } from "./AgentModelsSection";
 import { SettingsRow } from "./settingsLayout";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -333,7 +334,9 @@ export function ProviderAuthenticationSection({
                 }
               >
                 {signedIn
-                  ? gt`Change account`
+                  ? auth?.methods?.some((method) => method.adds)
+                    ? ADD_MODEL
+                    : gt`Change account`
                   : auth?.phase === "failed" || auth?.phase === "cancelled"
                     ? usesCredentials
                       ? gt`Retry connection`

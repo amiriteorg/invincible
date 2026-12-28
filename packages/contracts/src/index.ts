@@ -81,6 +81,7 @@ export * from "./projectMemory.ts";
 export * from "./turnCritic.ts";
 export * from "./yourMachines.ts";
 export * from "./agentPrice.ts";
+export * from "./agentRoutes.ts";
 export * from "./serverBuild.ts";
 export * from "./worktreeMcp.ts";
 export * from "./resourceTelemetry.ts";

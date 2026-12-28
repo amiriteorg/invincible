@@ -1717,6 +1717,15 @@ describe("AcpRegistryAdapter", () => {
       usage: { ...counted, models: ["fake-model"] },
     },
     {
+      name: "IA under smart routing, what it says the prompt cost",
+      agent: "invincible-agent",
+      launch: wrapper,
+      session: { configOptions: [modelOption("auto", ["auto", ...twoModels])] },
+      during: [],
+      replyMeta: { "invincible-agent/costUsd": 0.0125 },
+      usage: { ...counted, models: ["auto"], costUsd: 0.0125 },
+    },
+    {
       name: "GLM, its session model",
       agent: "glm-acp-agent",
       launch: { source: "local", commandPath: "glm-acp-agent", commandArgs: [] },
@@ -1806,6 +1815,7 @@ describe("AcpRegistryAdapter", () => {
               ).pipe(
                 Effect.as({
                   ...END_TURN,
+                  ...("replyMeta" in case_ ? { _meta: case_.replyMeta } : {}),
                   usage: {
                     totalTokens: 4150,
                     inputTokens: 4000,

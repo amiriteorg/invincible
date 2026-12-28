@@ -33,17 +33,23 @@ const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 
 // Answers a session it lacks a variable for as Invincible-Agent 0.7.0 does, and any with the model
 // "refused" as it does settings it can't use. It offers two models, as a check of one that offers a
-// single model waits 5 seconds for more.
-const agentSource = `
+// single model waits 5 seconds for more. With a list of models, which 0.8.0 takes, it offers those.
+const agentSource = (version: string) => `
 import { createInterface } from "node:readline";
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
-const { INVINCIBLE_AGENT_MODEL: model, INVINCIBLE_AGENT_BASE_URL: url } = process.env;
+const { INVINCIBLE_AGENT_MODEL: model, INVINCIBLE_AGENT_BASE_URL: url, INVINCIBLE_AGENT_ROUTES: list } = process.env;
+const routes = list ? JSON.parse(list).map(({ id, model }) => ({ value: id ?? model, name: model })) : null;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (id === undefined) return;
   if (method === "initialize") {
     const authMethods = [{ id: "environment", name: "Environment variables", type: "agent" }];
-    send({ id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods, agentInfo: { name: "invincible-agent", version: "0.7.0" } } });
+    send({ id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods, agentInfo: { name: "invincible-agent", version: "${version}" } } });
+  } else if (method === "session/new" && routes) {
+    send({ id, result: { sessionId: "s", configOptions: [
+      { id: "model", name: "Model", category: "model", type: "select", currentValue: "auto", options: [{ value: "auto", name: "Smart routing" }, ...routes] },
+    ] } });
+    send({ method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
   } else if (method === "session/new") {
     if (!model || model === "refused" || !url) {
       send({ id, error: { code: -32000, message: "Authentication required: it isn't set up." } });
@@ -63,7 +69,14 @@ const driverLayer = AcpRegistrySupport.layerFromHost.pipe(
     Layer.succeed(
       HttpClient.HttpClient,
       HttpClient.make((request) =>
-        Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 503 }))),
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(null, {
+              status: request.headers.authorization === "Bearer wrong-key" ? 401 : 503,
+            }),
+          ),
+        ),
       ),
     ),
   ),
@@ -83,11 +96,12 @@ const makeAgent = Effect.fnUntraced(function* (
   id: string,
   saved: NonNullable<ProviderInstanceConfig["environment"]>,
   serverEnvironment: NodeJS.ProcessEnv = {},
+  version = "0.7.0",
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const agentPath = path.join(yield* fileSystem.makeTempDirectoryScoped(), "agent.mjs");
-  yield* fileSystem.writeFileString(agentPath, `#!${process.execPath}\n${agentSource}`);
+  yield* fileSystem.writeFileString(agentPath, `#!${process.execPath}\n${agentSource(version)}`);
   yield* fileSystem.chmod(agentPath, 0o755);
   const config = decodeSettings({ agentId: INVINCIBLE_AGENT_ID, commandPath: agentPath });
   const host = yield* ProviderHost.ProviderHost;
@@ -194,6 +208,9 @@ it.layer(driverLayer, { excludeTestServices: true })("Invincible-Agent's sign-in
         "deepseek",
         "anthropic",
         "gemini",
+        "openrouter",
+        "kimi",
+        "zai",
         "openai-compatible",
       ]);
 
@@ -342,7 +359,126 @@ it.layer(driverLayer, { excludeTestServices: true })("Invincible-Agent's sign-in
         "deepseek",
         "anthropic",
         "gemini",
+        "openrouter",
+        "kimi",
+        "zai",
       ]);
+    }),
+  );
+
+  it.effect("adds each sign-in's model to those it has, on a version that takes several", () =>
+    Effect.gen(function* () {
+      const kept = { name: "NODE_OPTIONS", value: "--max-old-space-size=512", sensitive: false };
+      const agent = yield* makeAgent(
+        "invincible_several",
+        [
+          kept,
+          {
+            name: "INVINCIBLE_AGENT_BASE_URL",
+            value: "https://api.deepseek.com",
+            sensitive: false,
+          },
+          { name: "DEEPSEEK_API_KEY", value: "a-key", sensitive: true },
+          { name: "INVINCIBLE_AGENT_MODEL", value: "flash", sensitive: false },
+          { name: "INVINCIBLE_AGENT_MODELS", value: "flash, reasoner", sensitive: false },
+          { name: "INVINCIBLE_AGENT_PRICE", value: "1,2", sensitive: false },
+        ],
+        {},
+        "0.8.0",
+      );
+      const add = Effect.fnUntraced(function* (methodId: string, answers: Record<string, string>) {
+        const instance = yield* agent.build;
+        yield* (yield* openForm(agent, instance, methodId)).send(answers);
+        yield* authState(instance, ({ phase }) => phase === "succeeded");
+      });
+      const saved = () => {
+        const variables = new Map(agent.saved()?.map(({ name, value }) => [name, value]));
+        const { INVINCIBLE_AGENT_ROUTES: routes, ...others } = Object.fromEntries(variables);
+        return { routes: JSON.parse(String(routes)) as unknown, others };
+      };
+
+      const instance = yield* agent.build;
+      const { methods } = yield* authState(instance, (state) => (state.methods?.length ?? 0) > 0);
+      // An endpoint it has no model of is the likelier one to add.
+      expect(methods?.map(({ id, adds }) => [id, adds])).toEqual([
+        ["anthropic", true],
+        ["gemini", true],
+        ["openrouter", true],
+        ["kimi", true],
+        ["zai", true],
+        ["openai-compatible", true],
+        ["deepseek", true],
+      ]);
+      const form = yield* openForm(agent, instance, "openai-compatible");
+      const wrong = {
+        INVINCIBLE_AGENT_BASE_URL: "https://models.example/v1",
+        INVINCIBLE_AGENT_API_KEY: "wrong-key",
+        INVINCIBLE_AGENT_MODEL: "strong",
+        INVINCIBLE_AGENT_PRICE: "10,20",
+      };
+      expect((yield* Effect.flip(form.send(wrong))).detail).toBe(
+        "The endpoint refused this key. Check it and try again.",
+      );
+      yield* form.send({ ...wrong, INVINCIBLE_AGENT_API_KEY: "b-key" });
+      yield* authState(instance, ({ phase }) => phase === "succeeded");
+      const deepseek = {
+        baseUrl: "https://api.deepseek.com",
+        name: "DeepSeek",
+        keyEnv: "DEEPSEEK_API_KEY",
+      };
+      const [flash, reasoner] = [
+        { ...deepseek, model: "flash", price: "1,2" },
+        { ...deepseek, model: "reasoner" },
+      ];
+      const strong = {
+        name: "models.example",
+        model: "strong",
+        baseUrl: "https://models.example/v1",
+        keyEnv: "INVINCIBLE_AGENT_API_KEY",
+        price: "10,20",
+      };
+      expect(saved()).toEqual({
+        routes: [flash, reasoner, strong],
+        others: {
+          NODE_OPTIONS: kept.value,
+          DEEPSEEK_API_KEY: "a-key",
+          INVINCIBLE_AGENT_API_KEY: "b-key",
+        },
+      });
+
+      // A second key for a model it has, and another model on a key it has, dearer than one and cheaper than the other.
+      yield* add("deepseek", { DEEPSEEK_API_KEY: "c-key", INVINCIBLE_AGENT_MODEL: "flash" });
+      yield* add("deepseek", { INVINCIBLE_AGENT_MODEL: "pro", INVINCIBLE_AGENT_PRICE: "3,6" });
+      const second = {
+        ...deepseek,
+        id: "flash-2",
+        model: "flash",
+        name: "DeepSeek 2",
+        keyEnv: "DEEPSEEK_API_KEY_2",
+      };
+      expect(saved()).toEqual({
+        routes: [flash, reasoner, { ...deepseek, model: "pro", price: "3,6" }, strong, second],
+        others: {
+          NODE_OPTIONS: kept.value,
+          DEEPSEEK_API_KEY: "a-key",
+          INVINCIBLE_AGENT_API_KEY: "b-key",
+          DEEPSEEK_API_KEY_2: "c-key",
+        },
+      });
+
+      const signedIn = yield* agent.build;
+      const ready = yield* checked(signedIn, ({ models }) => models.length > 2);
+      expect(ready.auth.status).toBe("authenticated");
+      expect(ready.models.map(({ slug, subProvider }) => [slug, subProvider])).toEqual([
+        ["auto", undefined],
+        ["flash", "DeepSeek"],
+        ["reasoner", "DeepSeek"],
+        ["pro", "DeepSeek"],
+        ["strong", "models.example"],
+        ["flash-2", "DeepSeek 2"],
+      ]);
+      yield* signedIn.auth!.logout!(Effect.void);
+      expect(agent.saved()).toEqual([kept]);
     }),
   );
 });

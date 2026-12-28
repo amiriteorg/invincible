@@ -851,8 +851,31 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
         );
     };
 
+  // Asks for the endpoint's list of models, which costs nothing. Only a plain refusal counts: some have no such list,
+  // and a key may be kept from it.
+  const endpointRefusesKey = Effect.fn("InvincibleAgent.endpointRefusesKey")(
+    function* (baseUrl: string, key: string) {
+      const base = baseUrl.replace(/\/+$/u, "");
+      const request = /anthropic/iu.test(base)
+        ? HttpClientRequest.get(`${base}/v1/models`).pipe(
+            HttpClientRequest.setHeaders({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
+          )
+        : // OpenRouter lists its models to anyone.
+          HttpClientRequest.get(
+            `${base}/${base.includes("openrouter.ai/") ? "key" : "models"}`,
+          ).pipe(HttpClientRequest.bearerToken(key));
+      const { status } = yield* httpClient.execute(request);
+      // Google's answers a wrong key with 400.
+      return status === 401 || (status === 400 && base.includes("googleapis.com/"));
+    },
+    Effect.scoped,
+    Effect.timeout("10 seconds"),
+    Effect.orElseSucceed(() => false),
+  );
+
   return {
     ...catalog,
+    endpointRefusesKey,
     search,
     prepare,
     inspect,

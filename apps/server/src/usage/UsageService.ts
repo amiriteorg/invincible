@@ -1,7 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure usage summary builder.
 import * as NodeCrypto from "node:crypto";
 import {
-  agentPriceOf,
+  agentModelOf,
   defaultInstanceIdForDriver,
   providerInstanceConfigEnabledFlag,
   type ProviderInstanceConfig,
@@ -336,7 +336,7 @@ export class UsageService extends Context.Service<
     readonly refreshRates: Effect.Effect<UsagePricing>;
     /**
      * Tokens priced by their model, as this page prices a transcript's; null where no rate is known.
-     * The agent that used them may have been given a price of its own (`agentPriceOf`).
+     * The agent that used them may have been given a price of its own (`agentModelOf`).
      */
     readonly priceTokens: (input: {
       readonly model: string;
@@ -738,18 +738,20 @@ export const make = Effect.gen(function* () {
     readonly instanceId?: ProviderInstanceId | undefined;
   }) {
     yield* ensureRates(false);
-    yield* refreshForUnlistedModels(new Set([input.model]));
     // Without the settings, an override can't be told from the table: no price rather than a wrong one.
     const settings = yield* Effect.option(settingsService.getSettings);
     if (Option.isNone(settings)) return null;
     const { providerInstances, usagePriceOverrides } = settings.value;
-    const own =
-      input.instanceId === undefined ? null : agentPriceOf(providerInstances[input.instanceId]);
+    const { model, price: own } = agentModelOf(
+      input.instanceId === undefined ? undefined : providerInstances[input.instanceId],
+      input.model,
+    );
+    yield* refreshForUnlistedModels(new Set([model]));
     const priced = priceUsage(
       rates,
-      { model: input.model, totals: input.totals, speed: "standard", reportedCostUsd: null },
+      { model, totals: input.totals, speed: "standard", reportedCostUsd: null },
       createOverrideRateTable(
-        own === null ? usagePriceOverrides : { ...usagePriceOverrides, [input.model]: own },
+        own === null ? usagePriceOverrides : { ...usagePriceOverrides, [model]: own },
       ),
     );
     return priced.costSource === "unpriced" ? null : priced.costUsd;

@@ -1,4 +1,8 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  invincibleAgentFirst,
+  isInvincibleAgentIcon,
+} from "@t3tools/client-runtime/invincible-agent";
 import { useMessages, T, useGT, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import {
@@ -41,6 +45,7 @@ import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
 import { CLAUDE_DRIVER } from "./claude-accounts";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { KeysEntryRow } from "./keys/KeysEntryRow";
+import { ADD_MODEL } from "../../fork/AgentModelsSection";
 import { CopyDeviceCodeRow } from "../../fork/CopyDeviceCodeRow";
 import { needsInlineProviderInstall } from "../../fork/providerInstall";
 import { ProviderInstallRow } from "../../fork/ProviderInstallRow";
@@ -154,8 +159,11 @@ function managedProviders(
   environment: SettingsTarget,
   providersByEnvironment: ReadonlyMap<string, ReadonlyArray<ServerProvider>>,
 ) {
-  return (providersByEnvironment.get(environment.environmentId) ?? []).filter((provider) =>
-    isManagedDriverAllowed(environment.serverConfig.managedPolicy, provider.driver),
+  return invincibleAgentFirst(
+    (providersByEnvironment.get(environment.environmentId) ?? []).filter((provider) =>
+      isManagedDriverAllowed(environment.serverConfig.managedPolicy, provider.driver),
+    ),
+    (provider) => isInvincibleAgentIcon(provider.iconUrl),
   );
 }
 
@@ -371,7 +379,7 @@ function ProviderAccount({
       ? [
           {
             id: "change",
-            title: gt`Change account`,
+            title: methods.some((method) => method.adds) ? ADD_MODEL : gt`Change account`,
             image: "person.crop.circle",
             attributes: { disabled: signInDisabled },
             ...(methodActions.length > 1
