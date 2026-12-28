@@ -1,6 +1,8 @@
 import type {
   BackgroundScope,
   ChatAttachment,
+  ProviderInstanceConfig,
+  ProviderInstanceId,
   ServerSettings,
   ServerSettingsError,
 } from "@t3tools/contracts";
@@ -43,6 +45,11 @@ export class ProviderHost extends Context.Service<
       readonly changes: Stream.Stream<ServerSettings>;
       /** Changes buffered from the moment the scoped subscription is acquired. */
       readonly subscribe: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+      /** Saves one instance's settings as `update` returns them; the server then rebuilds it. */
+      readonly updateInstance?: (
+        instanceId: ProviderInstanceId,
+        update: (instance: ProviderInstanceConfig) => ProviderInstanceConfig,
+      ) => Effect.Effect<void, ServerSettingsError>;
     };
     readonly shouldRunBackgroundWork: (scope: BackgroundScope) => Effect.Effect<boolean>;
     /** Completes once server startup finishes; first provider checks wait for it. */

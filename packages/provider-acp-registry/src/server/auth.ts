@@ -24,6 +24,12 @@ import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+import {
+  ENDPOINT_SIGN_OUT,
+  endpointSignInMethods,
+  signInToEndpoint,
+  type VariableChange,
+} from "./invincibleAgentSignIn.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
@@ -101,6 +107,14 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   readonly cwd: string;
   readonly environment: NodeJS.ProcessEnv;
   readonly onChanged: (authenticated: boolean) => Effect.Effect<void>;
+  /**
+   * Saves the variables Invincible-Agent's sign-in asked for, or its sign-out clears, as this
+   * instance's own, and says whether they changed: the server then replaces this instance.
+   */
+  readonly saveVariables?: (
+    changes: ReadonlyArray<VariableChange>,
+    signedIn: boolean,
+  ) => Effect.Effect<boolean, ProviderSetupError>;
   readonly makeRuntime?: (
     spawn: AcpSessionRuntime.AcpSpawnInput,
   ) => Effect.Effect<Runtime, ProviderSetupError, Scope.Scope>;
@@ -114,6 +128,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   );
   const agentKey =
     options.settings.source === "local" ? `local:${options.instanceId}` : options.settings.agentId;
+  const endpoints = options.saveVariables && endpointSignInMethods(options.settings);
   const failure = (operation: string, detail: string, cause?: unknown) =>
     new ProviderSetupError({
       instanceId: options.instanceId,
@@ -128,13 +143,15 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       try: module,
       catch: (cause) => failure(operation, "Could not load the ACP runtime.", cause),
     });
-  const resolve = catalog
-    .resolve(options.settings, options.cwd, options.environment)
-    .pipe(
-      Effect.mapError((cause) =>
-        failure("start", "Could not prepare the selected ACP agent.", cause),
-      ),
-    );
+  const resolveWith = (environment: NodeJS.ProcessEnv) =>
+    catalog
+      .resolve(options.settings, options.cwd, environment)
+      .pipe(
+        Effect.mapError((cause) =>
+          failure("start", "Could not prepare the selected ACP agent.", cause),
+        ),
+      );
+  const resolve = resolveWith(options.environment);
   const makeRuntime =
     options.makeRuntime ??
     ((spawn) =>
@@ -185,6 +202,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         );
       if (inspected.status !== "ready")
         return yield* failure("methods", "Prepare this ACP agent before signing in.");
+      if (endpoints) return endpoints;
       // Path overrides can change in place; cache discovery only for registry versions.
       if (inspected.version !== null && knownMethods?.version === inspected.version)
         return knownMethods.methods;
@@ -321,12 +339,48 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       });
   });
 
+  const inForeground = <A, E, R>(startup: Effect.Effect<A, E, R>) =>
+    Option.isSome(coordinator)
+      ? coordinator.value.withForegroundStartup(agentKey, startup)
+      : startup;
+
   const authenticate = Effect.fn("AcpRegistryAuth.authenticate")(function* (
     methodId: string,
     context: ProviderAuthFlow.ProviderAuthFlowContext,
   ) {
     if (!options.settings.enabled)
       return yield* failure("start", "Enable this provider before signing in.");
+    const { saveVariables } = options;
+    const changes =
+      saveVariables &&
+      (yield* signInToEndpoint({
+        settings: options.settings,
+        methodId,
+        environment: options.environment,
+        context,
+        refuse: (detail) => failure("respond", detail),
+        start: (environment) =>
+          inForeground(
+            Effect.scoped(
+              Effect.gen(function* () {
+                const resolved = yield* resolveWith(environment);
+                const runtime = yield* makeRuntime(resolved.spawn);
+                yield* runtime
+                  .start()
+                  .pipe(
+                    Effect.mapError((cause) =>
+                      failure("verify", "The agent could not start with these settings.", cause),
+                    ),
+                  );
+              }),
+            ),
+          ),
+      }));
+    if (changes) {
+      // The instance that takes this one's place reads the sign-in saved with its variables.
+      if (!(yield* saveVariables(changes, true))) yield* options.onChanged(true);
+      return;
+    }
     const login = Effect.scoped(
       Effect.gen(function* () {
         const { normalizeAcpRegistryWebUrl } = yield* load("start", () => import("./probe.ts"));
@@ -415,9 +469,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         }
       }),
     );
-    yield* Option.isSome(coordinator)
-      ? coordinator.value.withForegroundStartup(agentKey, login)
-      : login;
+    yield* inForeground(login);
     yield* options.onChanged(true);
   });
   const logout = Effect.scoped(
@@ -441,15 +493,25 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         Effect.fail(failure("logout", "The ACP agent did not finish signing out in time.")),
     }),
   );
-  const signOut = (
-    Option.isSome(coordinator) ? coordinator.value.withForegroundStartup(agentKey, logout) : logout
-  ).pipe(Effect.andThen(options.onChanged(false)));
+  const signOut =
+    endpoints && options.saveVariables
+      ? options
+          .saveVariables(ENDPOINT_SIGN_OUT, false)
+          .pipe(Effect.flatMap((saved) => (saved ? Effect.void : options.onChanged(false))))
+      : inForeground(logout).pipe(Effect.andThen(options.onChanged(false)));
+  const { authMethodId } = options.settings;
   return yield* ProviderAuthFlow.make({
     instanceId: options.instanceId,
     // ACP omits credential scope; assume an agent's instances share credentials in this environment.
-    credentialBinding: { owner: "provider", key: `acp:${agentKey}` },
+    // An endpoint's key is its instance's own, so signing in to one leaves the others at work.
+    credentialBinding: {
+      owner: "provider",
+      key: endpoints ? `acp:${agentKey}:${options.instanceId}` : `acp:${agentKey}`,
+    },
     methods,
-    ...(options.settings.authMethodId ? { defaultMethodId: options.settings.authMethodId } : {}),
+    ...(authMethodId && (!endpoints || endpoints.some(({ id }) => id === authMethodId))
+      ? { defaultMethodId: authMethodId }
+      : {}),
     authenticate,
     logout: signOut,
     describeFailure,

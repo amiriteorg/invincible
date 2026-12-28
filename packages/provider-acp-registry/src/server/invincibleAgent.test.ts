@@ -442,38 +442,21 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("asks for a model, and for npm while the server has none to build it with", () =>
+  it.effect("is installed before its model is chosen, but asks for npm to build it with", () =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain();
-      const serverWithoutNpm = { ...toolchain.environment, PATH: toolchain.nodeOnly };
-      yield* Effect.gen(function* () {
-        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
-        const unconfigured = yield* Effect.flip(catalog.inspect(settings()));
-        expect(unconfigured.reason).toBe("agent_not_configured");
-        // The variables Invincible-Agent reads (0.2.0 to 0.7.0): its model, and one key per kind of endpoint.
-        for (const variable of [
-          "INVINCIBLE_AGENT_MODEL",
-          "DEEPSEEK_API_KEY",
-          "ANTHROPIC_API_KEY",
-          "GEMINI_API_KEY",
-          "INVINCIBLE_AGENT_API_KEY",
-          "INVINCIBLE_AGENT_BASE_URL",
-        ]) {
-          expect(unconfigured.detail).toContain(variable);
-        }
-        const unstarted = yield* Effect.flip(
-          catalog.resolve(settings(), "/workspace").pipe(Effect.scoped),
-        );
-        expect(unstarted.reason).toBe("agent_not_configured");
-
-        const configured = { ...serverWithoutNpm, INVINCIBLE_AGENT_MODEL: "m" };
-        expect(yield* catalog.inspect(settings(), configured)).toMatchObject({
-          status: "missing_runner",
-          agentId: INVINCIBLE_AGENT_ID,
-          runner: "npm",
-        });
-        expect(yield* toolchain.npmCalls).toHaveLength(0);
-      }).pipe(Effect.provide(catalogLayer(serverWithoutNpm)));
+      const inspect = (environment: NodeJS.ProcessEnv) =>
+        Effect.gen(function* () {
+          const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+          return yield* catalog.inspect(settings());
+        }).pipe(Effect.provide(catalogLayer(environment)));
+      expect(yield* inspect(toolchain.environment)).toMatchObject({ status: "ready" });
+      expect(yield* inspect({ ...toolchain.environment, PATH: toolchain.nodeOnly })).toMatchObject({
+        status: "missing_runner",
+        agentId: INVINCIBLE_AGENT_ID,
+        runner: "npm",
+      });
+      expect(yield* toolchain.npmCalls).toHaveLength(0);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

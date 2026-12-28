@@ -69,7 +69,6 @@ const NAME = "Invincible-Agent";
 const AUTHORS = ["amiriteorg"];
 const DESCRIPTION =
   "Invincible's own coding agent: it plans, edits, runs and checks its work until the task is done. API keys only, on any OpenAI- or Anthropic-compatible endpoint.";
-const MODEL_VARIABLE = "INVINCIBLE_AGENT_MODEL";
 const INSTALL_TIMEOUT = "20 minutes";
 const VERSION_TIMEOUT = "30 seconds";
 const INITIALIZE_TIMEOUT = "30 seconds";
@@ -162,7 +161,7 @@ function matches(query: string): boolean {
     .every((term) => text.includes(term));
 }
 
-const isInvincibleAgent = (settings: AcpRegistrySettings) =>
+export const isInvincibleAgent = (settings: AcpRegistrySettings) =>
   settings.source !== "local" && settings.agentId.trim() === INVINCIBLE_AGENT_ID;
 
 /** What the driver takes from the catalog for an agent whose version the catalog manages. */
@@ -216,16 +215,6 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
 
   const resolveExecutable = (command: string, environment: NodeJS.ProcessEnv) =>
     Effect.promise(async () => executableResolver(command, platform, environment));
-
-  const requireModel = (environment: NodeJS.ProcessEnv) =>
-    environment[MODEL_VARIABLE]?.trim()
-      ? Effect.void
-      : Effect.fail(
-          fail(
-            "agent_not_configured",
-            `Invincible-Agent needs a model: set ${MODEL_VARIABLE} in this agent's environment variables. Add its endpoint's API key as a secret: DEEPSEEK_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY, or INVINCIBLE_AGENT_API_KEY with INVINCIBLE_AGENT_BASE_URL for any OpenAI-compatible endpoint.`,
-          ),
-        );
 
   // npm installs it: an agent whose settings choose another distribution never runs, nor installs.
   const requireNpx = (settings: AcpRegistrySettings) =>
@@ -711,7 +700,6 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     if (!isInvincibleAgent(settings)) return yield* catalog.inspect(settings, environment);
     yield* requireNpx(settings);
     const env = environment ?? hostEnvironment;
-    yield* requireModel(env);
     const override = settings.commandPath.trim();
     const release = yield* running;
     // The settings' executable override runs in place of the installed copy, as for any agent.
@@ -756,7 +744,6 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     if (!isInvincibleAgent(settings)) return yield* catalog.resolve(settings, cwd, environment);
     yield* requireNpx(settings);
     const env = environment ?? hostEnvironment;
-    yield* requireModel(env);
     const override = settings.commandPath.trim();
     // The session holds the version it starts on, so no update's clean-up removes it under it. The
     // wait for the permit stays interruptible: only choosing and leasing are, beneath it.
