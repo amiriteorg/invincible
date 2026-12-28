@@ -46,16 +46,28 @@ const REGISTRY_SEARCH_DEBOUNCE_MS = 300;
 
 export function SettingsAgentNewRouteScreen({
   route,
-}: StaticScreenProps<{ readonly environmentId: EnvironmentId }>) {
-  return <AddAgent key={route.params.environmentId} environmentId={route.params.environmentId} />;
+}: StaticScreenProps<{ readonly environmentId: EnvironmentId; readonly query?: string }>) {
+  return (
+    <AddAgent
+      key={route.params.environmentId}
+      environmentId={route.params.environmentId}
+      initialQuery={route.params.query ?? ""}
+    />
+  );
 }
 
 /** First what to add (a built-in agent, or one found in the ACP Registry), then its name. */
-function AddAgent({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function AddAgent({
+  environmentId,
+  initialQuery,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly initialQuery: string;
+}) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const { environment, canManage } = useAgentServer(environmentId);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [chosen, setChosen] = useState<{ readonly kind: AgentKind; readonly name: string } | null>(
     null,
   );

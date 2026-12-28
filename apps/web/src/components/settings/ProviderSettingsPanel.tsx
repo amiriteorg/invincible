@@ -18,9 +18,11 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { invincibleAgentFirst, isInvincibleAgent } from "@t3tools/client-runtime/invincible-agent";
 import {
   defaultInstanceIdForDriver,
   type EnvironmentId,
+  isManagedDriverAllowed,
   type AcpRegistryUrlAuthAction,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
@@ -85,6 +87,7 @@ import {
   isProviderUpdateActive,
   type ProviderSettingsUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
+import { WelcomeInvincibleAgent } from "../onboarding/WelcomeInvincibleAgent";
 import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
 import { Button } from "../ui/button";
 import {
@@ -560,6 +563,7 @@ function AccessGatedProviderSettings({
   );
 }
 
+const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
 const NO_PROJECT_IDS: readonly ProjectId[] = [];
 const NO_FAVORITES: UnifiedSettings["favorites"] = [];
 
@@ -768,7 +772,7 @@ export function EnvironmentProviderSettings({
     instancesByDriver.set(driver, list);
   }
 
-  const rows: InstanceRow[] = [];
+  const driverRows: InstanceRow[] = [];
   const visibleDriverKinds = new Set<ProviderDriverKind>(
     visibleProviderSettings.map((providerSettings) => providerSettings.provider),
   );
@@ -791,7 +795,7 @@ export function EnvironmentProviderSettings({
         resolveProviderInstanceEnabled(explicitInstance ?? { driver }) ||
         defaultInstanceId === targetInstanceId)
     ) {
-      rows.push({
+      driverRows.push({
         instanceId: defaultInstanceId,
         explicitInstance,
         driver,
@@ -801,7 +805,7 @@ export function EnvironmentProviderSettings({
     }
     for (const [id, instance] of instancesByDriver.get(providerSettings.provider) ?? []) {
       if (id === defaultInstanceId) continue;
-      rows.push({
+      driverRows.push({
         instanceId: id,
         explicitInstance: instance,
         driver: instance.driver,
@@ -812,7 +816,7 @@ export function EnvironmentProviderSettings({
   for (const [driver, list] of instancesByDriver) {
     if (visibleDriverKinds.has(driver)) continue;
     for (const [id, instance] of list) {
-      rows.push({
+      driverRows.push({
         instanceId: id,
         explicitInstance: instance,
         driver: instance.driver,
@@ -820,6 +824,7 @@ export function EnvironmentProviderSettings({
       });
     }
   }
+  const rows = invincibleAgentFirst(driverRows, (row) => isInvincibleAgent(row.explicitInstance));
 
   const targetInstanceMissing =
     targetInstanceId !== undefined &&
@@ -1128,6 +1133,20 @@ export function EnvironmentProviderSettings({
               className="@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1"
             >
               <div className="divide-y divide-border/50">
+                {canAddProvider && isManagedDriverAllowed(managedPolicy, ACP_REGISTRY_DRIVER) ? (
+                  <div className="px-3 py-1.5 empty:hidden sm:px-4">
+                    <WelcomeInvincibleAgent
+                      environmentId={environmentId}
+                      environmentLabel={environmentLabel}
+                      instances={settings.providerInstances}
+                      canSetUp={canManageProviders}
+                      onCreated={(instanceId) => {
+                        setSelectedInstanceId(instanceId);
+                        refreshProviders();
+                      }}
+                    />
+                  </div>
+                ) : null}
                 {rows.map((row) => renderProviderInstance(row, "list"))}
                 {canAddProvider ? (
                   <button

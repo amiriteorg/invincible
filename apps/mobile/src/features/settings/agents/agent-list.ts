@@ -1,4 +1,5 @@
 import { mSource, msg } from "gt-react-native";
+import { invincibleAgentFirst, isInvincibleAgent } from "@t3tools/client-runtime/invincible-agent";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import {
   deriveAvailableInstanceId,
@@ -118,7 +119,7 @@ export function agentRows(input: {
       });
     }
   }
-  return rows;
+  return invincibleAgentFirst(rows, (row) => isInvincibleAgent(row.instance));
 }
 
 export function agentName(row: Pick<AgentRow, "driver" | "instance" | "provider">): string {
@@ -291,6 +292,14 @@ function isAddedRegistryAgent(providerInstances: ProviderInstances, agentId: str
       configString(instance.config, "agentId") === agentId,
   );
 }
+
+/** Whether to offer the app's own agent first in the list: allowed here, and not added yet. */
+export const offersInvincibleAgent = (
+  providerInstances: ProviderInstances,
+  policy: ManagedPolicySummary | undefined,
+) =>
+  isManagedDriverAllowed(policy, ACP_REGISTRY_DRIVER) &&
+  !isAddedRegistryAgent(providerInstances, "invincible-agent");
 
 /** Registry results less the agents built in here, each marked if this server has it already. */
 export function registryAgentChoices(

@@ -100,6 +100,10 @@
       "types": "./src/threadCompare.ts",
       "default": "./src/threadCompare.ts"
     },
+    "./invincible-agent": {
+      "types": "./src/invincibleAgent.ts",
+      "default": "./src/invincibleAgent.ts"
+    },
     "./bot-room": {
       "types": "./src/botRoom.ts",
       "default": "./src/botRoom.ts"

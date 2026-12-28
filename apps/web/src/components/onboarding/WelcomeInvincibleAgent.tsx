@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English, outside upstream's catalogs (fork/AGENTS.md) */
-// Invincible-Agent on the first-run page: one button installs it and asks for its API key. Otherwise it is one of forty
-// names in the ACP Registry's list, where nobody new to the app would look for the app's own agent.
+// Invincible-Agent on the first-run page and first in Settings -> Agents, until it is added: one button installs it and
+// asks for its API key. Otherwise it is one of forty names in the ACP Registry's list, where nobody would look for the
+// app's own agent.
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -41,7 +42,7 @@ export function WelcomeInvincibleAgent({
   readonly environmentLabel: string;
   readonly instances: Readonly<Record<string, ProviderInstanceConfig>>;
   readonly canSetUp: boolean;
-  readonly onCreated: () => void;
+  readonly onCreated: (instanceId: ProviderInstanceId) => void;
 }) {
   const prepare = useAtomCommand(serverEnvironment.prepareAcpRegistryAgent, {
     reportFailure: false,
@@ -71,7 +72,7 @@ export function WelcomeInvincibleAgent({
     setInstalling(false);
     if (result._tag === "Success") {
       setSigningIn(true);
-      onCreated();
+      onCreated(INSTANCE_ID);
     } else if (!isAtomCommandInterrupted(result)) {
       const cause = squashAtomCommandFailure(result);
       setError(cause instanceof Error ? cause.message : `${NAME} could not be installed.`);
