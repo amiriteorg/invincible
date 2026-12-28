@@ -1,11 +1,11 @@
 import { useNavigation } from "@react-navigation/native";
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import { INVINCIBLE_AGENT_ID } from "@t3tools/client-runtime/invincible-agent";
+import { officialAcpRegistryIconUrlForAgentId, type ProviderInstanceId } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
 import { ProviderIcon } from "../../../components/ProviderIcon";
-import { T3Wordmark } from "../../../components/T3Wordmark";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { serverEnvironment } from "../../../state/server";
@@ -76,7 +76,13 @@ export function AgentRows({ environment }: { readonly environment: SettingsTarge
       {offersOwn ? (
         // Fork: one of forty names in the registry's list, where nobody would look for the app's own agent.
         <ListActionRow
-          leading={<T3Wordmark height={16} colorClassName="accent-foreground" />}
+          leading={
+            <ProviderIcon
+              provider="acpRegistry"
+              iconUrl={officialAcpRegistryIconUrlForAgentId(INVINCIBLE_AGENT_ID)}
+              size={18}
+            />
+          }
           label={INVINCIBLE_AGENT}
           description={INVINCIBLE_AGENT_KEY}
           detail={INVINCIBLE_AGENT_SET_UP}

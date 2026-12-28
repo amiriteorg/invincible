@@ -9,6 +9,7 @@ import {
   ACP_REGISTRY_SEARCH_QUERY_MAX_LENGTH,
   AuthProvidersManageScope,
   isManagedDriverAllowed,
+  officialAcpRegistryIconUrlForAgentId,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react-native";
@@ -207,7 +208,11 @@ function ChooseAgent({
               >
                 <ListActionRow
                   leading={
-                    <ProviderIcon provider={ACP_REGISTRY_DRIVER} iconUrl={agent.icon} size={20} />
+                    <ProviderIcon
+                      provider={ACP_REGISTRY_DRIVER}
+                      iconUrl={agent.icon ?? officialAcpRegistryIconUrlForAgentId(agent.id)}
+                      size={20}
+                    />
                   }
                   label={agent.name}
                   description={agent.description || undefined}
@@ -325,7 +330,11 @@ function NameAgent({
       <View className="flex-row items-center gap-3 p-4">
         <ProviderIcon
           provider={driver}
-          iconUrl={kind.type === "registry" ? kind.agent.icon : undefined}
+          iconUrl={
+            kind.type === "registry"
+              ? (kind.agent.icon ?? officialAcpRegistryIconUrlForAgentId(kind.agent.id))
+              : undefined
+          }
           size={22}
         />
         <View className="min-w-0 flex-1 gap-0.5">

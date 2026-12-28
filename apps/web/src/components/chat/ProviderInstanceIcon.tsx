@@ -8,6 +8,11 @@ import {
   providerInstanceTabMetrics,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 
+import { I_BEAM_PATH, I_BEAM_VIEW_BOX } from "@t3tools/client-runtime/bot-mark";
+import {
+  INVINCIBLE_AGENT_ID,
+  isInvincibleAgentIcon,
+} from "@t3tools/client-runtime/invincible-agent";
 import { ProviderDriverKind } from "@t3tools/contracts";
 import {
   AnthropicIcon,
@@ -21,15 +26,12 @@ import {
 
 import { cn } from "~/lib/utils";
 import { providerClients } from "../settings/providerDriverMeta";
-import { T3Wordmark } from "../T3Wordmark";
 import { ProviderPackageIcon } from "./ProviderPackageIcon";
 import {
   AcpRegistryAgentIcon,
   officialAcpRegistryIconUrlForAgentId,
   resolveOfficialAcpRegistryIconUrl,
 } from "../settings/AcpRegistryIcon";
-
-const INVINCIBLE_AGENT_ID = "invincible-agent";
 
 const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
   [ProviderDriverKind.make("codex")]: OpenAI,
@@ -187,9 +189,17 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       style={accentStyle}
       data-provider-accent-color={accentColor}
     >
-      {isAcpRegistry && props.acpRegistryAgentId === INVINCIBLE_AGENT_ID ? (
-        // Fork: the app's own agent wears the app's own mark.
-        <T3Wordmark className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
+      {isAcpRegistry &&
+      (props.acpRegistryAgentId === INVINCIBLE_AGENT_ID ||
+        isInvincibleAgentIcon(acpRegistryIconUrl)) ? (
+        // Fork: the app's own agent wears a plain I-beam, black or white as Codex's mark is.
+        <svg
+          aria-hidden
+          className={cn("size-5 shrink-0", iconClassName, "text-black dark:text-white")}
+          viewBox={I_BEAM_VIEW_BOX}
+        >
+          <path d={I_BEAM_PATH} fill="currentColor" />
+        </svg>
       ) : isAcpRegistry ? (
         <AcpRegistryAgentIcon
           className={cn("size-5 rounded-none bg-transparent", iconClassName)}
