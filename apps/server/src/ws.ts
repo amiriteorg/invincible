@@ -4079,6 +4079,9 @@ const layerWsRpc = (
           [WS_METHODS.botsSet]: (input) => bots.set(input),
           [WS_METHODS.botsDelete]: (input) => bots.delete(input),
           [WS_METHODS.botsOpenRoom]: (input) => bots.openRoom(input),
+          [WS_METHODS.botsOpenChat]: (input) => bots.openChat(input),
+          [WS_METHODS.botsOpenHome]: () => bots.openHome,
+          [WS_METHODS.botsOverview]: () => bots.overview,
           [WS_METHODS.botsSend]: (input) => bots.send(input),
           // Fork: the owner's memory (apps/server/src/fork/botMemory.ts).
           [WS_METHODS.botsMemoryList]: (input) => bots.memoryList(input),

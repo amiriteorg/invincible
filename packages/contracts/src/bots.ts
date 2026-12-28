@@ -256,6 +256,53 @@ export const BotsOpenRoomResult = Schema.Struct({
 });
 export type BotsOpenRoomResult = typeof BotsOpenRoomResult.Type;
 
+/** The bot's own chat: an ordinary thread that carries its instructions and memory on every turn. */
+export const BotsOpenChatInput = Schema.Struct({ project: BotProjectPath, name: BotName });
+export type BotsOpenChatInput = typeof BotsOpenChatInput.Type;
+
+export const BotsOpenChatResult = Schema.Struct({ threadId: Schema.String });
+export type BotsOpenChatResult = typeof BotsOpenChatResult.Type;
+
+/** The project personal bots live in, made the first time it is asked for. */
+export const BotsOpenHomeInput = Schema.Struct({});
+export type BotsOpenHomeInput = typeof BotsOpenHomeInput.Type;
+
+export const BotsOpenHomeResult = Schema.Struct({ project: BotProjectPath });
+export type BotsOpenHomeResult = typeof BotsOpenHomeResult.Type;
+
+export const BotOverviewItem = Schema.Struct({
+  name: Schema.String,
+  /** Null for a record that no longer reads, which `bots.list` explains. */
+  agent: Schema.NullOr(BotAgent),
+  /** The first sentence of its instructions, for a list to say what it is for. */
+  about: Schema.String,
+  dayReached: Schema.Boolean,
+  activeRuns: Schema.Array(BotActiveRun),
+  chatThreadId: Schema.NullOr(Schema.String),
+});
+export type BotOverviewItem = typeof BotOverviewItem.Type;
+
+export const BotOverviewProject = Schema.Struct({
+  project: Schema.String,
+  projectId: Schema.String,
+  title: Schema.String,
+  /** The project `bots.openHome` made, whose bots are the owner's own rather than a repository's. */
+  personal: Schema.Boolean,
+  room: Schema.NullOr(BotRoom),
+  bots: Schema.Array(BotOverviewItem),
+});
+export type BotOverviewProject = typeof BotOverviewProject.Type;
+
+export const BotsOverviewInput = Schema.Struct({});
+export type BotsOverviewInput = typeof BotsOverviewInput.Type;
+
+/** Every bot on the server by project, the personal one first; a project with neither bot nor room is left out. */
+export const BotsOverviewResult = Schema.Struct({
+  workflowsEnabled: Schema.Boolean,
+  projects: Schema.Array(BotOverviewProject),
+});
+export type BotsOverviewResult = typeof BotsOverviewResult.Type;
+
 export const BotRoomMessageText = Schema.String.check(
   Schema.makeFilter(
     (value) =>

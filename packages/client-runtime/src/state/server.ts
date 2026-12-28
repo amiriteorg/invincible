@@ -299,6 +299,15 @@ export interface WorkflowRunAboutRow {
   readonly node: WorkflowRunNode;
 }
 
+/** Fork: how many changes to a server's bots this client made, so lists of them read again. */
+const botChangesAtom = Atom.family((_environmentId: EnvironmentId) =>
+  Atom.make(0).pipe(Atom.keepAlive),
+);
+const noteBotChange = (
+  target: { readonly environmentId: EnvironmentId },
+  registry: AtomRegistry.AtomRegistry,
+) => Effect.sync(() => registry.update(botChangesAtom(target.environmentId), (count) => count + 1));
+
 export const serverUpdateStateAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make<ServerUpdateState>(IDLE_SERVER_UPDATE_STATE).pipe(
     // An update keeps running after the screen showing it closes.
@@ -1752,6 +1761,18 @@ export function createServerEnvironmentAtoms<R, E>(
         });
       },
     }),
+    // Fork: every bot on the server, for the Bots side's sidebar and the phone's Bots tab.
+    botsOverview: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:overview",
+      tag: WS_METHODS.botsOverview,
+      refreshTrigger: ({ environmentId }) => {
+        const snapshot = liveWorkflowSnapshot(environmentId);
+        return Atom.make((get) => {
+          const live = snapshot(get);
+          return `${get(botChangesAtom(environmentId))}:${live === undefined ? "" : botsListRefreshSignature(live)}`;
+        });
+      },
+    }),
     // Fork: the machines this server links to, which the bot forms offer as places a bot runs (fork/workflows/BOTS.md).
     yourMachines: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:fork:your-machines",
@@ -2201,6 +2222,7 @@ export function createServerEnvironmentAtoms<R, E>(
     setBot: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:set",
       tag: WS_METHODS.botsSet,
+      onSuccess: noteBotChange,
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
@@ -2209,6 +2231,7 @@ export function createServerEnvironmentAtoms<R, E>(
     deleteBot: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:delete",
       tag: WS_METHODS.botsDelete,
+      onSuccess: noteBotChange,
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
@@ -2217,10 +2240,26 @@ export function createServerEnvironmentAtoms<R, E>(
     openBotRoom: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:open-room",
       tag: WS_METHODS.botsOpenRoom,
+      onSuccess: noteBotChange,
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.project]),
       },
+    }),
+    openBotChat: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:open-chat",
+      tag: WS_METHODS.botsOpenChat,
+      onSuccess: noteBotChange,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
+      },
+    }),
+    openBotHome: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:open-home",
+      tag: WS_METHODS.botsOpenHome,
+      onSuccess: noteBotChange,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     sendBotMessage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:send",

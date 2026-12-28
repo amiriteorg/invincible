@@ -2,6 +2,8 @@ import {
   BOT_MESSAGE_MAX_CHARS,
   type BotActiveRun,
   type BotListItem,
+  type BotOverviewItem,
+  type BotOverviewProject,
   type BotRecord,
   type BotRoom,
   type BotSpentDay,
@@ -19,8 +21,12 @@ import {
   type BotsMemoryUpdateResult,
   type BotsListInput,
   type BotsListResult,
+  type BotsOpenChatInput,
+  type BotsOpenChatResult,
+  type BotsOpenHomeResult,
   type BotsOpenRoomInput,
   type BotsOpenRoomResult,
+  type BotsOverviewResult,
   BotsRequestError,
   type BotsSendInput,
   type BotsSendResult,
@@ -28,6 +34,7 @@ import {
   type BotsSetResult,
   CommandId,
   isBotReportText,
+  type BotAgent,
   type ModelSelection,
   ProviderInstanceId,
   ThreadId,
@@ -43,6 +50,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import {
@@ -62,7 +70,15 @@ import {
   STALE_RPC_CLAIM_MS,
 } from "../../../../fork/workflows/lib/bot.mjs";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  BOT_CHAT_THREAD_PREFIX,
+  BOT_HOME_KEY,
+  botChatKey,
+  parseBotChat,
+  parseBotHome,
+} from "./botChat.ts";
 import { BOT_ROOM_THREAD_PREFIX } from "./keeperlessRoomGuard.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -72,6 +88,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
 import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import * as BotMemory from "../fork/botMemory.ts";
+import { onlyMcpServers } from "../fork/botTools.ts";
 
 const BOTS_PREFIX = "bots/";
 const BOTS_END = prefixUpperBound(BOTS_PREFIX);
@@ -193,6 +210,35 @@ function toContractRoom(
   return { room: null, claimedBy: staleRpc ? null : claimedBy };
 }
 
+/** An agent as one string, to tell whether a bot's changed since its chat was last opened. */
+const agentKey = (agent: BotAgent) =>
+  JSON.stringify([
+    agent.instanceId,
+    agent.model,
+    ...(agent.options ?? []).map(({ id, value }) => [id, value]),
+  ]);
+
+const modelSelectionOf = (agent: BotAgent): ModelSelection => ({
+  instanceId: ProviderInstanceId.make(agent.instanceId),
+  model: agent.model,
+  ...(agent.options === undefined
+    ? {}
+    : {
+        options: agent.options.map(({ id, value }) => ({
+          id,
+          value: typeof value === "number" ? String(value) : value,
+        })),
+      }),
+});
+
+const ABOUT_CHARS = 140;
+/** The first sentence of a bot's instructions, cut where a list has no more room. */
+function aboutOf(instructions: string): string {
+  const line = instructions.trim().split("\n", 1)[0] ?? "";
+  const sentence = /^.+?[.!?](?=\s|$)/u.exec(line)?.[0] ?? line;
+  return sentence.length <= ABOUT_CHARS ? sentence : `${sentence.slice(0, ABOUT_CHARS - 1)}…`;
+}
+
 function workflowNameOf(tag: string): string {
   const at = tag.lastIndexOf("@");
   return at === -1 ? tag : tag.slice(0, at);
@@ -207,6 +253,13 @@ export class BotsService extends Context.Service<
     readonly openRoom: (
       input: BotsOpenRoomInput,
     ) => Effect.Effect<BotsOpenRoomResult, BotsRequestError>;
+    /** The bot's own chat, made the first time it is opened, or once its thread was deleted (`botChat.ts`). */
+    readonly openChat: (
+      input: BotsOpenChatInput,
+    ) => Effect.Effect<BotsOpenChatResult, BotsRequestError>;
+    /** The project the owner's personal bots live in, made the first time. */
+    readonly openHome: Effect.Effect<BotsOpenHomeResult, BotsRequestError>;
+    readonly overview: Effect.Effect<BotsOverviewResult, BotsRequestError>;
     readonly send: (input: BotsSendInput) => Effect.Effect<BotsSendResult, BotsRequestError>;
     /** The owner's memory (`apps/server/src/fork/botMemory.ts`). */
     readonly memoryList: (
@@ -234,6 +287,7 @@ const make = Effect.gen(function* () {
   const workflowThreads = yield* WorkflowThreads.WorkflowThreads;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
+  const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const settings = yield* ServerSettings.ServerSettingsService;
   const nextUuid = () => randomUuidV4;
@@ -478,6 +532,35 @@ const make = Effect.gen(function* () {
     return { projectId: foundProject.id, modelSelection };
   });
 
+  /** The unfinished tasks of each bot, by its name: of one project's bots by its tag, or of every bot. */
+  const activeRunsByBot = Effect.fnUntraced(function* (tag?: string) {
+    const activeByBot = new Map<string, Array<BotActiveRun>>();
+    const seenRunIds = new Set<string>();
+    for (const status of ACTIVE_STATUSES) {
+      const runs = yield* workflows
+        .list({ status, ...(tag === undefined ? {} : { tag }) })
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const run of runs) {
+        if (seenRunIds.has(run.runId) || run.endedAt !== null) continue;
+        seenRunIds.add(run.runId);
+        const botTag = run.tags?.find((candidate) => candidate.startsWith("bot:"));
+        if (botTag === undefined) continue;
+        const botName = botTag.slice("bot:".length);
+        const bucket = activeByBot.get(botName) ?? [];
+        bucket.push({
+          runId: run.runId,
+          title: run.title,
+          status: run.status,
+          detail: run.detail,
+          startedAt: run.startedAt,
+          updatedAt: run.updatedAt,
+        });
+        activeByBot.set(botName, bucket);
+      }
+    }
+    return activeByBot;
+  });
+
   const list: BotsService["Service"]["list"] = Effect.fn("BotsService.list")(function* (input) {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -571,30 +654,9 @@ const make = Effect.gen(function* () {
       }
     }
 
-    const activeByBot = new Map<string, Array<BotActiveRun>>();
-    if (workflowsEnabled) {
-      const seenRunIds = new Set<string>();
-      for (const status of ACTIVE_STATUSES) {
-        const runs = yield* workflows.list({ status, tag }).pipe(Effect.orElseSucceed(() => []));
-        for (const run of runs) {
-          if (seenRunIds.has(run.runId) || run.endedAt !== null) continue;
-          seenRunIds.add(run.runId);
-          const botTag = run.tags?.find((candidate) => candidate.startsWith("bot:"));
-          if (botTag === undefined) continue;
-          const botName = botTag.slice("bot:".length);
-          const bucket = activeByBot.get(botName) ?? [];
-          bucket.push({
-            runId: run.runId,
-            title: run.title,
-            status: run.status,
-            detail: run.detail,
-            startedAt: run.startedAt,
-            updatedAt: run.updatedAt,
-          });
-          activeByBot.set(botName, bucket);
-        }
-      }
-    }
+    const activeByBot = workflowsEnabled
+      ? yield* activeRunsByBot(tag)
+      : new Map<string, Array<BotActiveRun>>();
 
     const bots: Array<BotListItem> = rawBots.map(({ name, value, revision }) => {
       const parsed = readBot(name, value);
@@ -716,6 +778,8 @@ const make = Effect.gen(function* () {
           // Clear learned memory on delete so a recreated bot starts clean, while preserving spent/* daily caps.
           yield* kvDelete(botMemoryKey(input.name));
           yield* kvDelete(botGenerationKey(input.name));
+          // Its thread stays, as an ordinary one: a bot made again under the name starts a chat of its own.
+          yield* kvDelete(botChatKey(input.name));
           yield* kvDelete(pushReportKey(input.name));
           return { deleted: true, conflict: null as string | null };
         }),
@@ -893,6 +957,195 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // One at a time, so two clients opening at once get one chat, and one Personal project.
+  const opening = yield* Semaphore.make(1);
+
+  const openChat: BotsService["Service"]["openChat"] = Effect.fn("BotsService.openChat")(function* (
+    input,
+  ) {
+    const project = yield* resolveRegisteredProject(input.project);
+    const raw = parseJson(yield* kvGet(botKey(input.name)));
+    const { bot, problems } = readBot(input.name, raw);
+    if (
+      raw === null ||
+      (bot !== null &&
+        normalizeProjectPathForComparison(bot.project) !==
+          normalizeProjectPathForComparison(project.workspaceRoot))
+    ) {
+      return yield* new BotsRequestError({
+        message: `There is no bot @${input.name} in this project.`,
+      });
+    }
+    if (bot === null) return yield* new BotsRequestError({ message: problems.join("; ") });
+    const { agent } = toContractBotRecord(bot);
+    const wanted = agentKey(agent);
+    const key = botChatKey(input.name);
+    const current = parseBotChat(yield* kvGet(key));
+    if (current !== null && !(yield* isLocalRoomDeleted({ ...current, keeper: false }))) {
+      if (current.agent !== wanted) {
+        yield* threads
+          .dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make(`bot-chat-agent:${yield* nextUuid()}`),
+            threadId: ThreadId.make(current.threadId),
+            modelSelection: modelSelectionOf(agent),
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new BotsRequestError({
+                  message: `Could not move @${input.name}'s chat to its agent: ${error.message}`,
+                }),
+            ),
+          );
+        yield* kvSet(key, { threadId: current.threadId, agent: wanted });
+      }
+      return { threadId: current.threadId };
+    }
+    const currentSettings = yield* settings.getSettings.pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("BotsService: could not read settings", { cause }),
+      ),
+      Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
+    );
+    const resolved = resolveProjectSettings(currentSettings, project.id, project).settings;
+    const threadId = ThreadId.make(`${BOT_CHAT_THREAD_PREFIX}${yield* nextUuid()}`);
+    // Kept before the thread is made: a crash in between leaves a key whose thread is missing, which the next open
+    // makes again, and never a thread that speaks for the bot without its instructions.
+    yield* kvSet(key, { threadId, agent: wanted });
+    yield* threads
+      .dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`bot-chat-create:${threadId}`),
+        threadId,
+        projectId: project.id,
+        title: `@${input.name}`,
+        titleRenamed: true,
+        modelSelection: modelSelectionOf(agent),
+        runtimeMode: resolved.defaultRuntimeMode,
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        ...(bot.tools === undefined
+          ? {}
+          : { toolOverrides: onlyMcpServers(resolved, bot.tools.mcp) }),
+        createdBy: "system",
+        creationSource: "server",
+      })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new BotsRequestError({
+              message: `Could not open @${input.name}'s chat: ${error.message}`,
+            }),
+        ),
+        Effect.onError(() => kvDelete(key)),
+      );
+    return { threadId };
+  }, opening.withPermits(1));
+
+  const openHome = Effect.gen(function* () {
+    const stored = parseBotHome(yield* kvGet(BOT_HOME_KEY));
+    if (stored !== null) {
+      const shell = yield* findRegisteredProjectShell(stored);
+      if (shell !== null) return { project: shell.workspaceRoot };
+    }
+    const made = yield* folders.createNamedProject({ name: "Personal" }).pipe(
+      Effect.tapError((cause) => Effect.logWarning("BotsService.openHome failed", { cause })),
+      Effect.mapError(
+        (error) =>
+          new BotsRequestError({
+            message: `Could not make the folder for personal bots: ${error.message}`,
+          }),
+      ),
+    );
+    yield* kvSet(BOT_HOME_KEY, { project: made.workspaceRoot });
+    return { project: made.workspaceRoot };
+  }).pipe(opening.withPermits(1), Effect.withSpan("BotsService.openHome"));
+
+  const overview = Effect.gen(function* () {
+    const { workflowsEnabled } = yield* settings.getSettings.pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("BotsService: could not read settings", { cause }),
+      ),
+      Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
+    );
+    const shells = yield* projects.listShells().pipe(
+      Effect.tapError((cause) => Effect.logWarning("BotsService.overview failed", { cause })),
+      Effect.mapError(() => new BotsRequestError({ message: "Could not read the projects." })),
+    );
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const day = dayOf(nowMs);
+    const home = parseBotHome(yield* kvGet(BOT_HOME_KEY));
+    const active = workflowsEnabled ? yield* activeRunsByBot() : new Map();
+    const stored = new Map(
+      (yield* sql<{ readonly key: string; readonly value_json: string }>`
+        SELECT key, value_json FROM workflow_store
+        WHERE ${sql.and([
+          sql`key >= ${BOTS_PREFIX}`,
+          ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
+          sql`(key NOT LIKE 'bots/%/%' OR key LIKE 'bots/%/chat' OR key LIKE ${`bots/%/spent/${day}`})`,
+        ])}
+        ORDER BY key`.pipe(Effect.orDie)).map((row) => [row.key, row.value_json]),
+    );
+    const byProject = new Map<string, Array<BotOverviewItem>>();
+    for (const [key, json] of stored) {
+      const name = BOT_RECORD_KEY.exec(key)?.[1];
+      const value = parseJson(json);
+      if (name === undefined || !isRecord(value) || typeof value.project !== "string") continue;
+      const { bot } = readBot(name, value);
+      const record = bot === null ? null : toContractBotRecord(bot);
+      const chat = parseBotChat(stored.get(botChatKey(name)));
+      const comparable = normalizeProjectPathForComparison(value.project);
+      byProject.set(comparable, [
+        ...(byProject.get(comparable) ?? []),
+        {
+          name,
+          agent: record?.agent ?? null,
+          about: record === null ? "" : aboutOf(record.instructions),
+          dayReached:
+            record !== null &&
+            dayReached(
+              parseSpentDay(parseJson(stored.get(`bots/${name}/spent/${day}`))),
+              record.budget.dayUsd,
+            ) !== null,
+          activeRuns: active.get(name) ?? [],
+          chatThreadId:
+            chat === null || (yield* isLocalRoomDeleted({ ...chat, keeper: false }))
+              ? null
+              : chat.threadId,
+        },
+      ]);
+    }
+    const listed: Array<BotOverviewProject> = [];
+    for (const shell of shells) {
+      const comparable = normalizeProjectPathForComparison(shell.workspaceRoot);
+      const parsed = toContractRoom(
+        (yield* kvFindRoom(shell.workspaceRoot, comparable)).raw,
+        nowMs,
+      ).room;
+      const room = parsed !== null && (yield* isLocalRoomDeleted(parsed)) ? null : parsed;
+      const bots = byProject.get(comparable) ?? [];
+      const personal = home !== null && normalizeProjectPathForComparison(home) === comparable;
+      if (bots.length === 0 && room === null && !personal) continue;
+      listed.push({
+        project: shell.workspaceRoot,
+        projectId: shell.id,
+        title: shell.title,
+        personal,
+        room,
+        bots,
+      });
+    }
+    return {
+      workflowsEnabled,
+      projects: [
+        ...listed.filter(({ personal }) => personal),
+        ...listed.filter(({ personal }) => !personal),
+      ],
+    };
+  }).pipe(Effect.withSpan("BotsService.overview"));
+
   const send: BotsService["Service"]["send"] = Effect.fn("BotsService.send")(function* (input) {
     const project = yield* resolveRegisteredProject(input.project);
     const text = input.text.trim();
@@ -1028,6 +1281,9 @@ const make = Effect.gen(function* () {
     set,
     delete: remove,
     openRoom,
+    openChat,
+    openHome,
+    overview,
     send,
     memoryList: Effect.fn("BotsService.memoryList")(function* (input) {
       return yield* inMemory(
@@ -1065,6 +1321,9 @@ export const disabled = BotsService.of({
   set: refuseUnavailable,
   delete: refuseUnavailable,
   openRoom: refuseUnavailable,
+  openChat: refuseUnavailable,
+  openHome: refuseUnavailable(),
+  overview: refuseUnavailable(),
   send: refuseUnavailable,
   memoryList: refuseUnavailable,
   memoryUpdate: refuseUnavailable,
