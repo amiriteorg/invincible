@@ -4,7 +4,12 @@
  * variables, once a session starts with them. It lists its endpoints itself in ACP's `env_var`
  * methods, but ACP v1 readers drop those methods' variables, so they are named here.
  */
-import type { ProviderAuthMethod, ProviderSetupError } from "@t3tools/contracts";
+import {
+  AGENT_PRICE_VARIABLE as PRICE,
+  parseAgentPrice,
+  type ProviderAuthMethod,
+  type ProviderSetupError,
+} from "@t3tools/contracts";
 import type { ProviderAuthFlowContext } from "@t3tools/provider-core/server/providerAuthFlow";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -100,9 +105,18 @@ export const ENDPOINT_SIGN_OUT: ReadonlyArray<VariableChange> = [
   ...ENDPOINT_VARIABLES,
   MODEL,
   MODELS,
+  PRICE,
 ].map((name) => ({ name, value: null, sensitive: false }));
 
 const isWebUrl = (value: string) => /^https?:\/\//iu.test(value) && URL.canParse(value);
+
+/** Whether a typed price reads as meant: with decimal commas, "0,15" would make input free, "1,5,2,5" cached input dearer. */
+function isLikelyPrice(value: string) {
+  const price = parseAgentPrice(value);
+  if (price === null) return false;
+  const { inputCostPerMillionTokens: input, outputCostPerMillionTokens: output } = price;
+  return (input > 0 || output === 0) && (price.cacheReadCostPerMillionTokens ?? 0) <= input;
+}
 
 function endpointForm(endpoint: Endpoint) {
   const fields = [
@@ -120,6 +134,11 @@ function endpointForm(endpoint: Endpoint) {
       name: MODEL,
       label:
         endpoint.modelExample === undefined ? "Model" : `Model, such as ${endpoint.modelExample}`,
+      secret: false,
+    },
+    {
+      name: PRICE,
+      label: "$ per 1M tokens in,out,cached (optional)",
       secret: false,
     },
   ];
@@ -141,6 +160,11 @@ function endpointForm(endpoint: Endpoint) {
     if (/^(?:ya29\.|1\/\/)/u.test(key ?? ""))
       return "That is a Google sign-in token. Enter a Gemini API key from Google AI Studio.";
     if (model === null) return "Enter the model to use.";
+    const price = answer(PRICE);
+    if (price !== null && !isLikelyPrice(price))
+      return "Enter the price as input,output,cached with points for decimals, such as 1.2,4,0.1, or leave it empty.";
+    const sameEndpoint = environment[BASE_URL] === baseUrl;
+    const sameModel = sameEndpoint && environment[MODEL] === model;
     const values = new Map([
       [BASE_URL, baseUrl],
       [endpoint.keyVariable, key],
@@ -152,9 +176,9 @@ function endpointForm(endpoint: Endpoint) {
         sensitive: name === endpoint.keyVariable,
       })),
       { name: MODEL, value: model, sensitive: false },
-      ...(environment[BASE_URL] === baseUrl
-        ? []
-        : [{ name: MODELS, value: null, sensitive: false }]),
+      ...(sameEndpoint ? [] : [{ name: MODELS, value: null, sensitive: false }]),
+      // A new key alone leaves the price as it is.
+      ...(sameModel && price === null ? [] : [{ name: PRICE, value: price, sensitive: false }]),
     ];
   };
   return { fields, read };

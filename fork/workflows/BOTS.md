@@ -409,7 +409,9 @@ date the task started.
   - A record with `"taskUsd": "none"` runs its tasks with no ceiling, and every report of its says so. The day's cap
     still holds between tasks.
 - **An unpriced model** makes a bot ask before every task after its first, since the rate table doesn't list the
-  model. Give a bot a model the table prices.
+  model. Give a bot a model the table prices, or the model a price: for every agent in Usage → Model prices, or for one
+  Invincible-Agent as it signs in, which counts that agent's spend and lets the agent hold the task's cap. Without a
+  price of its own or one it knows, that agent stops at the first task with a cap.
 
 ## Agents and the task's cap
 

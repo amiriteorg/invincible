@@ -201,6 +201,11 @@ it.layer(driverLayer, { excludeTestServices: true })("Invincible-Agent's sign-in
       expect(form.fields).toEqual([
         { name: "DEEPSEEK_API_KEY", label: "DeepSeek API key", secret: true },
         { name: "INVINCIBLE_AGENT_MODEL", label: "Model, such as deepseek-flash", secret: false },
+        {
+          name: "INVINCIBLE_AGENT_PRICE",
+          label: "$ per 1M tokens in,out,cached (optional)",
+          secret: false,
+        },
       ]);
       const incomplete = yield* Effect.flip(form.send({ DEEPSEEK_API_KEY: "a-key" }));
       expect(incomplete.detail).toBe("Enter the model to use.");
@@ -236,6 +241,31 @@ it.layer(driverLayer, { excludeTestServices: true })("Invincible-Agent's sign-in
         value: "",
         sensitive: false,
       });
+    }),
+  );
+
+  it.effect("takes the model's price, and keeps it until the model changes", () =>
+    Effect.gen(function* () {
+      const agent = yield* makeAgent("invincible_priced", []);
+      const signIn = Effect.fnUntraced(function* (answers: Record<string, string>) {
+        const instance = yield* agent.build;
+        const form = yield* openForm(agent, instance, "deepseek");
+        const send = (more: Record<string, string>) =>
+          form.send({ DEEPSEEK_API_KEY: "a-key", ...answers, ...more });
+        for (const price of ["free", "0.15", "0.15,", "-1,2", "0,15", "0,15,0,6", "1,5,2,5"]) {
+          const refused = yield* Effect.flip(send({ INVINCIBLE_AGENT_PRICE: price }));
+          expect(refused.detail).toBe(
+            "Enter the price as input,output,cached with points for decimals, such as 1.2,4,0.1, or leave it empty.",
+          );
+        }
+        yield* send({});
+        yield* authState(instance, ({ phase }) => phase === "succeeded");
+        return agent.saved()?.find(({ name }) => name === "INVINCIBLE_AGENT_PRICE")?.value;
+      });
+      const one = { INVINCIBLE_AGENT_MODEL: "one" };
+      expect(yield* signIn({ ...one, INVINCIBLE_AGENT_PRICE: "1,2,0.1" })).toBe("1,2,0.1");
+      expect(yield* signIn({ ...one, DEEPSEEK_API_KEY: "a-new-key" })).toBe("1,2,0.1");
+      expect(yield* signIn({ INVINCIBLE_AGENT_MODEL: "two" })).toBeUndefined();
     }),
   );
 

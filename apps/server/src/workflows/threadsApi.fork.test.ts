@@ -118,6 +118,7 @@ const served = McpHttpServer.toolkitRegistration(
       getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
       getProjectThreadRecords: () =>
         Effect.succeed({
+          providerThreads: [],
           providerTurns: [
             {
               id: ProviderTurnId.make("turn-1"),
