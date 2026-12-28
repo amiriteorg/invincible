@@ -65,7 +65,7 @@ import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.
 import * as AcpRegistryAuthenticationState from "./authenticationState.ts";
 import {
   endpointSignInMessage,
-  endpointSignInMethods,
+  signsInToEndpoint,
   withVariableChanges,
   type VariableChange,
 } from "./invincibleAgentSignIn.ts";
@@ -348,8 +348,7 @@ function baseSnapshot(
     status: input.settings.enabled ? input.status : "disabled",
     auth: {
       ...input.auth,
-      canLogout:
-        (input.auth.canLogout ?? false) || endpointSignInMethods(input.settings) !== undefined,
+      canLogout: (input.auth.canLogout ?? false) || signsInToEndpoint(input.settings),
     },
     checkedAt: input.checkedAt,
     setup: {

@@ -27,6 +27,7 @@ import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.
 import {
   ENDPOINT_SIGN_OUT,
   endpointSignInMethods,
+  signsInToEndpoint,
   signInToEndpoint,
   type VariableChange,
 } from "./invincibleAgentSignIn.ts";
@@ -128,7 +129,10 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   );
   const agentKey =
     options.settings.source === "local" ? `local:${options.instanceId}` : options.settings.agentId;
-  const endpoints = options.saveVariables && endpointSignInMethods(options.settings);
+  const endpoints =
+    options.saveVariables && signsInToEndpoint(options.settings)
+      ? endpointSignInMethods(options.settings, options.environment)
+      : undefined;
   const failure = (operation: string, detail: string, cause?: unknown) =>
     new ProviderSetupError({
       instanceId: options.instanceId,
@@ -505,7 +509,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
     // ACP omits credential scope; assume an agent's instances share credentials in this environment.
     // An endpoint's key is its instance's own, so signing in to one leaves the others at work.
     credentialBinding: {
-      owner: "provider",
+      owner: endpoints ? "t3" : "provider",
       key: endpoints ? `acp:${agentKey}:${options.instanceId}` : `acp:${agentKey}`,
     },
     methods,

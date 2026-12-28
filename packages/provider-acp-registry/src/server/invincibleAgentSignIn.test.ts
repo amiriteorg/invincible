@@ -333,6 +333,16 @@ it.layer(driverLayer, { excludeTestServices: true })("Invincible-Agent's sign-in
         { name: "INVINCIBLE_AGENT_BASE_URL", value: "http://localhost:11434/v1", sensitive: false },
         { name: "INVINCIBLE_AGENT_MODEL", value: "local-model", sensitive: false },
       ]);
+
+      // Clients show the first: the one in use.
+      const signedIn = yield* agent.build;
+      const { methods } = yield* authState(signedIn, (state) => (state.methods?.length ?? 0) > 0);
+      expect(methods?.map(({ id }) => id)).toEqual([
+        "openai-compatible",
+        "deepseek",
+        "anthropic",
+        "gemini",
+      ]);
     }),
   );
 });

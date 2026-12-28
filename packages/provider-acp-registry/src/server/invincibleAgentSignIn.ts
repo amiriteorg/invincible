@@ -83,9 +83,21 @@ const METHODS: ReadonlyArray<ProviderAuthMethod> = ENDPOINTS.map(({ id, name, de
   type: "credentials",
 }));
 
-/** The endpoints to choose from, or undefined for an agent that signs in by its own methods. */
-export const endpointSignInMethods = (settings: AcpRegistrySettings) =>
-  isInvincibleAgent(settings) ? METHODS : undefined;
+/** Whether an agent signs in to one of these endpoints, not by its own methods. */
+export const signsInToEndpoint = isInvincibleAgent;
+
+/** The endpoints to choose from: first the one it is signed in to, else the one its settings name. */
+export function endpointSignInMethods(
+  settings: AcpRegistrySettings,
+  environment: NodeJS.ProcessEnv,
+): ReadonlyArray<ProviderAuthMethod> {
+  const baseUrl = environment[BASE_URL];
+  const first = baseUrl
+    ? (ENDPOINTS.find((endpoint) => endpoint.baseUrl === baseUrl) ??
+      ENDPOINTS.find(({ asksBaseUrl }) => asksBaseUrl))
+    : ENDPOINTS.find(({ id }) => id === settings.authMethodId);
+  return METHODS.toSorted((a, b) => Number(b.id === first?.id) - Number(a.id === first?.id));
+}
 
 /** Its status while a session can't start for want of them. */
 export const endpointSignInMessage = (settings: AcpRegistrySettings) =>
