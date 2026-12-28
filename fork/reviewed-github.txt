@@ -4,6 +4,7 @@
 # one never lands by itself, upstream's least of all. Read it, then put its line here: `git hash-object -- <path>` gives a
 # file's id as it is now (`git ls-tree HEAD -- <path>` gives the id it had when last committed). Listed as main had them, 6 Dec 2026.
 # The 20 that upstream 7742143d41dc changed were read by an agent, not a person: the owner handed it that review on 27 Dec 2026.
+# So were the 5 that upstream 439b04954c61 changed: the owner handed it that review on 28 Dec 2026.
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
@@ -26,7 +27,7 @@ cbc685092f5b4623754ad7cd9657e67fc3e681ab  .github/dependabot.yml
 82942a29610a6e012b231bc35eca0eb5cb4d77d9  .github/scripts/asc-next-build-number.test.mjs
 116b7663bd57295e975573d3618a27cd8b0a9f6c  .github/scripts/check-nightly-release.cjs
 885720051e47cd3692e8e359d7ae8aa1f1487e43  .github/scripts/check-nightly-release.test.cjs
-4238167be103b6dee1162b45374d49988c3af3b9  .github/scripts/ci-changes.cjs
+7696d38dd63344a62355c938b2d98f95539908c5  .github/scripts/ci-changes.cjs
 2ca49750abd6562d7ccad246d2e5261a0ed49090  .github/scripts/ci-changes.d.cts
 d017fc907f124e1ec65aa9264dcd69d51e05dae9  .github/scripts/mirror-play-apk.cjs
 3f18fe51e4260ee65a145dd7d28277fe9c619aa8  .github/scripts/mobile-ios-preview-record.cjs
@@ -49,8 +50,9 @@ ee3e0e529b9d3582d51d666e22a922e4fc2c03bc  .github/scripts/thread-transfer-report
 b11731e54e8f7e118828cb6b9e37e32a62033e8a  .github/triage/PLAYBOOK.md
 a4fe7cb3e88e089adac0b5a25f476fd4c2cd6edc  .github/workflows/agent-context-budget.yml
 da1209ad3eb3fcfe76f559d6be0e58c4a688bbfa  .github/workflows/alchemi.yml
-458d71a118c54e7c6ad6310a28b9c096b24d7deb  .github/workflows/ci.yml
+705c6ef5938fdc351402a702f237ef47194bf27f  .github/workflows/ci.yml
 6acf74a7f97e059beecfc1e2633507aafc1761e1  .github/workflows/deploy-relay.yml
+27ac323a49c2398b01f0431d21c64a001681a96f  .github/workflows/deploy-status.yml
 88f96079b89797a2ae6e3bea321626f3936eeb50  .github/workflows/desktop-macos-preview-publish.yml
 2c54052ea66d51c62cd5a78910b7db797c74ebac  .github/workflows/desktop-macos-preview.yml
 d18401faef5f816659ca9d25d86799d00fed2e5d  .github/workflows/fork.yml
@@ -68,12 +70,12 @@ d8aa3738158e29eb3bb2d400c1ef4a50975b223f  .github/workflows/mobile-fingerprint-l
 cc6940b352c0d4849d61677fe02bdc5007d67909  .github/workflows/mobile-nitro-cd.yml
 d1d012ad9dd50b8348d1270709b165bed9868a9c  .github/workflows/mobile-showcase-screenshots.yml
 3a0fbe591a93f487719fe18356454d554fbf16bf  .github/workflows/pr-limits.yml
-0b970c621be4041a1f746c9905f23ecedf77b186  .github/workflows/pr-size.yml
+b0589c4015c82558e27b6e284bd4bbb1bdfc798c  .github/workflows/pr-size.yml
 c8b067e7637dd1323a9ebcd43ec717fc18f749aa  .github/workflows/pr-vouch.yml
 95fd200127ae025a2fcec9ba49129e8e623ec8f6  .github/workflows/publish-aur.yml
 0050ea7b6cce27b07a387db30e78af3bdef4ad8b  .github/workflows/relay-preview-cleanup.yml
 92e53fc996764aeaa450142069d2c3d74268c1fe  .github/workflows/relay-preview.yml
-f67ef1ecb0c5a77db57ee171b4198bc5b74314d8  .github/workflows/release-desktop.yml
+52bf0cd809ec9d2ad3efd9f29fb1b43f81c45eef  .github/workflows/release-desktop.yml
 c77deb083b8abb3e84dbf9cd3449d3d8e0930737  .github/workflows/release-mac.yml
 c46d5bb8a14d317c2bd1f538d90fa0e9cf8345ac  .github/workflows/release.yml
 7bd0e380c31f5abb1d378f94592685cd55d7e157  .github/workflows/sign-audio-cpp.yml
