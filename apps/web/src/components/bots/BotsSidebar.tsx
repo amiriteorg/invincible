@@ -32,8 +32,9 @@ import {
   SidebarMenuItem,
   useSidebarMobile,
 } from "../ui/sidebar";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { BotAvatar } from "./BotAvatar";
-import { useBotsNeedYou } from "./botsEnvironments";
+import { useBotsEnvironmentIds, useBotsNeedYou } from "./botsEnvironments";
 import { BOT_TONE_DOT, BOT_TONE_TEXT } from "./botTones";
 import { useBotsServers } from "./useBotsServers";
 import { useOpenBotChat } from "./useOpenBotChat";
@@ -161,6 +162,10 @@ export function BotsSidebar() {
   const { sections, loading } = useBotsServers();
   const { open } = useOpenBotChat();
   const needYou = useBotsNeedYou();
+  const servers = useBotsEnvironmentIds();
+  const running = useWorkflowEnvironmentIds();
+  // Needs you, Runs and Memory show the tasks of projects' bots, which need workflows; your own bots have none.
+  const tasksOff = servers.length > 0 && running.length === 0;
   const onPage = useLocation({ select: ({ pathname }) => /^\/workflows\/?$/u.test(pathname) });
   const search: {
     readonly view?: string;
@@ -198,45 +203,51 @@ export function BotsSidebar() {
               active={view === "bots" && search.project === undefined}
               link={<Link to="/workflows" search={{ view: "bots" }} onClick={close} />}
             />
-            <NavItem
-              icon={CircleAlertIcon}
-              label="Needs you"
-              active={view === "queue"}
-              trailing={
-                needYou.count === 0 ? undefined : (
-                  <Badge size="sm" variant="warning">
-                    {needYou.count}
-                  </Badge>
-                )
-              }
-              link={
-                <Link
-                  to="/workflows"
-                  search={{
-                    view: "queue",
-                    ...(needYou.first === null ? {} : { env: needYou.first }),
-                  }}
-                  onClick={close}
-                />
-              }
-            />
+            {tasksOff ? null : (
+              <NavItem
+                icon={CircleAlertIcon}
+                label="Needs you"
+                active={view === "queue"}
+                trailing={
+                  needYou.count === 0 ? undefined : (
+                    <Badge size="sm" variant="warning">
+                      {needYou.count}
+                    </Badge>
+                  )
+                }
+                link={
+                  <Link
+                    to="/workflows"
+                    search={{
+                      view: "queue",
+                      ...(needYou.first === null ? {} : { env: needYou.first }),
+                    }}
+                    onClick={close}
+                  />
+                }
+              />
+            )}
             <NavItem
               icon={CalendarClockIcon}
               label="Schedule"
               link={<Link to="/settings/scheduled-tasks" onClick={close} />}
             />
-            <NavItem
-              icon={ListChecksIcon}
-              label="Runs"
-              active={onPage && (view === "runs" || editing)}
-              link={<Link to="/workflows" search={{}} onClick={close} />}
-            />
-            <NavItem
-              icon={BrainIcon}
-              label="Memory"
-              active={view === "memory"}
-              link={<Link to="/workflows" search={{ view: "memory" }} onClick={close} />}
-            />
+            {tasksOff ? null : (
+              <>
+                <NavItem
+                  icon={ListChecksIcon}
+                  label="Runs"
+                  active={onPage && (view === "runs" || editing)}
+                  link={<Link to="/workflows" search={{}} onClick={close} />}
+                />
+                <NavItem
+                  icon={BrainIcon}
+                  label="Memory"
+                  active={view === "memory"}
+                  link={<Link to="/workflows" search={{ view: "memory" }} onClick={close} />}
+                />
+              </>
+            )}
           </SidebarMenu>
         </SidebarGroup>
         {sections
