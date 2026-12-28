@@ -1163,13 +1163,18 @@ no key and speaks to no host of Apple's.
 `fork/fleet/` is the part of running work on several machines that starts nothing real
 ([ADR 12](fork/adr/0012-one-coordinator.md)). These are run by hand, on files:
 
-| Command                                                         | What it says                                                                     |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `node fork/fleet/preview.mjs <plan> <inventory> [--was <plan>]` | What a plan would do, on which machine, what blocks it, and what an edit changed |
+| Command                                                                 | What it says                                                                                     |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `node fork/fleet/preview.mjs <plan> <inventory> [--was <plan>]`         | What a plan would do, on which machine, what blocks it, and what an edit changed                 |
+| `node fork/fleet/openclone.mjs <checkout> <build> <job> [--target ...]` | One job of openclone's catalogue as a package for a builder and a checker, or why it can't start |
 
 The machines in `fixtures/inventory.json` are made up. A plan is a preview, or a fixture whose steps are made up.
 
-- **What it promises.** The format `invincible-fleet/receipt@1`, and a plan's `version` 1. A
+`openclone.mjs` runs the catalogue's own `brief.py`, from the one commit of it that was read (`CATALOGUE_PIN`), and needs `git`
+and Python 3.11. A person approves a job in `fork/fleet/openclone-jobs.json` by the digest of both briefs whole, so a change to
+anything either agent is told ends the approval. It takes a person's word for which agents they are.
+
+- **What it promises.** The formats `invincible-fleet/receipt@1` and `invincible-fleet/work@1`, and a plan's `version` 1. A
   reader refuses any other. A field added or given another meaning is a new version.
 - **What it touches.** No table, setting, route or screen. Bots, workflows, the gate and the releases do what they
   did. One change is in the server: a run's trace says when each step and the run ended (`at`). It is optional, so older
