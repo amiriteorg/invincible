@@ -406,6 +406,8 @@ date the task started.
   - A turn that fails on it ends the run `failed`, and the room is told it "stopped at its spend ceiling, or a turn
     failed", with its spend against the ceiling: Invincible-Agent stops short of its ceiling, and spend can't tell that
     from a crash. A `"pr"` task whose `open` turn fails so has its branch pushed and no pull request, and says so.
+  - A turn that ends without its result, but not failed, is reported with the end of the agent's reply: Invincible-Agent
+    ends one so when it can't hold the ceiling, on a model whose price it doesn't know.
   - A record with `"taskUsd": "none"` runs its tasks with no ceiling, and every report of its says so. The day's cap
     still holds between tasks.
 - **An unpriced model** makes a bot ask before every task after its first, since the rate table doesn't list the
