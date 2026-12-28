@@ -311,7 +311,7 @@ type Status = typeof BotResult.Type.status;
 type Pushed = { head: string | null } | { failed: string };
 type Opened = { url: string } | { failed: string };
 
-/** One task of one bot: in a worktree of its own, from origin's base, under its spend ceiling, reported to the room. */
+/** One task of one bot: in a worktree of its own, from its base, under its spend ceiling, reported to the room. */
 const bot = workflow(
   "bot",
   {
@@ -323,7 +323,7 @@ const bot = workflow(
       question: "Bots asking a question",
     },
     // However the run ends, a cancel too, its thread's spend goes to its day once. Then its worktree goes, and its
-    // branch with it when origin holds all of it. Cleanup never fails the run: what it can't remove, it names in the
+    // branch with it when another branch holds all of it. Cleanup never fails the run: what it can't remove, it names in the
     // server's log.
     onEnd: (payload, end) =>
       Effect.gen(function* () {
@@ -612,6 +612,7 @@ const bot = workflow(
                   branch,
                   base: own.base,
                   track: false,
+                  stays: own.deliver === "answer",
                 }).then(() => true),
               ),
             ),

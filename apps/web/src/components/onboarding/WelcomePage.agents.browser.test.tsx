@@ -820,3 +820,42 @@ it("follows the Codex CLI install after Set up moves a signed-out ChatGPT accoun
   );
   expect(pageText()).not.toContain("Installing");
 });
+
+it("offers Invincible-Agent's services as soon as the server lists the agent it installed", async () => {
+  setup([]);
+  await using _screen = await mountWelcome();
+  const instanceId = "acpRegistry_invincible_agent";
+
+  await click("Set up: Invincible-Agent");
+  await vi.waitFor(() => expect(pageText()).toContain("Sign in to Invincible-Agent"));
+  expect(state.mutateProviderInstance).toHaveBeenCalledOnce();
+  await act(async () =>
+    setAuth(
+      instanceId,
+      signIn(instanceId, {
+        phase: "idle",
+        flowId: null,
+        credentialOwner: "t3",
+        methods: [
+          { id: "deepseek", name: "DeepSeek", description: null, type: "agent" },
+          { id: "gemini", name: "Gemini", description: null, type: "agent" },
+        ],
+      }),
+    ),
+  );
+  expect(pageText()).toContain("Discovering sign-in methods…");
+  expect(pageText()).not.toContain("No in-app sign-in advertised");
+
+  await act(async () =>
+    setProviders([
+      {
+        ...agent("codex", "Invincible-Agent", signedOut),
+        instanceId: ProviderInstanceId.make(instanceId),
+        driver: ProviderDriverKind.make("acpRegistry"),
+        setup: { canInstall: false, canAuthenticate: true },
+      },
+    ]),
+  );
+  expect(pageText()).toContain("DeepSeek");
+  expect(button("Sign in").disabled).toBe(false);
+});

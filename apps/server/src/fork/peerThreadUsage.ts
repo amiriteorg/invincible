@@ -52,11 +52,8 @@ export const layerHandlers = McpToolAccess.toLayer(ThreadUsageToolkit, {
           code: "capability_denied",
           message: "Only a linked environment reads a thread's usage with this tool.",
         });
-      const { projection } = yield* readThread(threadId, ["providerTurns"]);
-      const usage = yield* UsageService.UsageService;
-      return yield* WorkflowThreads.sumUsage(projection.providerTurns, (model, totals) =>
-        usage.priceTokens({ model, totals }),
-      );
+      const { projection } = yield* readThread(threadId, WorkflowThreads.USAGE_RECORDS);
+      return yield* WorkflowThreads.threadUsage(projection, yield* UsageService.UsageService);
     }),
   ),
 });

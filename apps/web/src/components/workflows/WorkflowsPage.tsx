@@ -104,6 +104,12 @@ export function WorkflowsPage() {
   const run = search.run === undefined ? {} : { run: search.run };
   const editing = search.definitions === true || search.file !== undefined;
   const bots = search.view === "bots" && !editing;
+  // Bots turn a server's workflows on, so their page opens on one with them off too.
+  const botsOn =
+    environmentId ??
+    (turnedOff
+      ? (asked ?? connectedIds.find((id) => id === primaryEnvironmentId) ?? connectedIds[0])
+      : undefined);
   const memory = search.view === "memory" && !editing;
   const queue = search.view === "queue" && !editing;
   const scopeView = queue ? { view: "queue" as const } : {};
@@ -394,6 +400,15 @@ export function WorkflowsPage() {
               title={gt`${{ name: away }} is not connected`}
               description={gt`Its workflows show again when it reconnects. Pick another environment to see its runs.`}
             />
+          ) : bots && botsOn !== undefined ? (
+            <ProjectBotsPanel
+              key={`${botsOn}:${search.project ?? ""}`}
+              environmentId={botsOn}
+              project={search.project ?? null}
+              onSelectProject={(project) => select({ env: botsOn, view: "bots", project })}
+              onOpenRun={(runId) => go({ env: botsOn, run: runId })}
+              onOpenDefinitions={() => openDefinitions(null)}
+            />
           ) : turnedOff ? (
             <WorkflowsEmpty
               title={gt`Workflows are off`}
@@ -414,15 +429,6 @@ export function WorkflowsPage() {
             />
           ) : memory ? (
             <OwnerMemoryPanel key={environmentId} environmentId={environmentId} />
-          ) : bots ? (
-            <ProjectBotsPanel
-              key={`${environmentId}:${search.project ?? ""}`}
-              environmentId={environmentId}
-              project={search.project ?? null}
-              onSelectProject={(project) => select({ ...env, view: "bots", project })}
-              onOpenRun={(runId) => go({ ...env, run: runId })}
-              onOpenDefinitions={() => openDefinitions(null)}
-            />
           ) : (
             <WorkflowInbox
               key={environmentId}

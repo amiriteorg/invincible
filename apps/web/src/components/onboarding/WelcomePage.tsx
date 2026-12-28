@@ -119,6 +119,7 @@ import {
   SetupAgentRow,
   useWelcomeSetup,
 } from "./WelcomeAgentSetup";
+import { WelcomeInvincibleAgent } from "./WelcomeInvincibleAgent";
 import { ACPRegistryIcon } from "../Icons";
 import { Button, InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -835,6 +836,15 @@ function AgentsSection({
               settingsLink={(actionLabel) => settingsAction(provider, actionLabel)}
             />
           ))}
+          {acpAllowed && settings ? (
+            <WelcomeInvincibleAgent
+              environmentId={environmentId}
+              environmentLabel={label}
+              instances={settings.providerInstances}
+              canSetUp={canSetUp}
+              onCreated={() => void refreshProviders({ environmentId, input: {} })}
+            />
+          ) : null}
           {found.map((provider) => (
             <AgentRow
               key={provider.instanceId}
