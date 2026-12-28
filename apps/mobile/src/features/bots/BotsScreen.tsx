@@ -451,8 +451,8 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                 list.room === null
                   ? "Messages to the room reach its bots. Opening it adds a pinned Room thread."
                   : list.room.keeper
-                    ? "This room has a keeper agent."
-                    : "No keeper: messages go straight to the room's bots."
+                    ? "An agent reads each message and passes it to the right bot."
+                    : "Your messages go straight to the bots, and they answer in the room."
               }
             >
               {list.room === null ? (

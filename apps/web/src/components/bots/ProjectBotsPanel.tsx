@@ -686,16 +686,16 @@ export function ProjectBotsPanel({
                       {data.roomClaimedBy ? "Opening…" : "Not opened"}
                     </Badge>
                   ) : (
-                    <Badge size="sm" variant={data.room.keeper ? "secondary" : "success"}>
-                      {data.room.keeper ? "Keeper" : "No keeper"}
+                    <Badge size="sm" variant="success">
+                      Open
                     </Badge>
                   )}
                   <span className="text-xs text-muted-foreground">
                     {data.room === null
-                      ? "Opens a pinned Room thread with zero keeper LLM turns."
+                      ? "A chat with this project's bots, pinned in the sidebar."
                       : data.room.keeper
-                        ? "Keeper routes messages and replies in the room."
-                        : "Messages and bot reports post directly to the room with zero keeper turns."}
+                        ? "An agent reads each message and passes it to the right bot."
+                        : "Your messages go straight to the bots, and they answer in the room."}
                   </span>
                 </div>
 
@@ -741,7 +741,7 @@ export function ProjectBotsPanel({
                           />
                         }
                       >
-                        Open room thread
+                        Open room
                         <ExternalLinkIcon />
                       </Button>
                       {selectedProjectEntry !== undefined ? (

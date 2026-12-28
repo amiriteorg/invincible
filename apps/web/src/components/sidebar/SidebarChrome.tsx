@@ -1,4 +1,10 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  BotIcon,
+  ChartNoAxesColumnIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -45,6 +51,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useBotsEnvironmentIds } from "../bots/botsEnvironments";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -238,6 +245,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
+  const botsReachable = useBotsEnvironmentIds().length > 0;
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -258,6 +266,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleSettingsClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/settings" });
+  };
+
+  const handleBotsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/workflows", search: { view: "bots" } });
   };
 
   const handleUsageClick = () => {
@@ -313,6 +326,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               icon={<IssueGlyph.issue />}
               label={gt({ context: "sidebar link to the list of issues" })`Issues`}
               onClick={handleIssuesClick}
+            />
+          ) : null}
+          {botsReachable ? (
+            <SidebarUtilityItem
+              icon={<BotIcon />}
+              // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+              label="Bots"
+              onClick={handleBotsClick}
             />
           ) : null}
           {!hiddenEntries.includes("usage") ? (

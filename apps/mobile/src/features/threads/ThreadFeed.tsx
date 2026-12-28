@@ -110,6 +110,7 @@ import {
 } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
+import { readableRoomMessage } from "@t3tools/client-runtime/bot-room";
 import {
   parseComposerContextHref,
   collectComposerContextReferences,
@@ -2176,7 +2177,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       {renderedText.trim().length > 0 ? (
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
-            markdown={renderedText}
+            markdown={readableRoomMessage(renderedText, props.environmentId)}
             environmentId={props.environmentId}
             citationSource={{ threadId: props.threadId, messageId: message.id }}
             onCiteAssistantText={props.onCiteAssistantText}
@@ -2963,7 +2964,7 @@ function renderFeedEntry(
                         bubbleColor={userBubbleColor}
                       >
                         <UserMessageContent
-                          text={renderedText}
+                          text={readableRoomMessage(renderedText, props.environmentId)}
                           environmentId={props.environmentId}
                           context={message.context}
                           markdownStyles={styles}
