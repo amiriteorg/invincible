@@ -3,7 +3,7 @@ import { useId } from "react";
 
 import { cn } from "~/lib/utils";
 
-const SIZES = { sm: "size-7", default: "size-10" } as const;
+const SIZES = { xs: "size-4", sm: "size-7", default: "size-10" } as const;
 
 /** A bot's I-beam, in the finish its name gives it. */
 export function BotAvatar({

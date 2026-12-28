@@ -61,6 +61,7 @@ import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { BotRunName, BotRunOutcome } from "../bots/BotRunOutcome";
 import ChatMarkdown from "../ChatMarkdown";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
@@ -92,7 +93,7 @@ import {
   type WorkflowRunNode,
   type WorkflowRunTone,
 } from "@t3tools/client-runtime/workflows";
-import { botRunEnd } from "@t3tools/client-runtime/bot-run-end";
+import { botRunEnd, botRunFoldsSteps } from "@t3tools/client-runtime/bot-run-end";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 import { WorkflowReferenceChip } from "./WorkflowReferences";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
@@ -280,6 +281,7 @@ export function WorkflowRunFeed({
   const nowMs = node.run.endedAt === null ? clockMs : Date.parse(node.run.endedAt);
   const panel = useRef<HTMLElement | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const [botStepsShown, setBotStepsShown] = useState(false);
   // Steps already there when the run opens are simply shown; only later ones arrive with motion.
   const [openedAtMs] = useState(() => Date.now());
   const detail = useEnvironmentQuery(
@@ -565,8 +567,14 @@ export function WorkflowRunFeed({
             )}
           </div>
           <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-            <WorkflowChip name={run.workflow} />
-            <span>{run.workflow}</span>
+            {run.workflow === "bot" ? (
+              <BotRunName run={run} />
+            ) : (
+              <>
+                <WorkflowChip name={run.workflow} />
+                <span>{run.workflow}</span>
+              </>
+            )}
             <span aria-hidden>·</span>
             <span>
               <T>
@@ -648,7 +656,18 @@ export function WorkflowRunFeed({
             )}
           </div>
         ))}
-        {withoutSteps ? null : (
+        {withoutSteps || !botRunFoldsSteps(run) ? null : (
+          <BotRunOutcome
+            environmentId={environmentId}
+            run={detail.data?.run ?? run}
+            asking={node.questions.length > 0}
+            work={beats.findLast((beat) => beat.thread !== null)?.thread ?? null}
+            onOpenWork={onOpenThread}
+            stepsShown={botStepsShown}
+            onStepsShown={setBotStepsShown}
+          />
+        )}
+        {withoutSteps || (botRunFoldsSteps(run) && !botStepsShown) ? null : (
           <div className="mt-4 flex flex-col gap-4 @2xl/feed:flex-row @2xl/feed:items-start">
             <WorkflowTimeline
               environmentId={environmentId}

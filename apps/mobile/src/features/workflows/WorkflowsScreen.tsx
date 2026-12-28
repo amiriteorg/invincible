@@ -1,3 +1,4 @@
+import { isPassedOn } from "@t3tools/client-runtime/bot-run-end";
 import {
   defaultWorkflowListTab,
   groupWorkflowRuns,
@@ -35,6 +36,7 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
+import { RunMark, runOwner } from "../../fork/BotRunOutcome";
 import { WorkflowStartSection } from "../../fork/WorkflowStartSection";
 
 const TABS = [
@@ -99,9 +101,11 @@ function RunRow(props: {
       onPress={props.onOpen}
     >
       <View className="flex-row items-center gap-2">
-        <WorkflowChip name={run.workflow} />
+        <RunMark run={run}>
+          <WorkflowChip name={run.workflow} />
+        </RunMark>
         <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-          {run.workflow}
+          {runOwner(run)}
         </Text>
         <Text className={cn("font-t3-medium text-xs", WORKFLOW_TONE_CLASS[state.tone])}>
           {state.word}
@@ -159,7 +163,7 @@ function EnvironmentRuns(props: {
   const visible = listedWorkflowRuns(snapshot.runs, showSkipped);
   const inTab = workflowRunLists(
     groupWorkflowRuns(snapshot.workflows, visible.runs, snapshot.questions),
-  )[tab];
+  )[tab].filter((node) => showSkipped || !isPassedOn(node.run));
   const kind = tab === "needs-you" ? props.kind : null;
   const listed =
     kind === null

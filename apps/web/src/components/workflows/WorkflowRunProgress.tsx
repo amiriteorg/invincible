@@ -1,3 +1,4 @@
+import { botRunFoldsSteps } from "@t3tools/client-runtime/bot-run-end";
 import {
   workflowRunState,
   type WorkflowRunNode,
@@ -80,7 +81,7 @@ export function useWorkflowRunPhase(
   const ended = run.endedAt !== null;
   const step = run.progress?.step ?? null;
   // Only while it works: a queued or sleeping run says so, not the step it last ran.
-  const onStep = !ended && step !== null && state.tone === "working";
+  const onStep = !ended && step !== null && state.tone === "working" && !botRunFoldsSteps(run);
   // Quiet since the run last changed or its current step began, whichever is later.
   const changedMs = Math.max(
     Date.parse(run.updatedAt),

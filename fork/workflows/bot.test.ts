@@ -544,8 +544,14 @@ NodeTest.test(
   () => {
     NodeAssert.equal(
       botTitle("docs", "  @docs is the README right?\nmore"),
-      "@docs: @docs is the README right?",
+      "@docs: is the README right?",
     );
+    NodeAssert.equal(botTitle("docs", "@docs, @tests: look"), "@docs: @tests: look");
+    NodeAssert.equal(
+      botTitle("docs", "@docs-old is another bot"),
+      "@docs: @docs-old is another bot",
+    );
+    NodeAssert.equal(botTitle("docs", "@docs"), "@docs: @docs");
     NodeAssert.equal(botTitle("docs", "x".repeat(90)), `@docs: ${"x".repeat(59)}…`);
     NodeAssert.equal(botBranch("docs", RUN), "bot/docs/2421476cbdeb");
   },
@@ -1341,6 +1347,14 @@ NodeTest.test(
       { value: "reply", description: "Answer in your own words", requireReason: true },
       "stop",
     ]);
+
+    const short = questionAsk({
+      name: "docs",
+      task: "@docs update the release guide",
+      question: { text: "Which guide is current?", choices: [] },
+    });
+    NodeAssert.equal(short.title, "@docs asks: Which guide is current?");
+    NodeAssert.equal(short.data.body, "Task: @docs update the release guide");
   },
 );
 

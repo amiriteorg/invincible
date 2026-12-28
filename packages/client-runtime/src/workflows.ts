@@ -22,7 +22,7 @@ import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { parseUrl } from "@t3tools/shared/url";
-import { botRunEnd } from "./botRunEnd.ts";
+import { botOutcome, botRunEnd } from "./botRunEnd.ts";
 
 export interface WorkflowQuestionChoice {
   readonly value: string;
@@ -568,6 +568,8 @@ export function workflowRunNow(node: WorkflowRunNode, resolve: M = mSource): str
         ? resolve(msg({ context: "what a workflow run is doing now" })`Waiting`)
         : resolve(msg`Waiting for ${{ step: detail }}`);
     case "completed": {
+      const said = botOutcome(run)?.said;
+      if (said != null) return firstLine(said);
       const line = workflowResultLines(run.result)[0];
       if (line === undefined) {
         return resolve(msg({ context: "what a workflow run is doing now" })`Finished`);

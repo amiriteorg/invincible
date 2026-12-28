@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { botOfRun, botOutcome, isPassedOn } from "./botRunEnd.ts";
 import {
   allWorkflowRunNodes,
   buildWorkflowFeed,
@@ -167,7 +168,73 @@ describe("the list of runs", () => {
         endedAt: at(1),
         result: { answer: null, reason: "its turn failed", status: "failed" },
       }),
-    ).toBe("Failed: reason: its turn failed");
+    ).toBe("Failed: its turn failed");
+    const answer = "README.md is current.\nThe other guide is old.";
+    expect(
+      told({
+        workflow: "bot",
+        status: "completed",
+        endedAt: at(1),
+        result: { status: "answered", answer, reason: "", ceiling: 1 },
+      }),
+    ).toBe("Done: README.md is current.");
+  });
+
+  it("tells a bot's task by what it came to, and knows a room's run that only passed one on", () => {
+    const task = run("task", { workflow: "bot", tags: ["bot", "bot:docs", "p:1/docs"] });
+    expect(botOfRun(task)).toBe("docs");
+    expect(botOutcome(task)).toBeNull();
+    const ended = (result: WorkflowRun["result"]) =>
+      botOutcome({ ...task, status: "completed", result });
+    const rest = { reason: "", ceiling: 1, reported: true, questions: 1 };
+    const kept = { added: 2, forgotten: 1, dropped: [], refused: [] };
+    const pr = "https://github.com/a/b/pull/7";
+    expect(
+      ended({
+        ...rest,
+        status: "answered",
+        answer: "Done.",
+        memory: kept,
+        branch: "bot/docs/1",
+        pr,
+      }),
+    ).toEqual({
+      said: "Done.",
+      facts: [
+        { label: "Pull request", value: pr, url: pr },
+        { label: "Memory", value: "2 things remembered, 1 forgotten", url: null },
+      ],
+    });
+    const none = { added: 0, forgotten: 0, dropped: [], refused: [] };
+    expect(
+      ended({
+        ...rest,
+        status: "stopped",
+        answer: null,
+        reason: "you stopped it",
+        memory: none,
+        branch: "bot/docs/1",
+        handoff: { to: "tests", runId: "r2", refused: null },
+      }),
+    ).toEqual({
+      said: "you stopped it",
+      facts: [
+        { label: "Branch", value: "bot/docs/1", url: null },
+        { label: "Handed to", value: "@tests", url: null },
+      ],
+    });
+    const odd = "javascript:alert(1)";
+    expect(ended({ status: "answered", answer: "Done.", pr: odd })?.facts).toEqual([
+      { label: "Pull request", value: odd, url: null },
+    ]);
+    const room = (result: WorkflowRun["result"]) =>
+      isPassedOn(run("room", { workflow: "room", status: "completed", endedAt: at(1), result }));
+    const started = [{ name: "docs", runId: "task" }];
+    expect(room({ started, stopped: [], unknown: [], reported: false })).toBe(true);
+    // Someone it couldn't reach, or a stop, is told nowhere else.
+    expect(room({ started, stopped: [], unknown: ["dcos"], reported: true })).toBe(false);
+    expect(room({ started: [], stopped: started, unknown: [], reported: true })).toBe(false);
+    expect(isPassedOn(task)).toBe(false);
   });
 
   it("says a run needs you while a run it invoked asks, whatever else it is at", () => {
