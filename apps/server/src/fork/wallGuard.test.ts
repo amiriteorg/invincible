@@ -349,6 +349,7 @@ const departWith = (toolOverrides: ThreadToolOverrides | undefined) => {
           Layer.mergeAll(
             Layer.mock(ThreadManagement.ThreadManagementService)({
               getThreadRecords: () => Effect.succeed(records as never),
+              getTimelinePage: () => Effect.succeed({ items: [], hasEarlier: false } as never),
               dispatch: (command) =>
                 Effect.sync(() => {
                   dispatched.push(command);
