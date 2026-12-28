@@ -1,0 +1,147 @@
+{
+  "run": {
+    "runId": "fixture-run-2",
+    "workflow": "private-nightly",
+    "version": 1,
+    "title": "Fix /home/private/repo",
+    "status": "completed",
+    "detail": "private",
+    "result": {
+      "said": "private"
+    },
+    "pauses": 0,
+    "retired": false,
+    "resumesAt": null,
+    "parentRunId": null,
+    "parentStep": null,
+    "startedAt": "2025-12-27T02:00:00.000Z",
+    "updatedAt": "2025-12-27T03:45:00.000Z",
+    "endedAt": "2025-12-27T03:45:00.000Z"
+  },
+  "steps": [
+    {
+      "name": "@pool:nightly",
+      "kind": "queue",
+      "status": "completed",
+      "attempts": 1,
+      "detail": "nightly",
+      "threadId": null,
+      "environmentId": null,
+      "result": null,
+      "said": null,
+      "startedAt": "2025-12-27T02:00:00.000Z",
+      "endedAt": "2025-12-27T02:10:00.000Z"
+    },
+    {
+      "name": "plan",
+      "kind": "agent",
+      "status": "completed",
+      "attempts": 1,
+      "detail": null,
+      "threadId": "private-thread-1",
+      "environmentId": null,
+      "result": {
+        "folder": "/home/private/repo"
+      },
+      "said": "private: planned it",
+      "startedAt": "2025-12-27T02:10:00.000Z",
+      "endedAt": "2025-12-27T02:12:00.000Z"
+    },
+    {
+      "name": "work/2",
+      "kind": "step",
+      "status": "completed",
+      "attempts": 1,
+      "detail": null,
+      "threadId": null,
+      "environmentId": null,
+      "result": "private",
+      "said": null,
+      "startedAt": "2025-12-27T02:12:00.000Z",
+      "endedAt": "2025-12-27T02:20:00.000Z"
+    },
+    {
+      "name": "@pool:builders",
+      "kind": "queue",
+      "status": "completed",
+      "attempts": 1,
+      "detail": "builders",
+      "threadId": null,
+      "environmentId": null,
+      "result": null,
+      "said": null,
+      "startedAt": "2025-12-27T02:12:00.000Z",
+      "endedAt": "2025-12-27T02:14:00.000Z"
+    },
+    {
+      "name": "work/1",
+      "kind": "agent",
+      "status": "completed",
+      "attempts": 2,
+      "detail": null,
+      "threadId": "private-thread-2",
+      "environmentId": "build",
+      "result": {
+        "branch": "private/work"
+      },
+      "said": "private: done",
+      "startedAt": "2025-12-27T02:30:00.000Z",
+      "endedAt": "2025-12-27T02:40:00.000Z"
+    },
+    {
+      "name": "lint",
+      "kind": "step",
+      "status": "completed",
+      "attempts": 2,
+      "detail": null,
+      "threadId": null,
+      "environmentId": null,
+      "result": null,
+      "said": null,
+      "startedAt": "2025-12-27T02:42:00.000Z",
+      "endedAt": "2025-12-27T02:43:00.000Z"
+    },
+    {
+      "name": "read /home/private/notes",
+      "kind": "step",
+      "status": "failed",
+      "attempts": 1,
+      "detail": "ENOENT: /home/private/notes",
+      "threadId": null,
+      "environmentId": null,
+      "result": null,
+      "said": null,
+      "startedAt": "2025-12-27T02:43:00.000Z",
+      "endedAt": "2025-12-27T02:44:00.000Z"
+    },
+    {
+      "name": "merge",
+      "kind": "ask",
+      "status": "completed",
+      "attempts": 1,
+      "detail": null,
+      "threadId": null,
+      "environmentId": null,
+      "result": {
+        "choice": "yes",
+        "answeredBy": "private"
+      },
+      "said": null,
+      "startedAt": "2025-12-27T02:44:00.000Z",
+      "endedAt": "2025-12-27T03:44:00.000Z"
+    },
+    {
+      "name": "report",
+      "kind": "step",
+      "status": "running",
+      "attempts": 1,
+      "detail": "private",
+      "threadId": null,
+      "environmentId": null,
+      "result": null,
+      "said": null,
+      "startedAt": "2025-12-27T03:44:00.000Z",
+      "endedAt": null
+    }
+  ]
+}
