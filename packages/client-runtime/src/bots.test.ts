@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 
 import {
   botDraftToRecordInput,
@@ -15,12 +15,38 @@ import {
   defaultRoomPrompt,
   draftFromBotRecord,
   emptyBotDraft,
+  firstBotProvider,
   isStaleBotSave,
   morningBriefDraft,
   roomScheduleTitle,
 } from "./bots.ts";
 
 describe("client-runtime bots helpers", () => {
+  it("starts a new bot on an agent that can work now, before one that only holds a cap", () => {
+    const provider = (
+      driver: string,
+      installed: boolean,
+      status: "authenticated" | "unauthenticated" | "unknown",
+    ) => ({
+      driver: ProviderDriverKind.make(driver),
+      instanceId: ProviderInstanceId.make(driver),
+      displayName: driver,
+      enabled: true,
+      installed,
+      auth: { status },
+    });
+    const codex = provider("codex", true, "authenticated");
+    const claude = provider("claudeAgent", false, "unknown");
+    const signedOut = provider("claudeAgent", true, "unauthenticated");
+    const antigravity = provider("antigravity", true, "authenticated");
+    const agent = provider("invincible-agent", true, "authenticated");
+    expect(firstBotProvider([codex, claude, antigravity, agent])).toBe(agent);
+    expect(firstBotProvider([codex, claude, antigravity])).toBe(antigravity);
+    expect(firstBotProvider([signedOut, agent])).toBe(agent);
+    expect(firstBotProvider([codex, claude])).toBe(claude);
+    expect(firstBotProvider([codex])).toBeUndefined();
+  });
+
   it("classifies Codex as refused, Antigravity as uncapped, and Claude/Invincible-Agent as ceiling-capable", () => {
     const codex = botProviderSupport({
       driver: "codex",

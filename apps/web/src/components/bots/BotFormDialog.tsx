@@ -7,6 +7,7 @@ import {
   botPlacementNote,
   botProviderSupport,
   draftFromBotRecord,
+  firstBotProvider,
   morningBriefDraft,
   emptyBotDraft,
   isStaleBotSave,
@@ -80,12 +81,8 @@ function pickInitialProvider(
   providers: ReadonlyArray<ServerProvider>,
   supportOptions?: BotProviderSupportOptions,
 ): ServerProvider | undefined {
-  const supported = providers.filter(
-    (provider) => provider.enabled && botProviderSupport(provider, supportOptions).supported,
-  );
   return (
-    supported.find((provider) => botProviderSupport(provider, supportOptions).holdsCeiling) ??
-    supported[0] ??
+    firstBotProvider(providers, supportOptions) ??
     providers.find((provider) => botProviderSupport(provider, supportOptions).supported)
   );
 }
