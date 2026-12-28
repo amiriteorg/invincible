@@ -16,6 +16,7 @@ import {
   type BotProviderSupportOptions,
   type BotStarter,
 } from "@t3tools/client-runtime/bots";
+import { botTitle } from "@t3tools/client-runtime/bot-sides";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -128,6 +129,7 @@ function FormField({
 export function BotFormDialog({
   environmentId,
   project,
+  personal = false,
   providers,
   ceilingInstanceIds,
   existing,
@@ -135,10 +137,13 @@ export function BotFormDialog({
   onClose,
   onSaved,
   onReload,
+  onDelete,
   starter,
 }: {
   readonly environmentId: EnvironmentId;
   readonly project: string;
+  /** One of the owner's own bots, which has a chat and no room, repository or task caps to set. */
+  readonly personal?: boolean;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly ceilingInstanceIds?: ReadonlyArray<string> | undefined;
   readonly existing: BotRecord | null;
@@ -147,6 +152,7 @@ export function BotFormDialog({
   readonly onClose: () => void;
   readonly onSaved: (name: string) => void;
   readonly onReload?: (() => void) | undefined;
+  readonly onDelete?: (() => void) | undefined;
   /** A ready-made bot: the form starts filled in. The morning brief is walled to those of these servers it reads. */
   readonly starter?:
     | {
@@ -282,7 +288,9 @@ export function BotFormDialog({
         <DialogHeader>
           <DialogTitle>
             {existing
-              ? `Edit @${existing.name}`
+              ? personal
+                ? `Edit ${botTitle(existing.name)}`
+                : `Edit @${existing.name}`
               : isBrief
                 ? "Set up the morning brief"
                 : template
@@ -291,12 +299,16 @@ export function BotFormDialog({
           </DialogTitle>
           <DialogDescription>
             {existing
-              ? "Changes take effect on the next task this bot starts."
-              : isBrief
-                ? "@brief reads what changed overnight and answers in the room. Nothing is saved until you press Save; then its 07:30 schedule opens for you to save too."
-                : template
-                  ? "Check what it's told and what it may spend. Nothing is saved until you press Save."
-                  : "Say what it looks after, which agent runs it, and what it may spend."}
+              ? personal
+                ? "Changes take effect with your next message."
+                : "Changes take effect on the next task this bot starts."
+              : personal
+                ? "It gets a chat of its own, and works there with no daily cap. Nothing is saved until you press Save."
+                : isBrief
+                  ? "@brief reads what changed overnight and answers in the room. Nothing is saved until you press Save; then its 07:30 schedule opens for you to save too."
+                  : template
+                    ? "Check what it's told and what it may spend. Nothing is saved until you press Save."
+                    : "Say what it looks after, which agent runs it, and what it may spend."}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -321,14 +333,16 @@ export function BotFormDialog({
                 </AlertDescription>
               </Alert>
             ) : null}
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className={personal ? "grid gap-4" : "grid gap-4 sm:grid-cols-2"}>
               <FormField
                 id="bot-name"
                 label="Name"
                 hint={
                   existing
                     ? "A bot keeps its name. To rename it, delete it and add a new one."
-                    : `You call it with @${draft.name || "docs"}. Lowercase letters, digits and dashes.`
+                    : personal
+                      ? "Lowercase letters, digits and dashes."
+                      : `You call it with @${draft.name || "docs"}. Lowercase letters, digits and dashes.`
                 }
               >
                 <Input
@@ -342,33 +356,35 @@ export function BotFormDialog({
                 />
               </FormField>
 
-              <FormField id="bot-deliver" label="Deliver" hint={deliverOption.hint}>
-                <Select
-                  value={draft.deliver}
-                  onValueChange={(value) => {
-                    if (value === "answer" || value === "branch" || value === "pr") {
-                      update({ deliver: value });
-                    }
-                  }}
-                >
-                  <SelectTrigger id="bot-deliver" aria-label="Deliver">
-                    <SelectValue>{deliverOption.label}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {DELIVER_OPTIONS.map((option) => {
-                      const requiresWrite = option.value === "branch" || option.value === "pr";
-                      const disabled = requiresWrite && !canWriteSourceControl;
-                      return (
-                        <SelectItem key={option.value} value={option.value} disabled={disabled}>
-                          {disabled
-                            ? `${option.label} (requires source-control write)`
-                            : option.label}
-                        </SelectItem>
-                      );
-                    })}
-                  </SelectPopup>
-                </Select>
-              </FormField>
+              {personal ? null : (
+                <FormField id="bot-deliver" label="Deliver" hint={deliverOption.hint}>
+                  <Select
+                    value={draft.deliver}
+                    onValueChange={(value) => {
+                      if (value === "answer" || value === "branch" || value === "pr") {
+                        update({ deliver: value });
+                      }
+                    }}
+                  >
+                    <SelectTrigger id="bot-deliver" aria-label="Deliver">
+                      <SelectValue>{deliverOption.label}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {DELIVER_OPTIONS.map((option) => {
+                        const requiresWrite = option.value === "branch" || option.value === "pr";
+                        const disabled = requiresWrite && !canWriteSourceControl;
+                        return (
+                          <SelectItem key={option.value} value={option.value} disabled={disabled}>
+                            {disabled
+                              ? `${option.label} (requires source-control write)`
+                              : option.label}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectPopup>
+                  </Select>
+                </FormField>
+              )}
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
@@ -443,7 +459,7 @@ export function BotFormDialog({
               </FormField>
             </div>
 
-            {support?.note ? (
+            {support?.note && !personal ? (
               <Alert variant="info" size="compact">
                 <InfoIcon />
                 <AlertDescription>{support.note}</AlertDescription>
@@ -464,208 +480,212 @@ export function BotFormDialog({
               />
             </FormField>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <FormField
-                id="bot-task-usd"
-                label="Per-task cap (USD)"
-                hint={
-                  support && !support.holdsCeiling
-                    ? "This agent can't hold a cap for one task; its daily cap still counts."
-                    : "One task stops at this much."
-                }
-              >
-                {support && !support.holdsCeiling ? (
-                  <Input id="bot-task-usd" value="none" disabled />
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <Select
-                      value={draft.taskUsdMode}
-                      onValueChange={(value) => {
-                        if (value === "capped" || value === "none") {
-                          update({ taskUsdMode: value });
-                        }
-                      }}
-                    >
-                      <SelectTrigger aria-label="Per-task cap mode">
-                        <SelectValue>
-                          {draft.taskUsdMode === "capped" ? "Capped" : "None"}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup>
-                        <SelectItem value="capped">Capped</SelectItem>
-                        <SelectItem value="none">None</SelectItem>
-                      </SelectPopup>
-                    </Select>
-                    {draft.taskUsdMode === "capped" ? (
-                      <Input
-                        id="bot-task-usd"
-                        inputMode="decimal"
-                        placeholder="1"
-                        value={draft.taskUsd}
-                        onChange={(event) => update({ taskUsd: event.target.value })}
-                        aria-label="Per-task cap in USD"
-                      />
-                    ) : null}
-                  </div>
-                )}
-              </FormField>
-
-              <FormField
-                id="bot-day-usd"
-                label="Daily cap (USD)"
-                hint="It stops and asks you at this much a day (UTC)."
-              >
-                <Input
-                  id="bot-day-usd"
-                  inputMode="decimal"
-                  placeholder="5"
-                  value={draft.dayUsd}
-                  onChange={(event) => update({ dayUsd: event.target.value })}
-                />
-              </FormField>
-            </div>
-
-            <Collapsible open={showMore} onOpenChange={setShowMore}>
-              <CollapsibleTrigger render={<Button variant="ghost-muted" size="xs" />}>
-                More options
-                <ChevronDownIcon
-                  aria-hidden
-                  className={cn("transition-transform", showMore && "rotate-180")}
-                />
-              </CollapsibleTrigger>
-              <CollapsiblePanel>
-                <div className="grid gap-4 pt-4">
+            {personal ? null : (
+              <>
+                <div className="grid gap-4 sm:grid-cols-2">
                   <FormField
-                    id="bot-base"
-                    label="Base branch"
-                    hint="Tasks start from this branch on origin, or in the project itself if it has no remote."
+                    id="bot-task-usd"
+                    label="Per-task cap (USD)"
+                    hint={
+                      support && !support.holdsCeiling
+                        ? "This agent can't hold a cap for one task; its daily cap still counts."
+                        : "One task stops at this much."
+                    }
                   >
-                    <Input
-                      id="bot-base"
-                      placeholder="main"
-                      value={draft.base}
-                      onChange={(event) => update({ base: event.target.value })}
-                    />
+                    {support && !support.holdsCeiling ? (
+                      <Input id="bot-task-usd" value="none" disabled />
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <Select
+                          value={draft.taskUsdMode}
+                          onValueChange={(value) => {
+                            if (value === "capped" || value === "none") {
+                              update({ taskUsdMode: value });
+                            }
+                          }}
+                        >
+                          <SelectTrigger aria-label="Per-task cap mode">
+                            <SelectValue>
+                              {draft.taskUsdMode === "capped" ? "Capped" : "None"}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value="capped">Capped</SelectItem>
+                            <SelectItem value="none">None</SelectItem>
+                          </SelectPopup>
+                        </Select>
+                        {draft.taskUsdMode === "capped" ? (
+                          <Input
+                            id="bot-task-usd"
+                            inputMode="decimal"
+                            placeholder="1"
+                            value={draft.taskUsd}
+                            onChange={(event) => update({ taskUsd: event.target.value })}
+                            aria-label="Per-task cap in USD"
+                          />
+                        ) : null}
+                      </div>
+                    )}
                   </FormField>
 
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <FormField
-                      id="bot-machine"
-                      label="Machine"
-                      hint={
-                        placement.machine === "auto"
-                          ? "Invincible picks the machine that has the project and the most room."
-                          : placement.machine === "here"
-                            ? "Always this server."
-                            : `Only ${machineChoice.label}: a run it can't take is refused, never sent elsewhere.`
-                      }
-                    >
-                      <Select
-                        value={placement.machine}
-                        onValueChange={(value) => {
-                          if (typeof value === "string")
-                            setPlacement({ machine: value, pushFromPin: false });
-                        }}
-                      >
-                        <SelectTrigger id="bot-machine" aria-label="Machine">
-                          <SelectValue>{machineChoice.label}</SelectValue>
-                        </SelectTrigger>
-                        <SelectPopup>
-                          {machineChoices.map((choice) => (
-                            <SelectItem key={choice.value} value={choice.value}>
-                              {choice.label}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
-                    </FormField>
-
-                    <FormField
-                      id="bot-runs-on"
-                      label="Platform"
-                      hint="The platform its runs need, such as macOS for an Apple build."
-                    >
-                      <Select
-                        value={placement.runsOn}
-                        onValueChange={(value) => {
-                          if (value === "any" || value === "macos" || value === "linux") {
-                            setPlacement({ runsOn: value });
-                          }
-                        }}
-                      >
-                        <SelectTrigger id="bot-runs-on" aria-label="Platform">
-                          <SelectValue>{RUNS_ON_LABELS[placement.runsOn]}</SelectValue>
-                        </SelectTrigger>
-                        <SelectPopup>
-                          {(["any", "macos", "linux"] as const).map((value) => (
-                            <SelectItem key={value} value={value}>
-                              {RUNS_ON_LABELS[value]}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
-                    </FormField>
-                  </div>
-
-                  {draft.deliver === "pr" && machineChoice.linked ? (
-                    <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                      <div className="min-w-0">
-                        <Label htmlFor="bot-push-from">
-                          Open pull requests from {machineChoice.label}
-                        </Label>
-                        <p className="text-xs text-muted-foreground">
-                          Its branch is pushed and its pull request opened there, with that
-                          machine's accounts.
-                        </p>
-                      </div>
-                      <Switch
-                        id="bot-push-from"
-                        checked={placement.pushFromPin}
-                        onCheckedChange={(checked) =>
-                          setPlacement({ pushFromPin: Boolean(checked) })
-                        }
-                      />
-                    </div>
-                  ) : null}
-
-                  <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                    <div className="min-w-0">
-                      <Label htmlFor="bot-listen">Listen to room</Label>
-                      <p className="text-xs text-muted-foreground">
-                        Respond to @all and plain room messages. Turn off for @name-only bots.
-                      </p>
-                    </div>
-                    <Switch
-                      id="bot-listen"
-                      checked={draft.listen}
-                      onCheckedChange={(checked) => update({ listen: Boolean(checked) })}
+                  <FormField
+                    id="bot-day-usd"
+                    label="Daily cap (USD)"
+                    hint="It stops and asks you at this much a day (UTC)."
+                  >
+                    <Input
+                      id="bot-day-usd"
+                      inputMode="decimal"
+                      placeholder="5"
+                      value={draft.dayUsd}
+                      onChange={(event) => update({ dayUsd: event.target.value })}
                     />
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                    <div className="min-w-0">
-                      <Label htmlFor="bot-notify">Push reports to phone</Label>
-                      <p className="text-xs text-muted-foreground">
-                        Send a notification when this bot posts an answer (on servers set up for
-                        push).
-                      </p>
-                    </div>
-                    <Switch
-                      id="bot-notify"
-                      checked={draft.notify}
-                      onCheckedChange={(checked) => update({ notify: Boolean(checked) })}
-                    />
-                  </div>
+                  </FormField>
                 </div>
-              </CollapsiblePanel>
-            </Collapsible>
 
-            {placementNote ? (
-              <Alert>
-                <InfoIcon />
-                <AlertDescription>{placementNote}</AlertDescription>
-              </Alert>
-            ) : null}
+                <Collapsible open={showMore} onOpenChange={setShowMore}>
+                  <CollapsibleTrigger render={<Button variant="ghost-muted" size="xs" />}>
+                    More options
+                    <ChevronDownIcon
+                      aria-hidden
+                      className={cn("transition-transform", showMore && "rotate-180")}
+                    />
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    <div className="grid gap-4 pt-4">
+                      <FormField
+                        id="bot-base"
+                        label="Base branch"
+                        hint="Tasks start from this branch on origin, or in the project itself if it has no remote."
+                      >
+                        <Input
+                          id="bot-base"
+                          placeholder="main"
+                          value={draft.base}
+                          onChange={(event) => update({ base: event.target.value })}
+                        />
+                      </FormField>
+
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <FormField
+                          id="bot-machine"
+                          label="Machine"
+                          hint={
+                            placement.machine === "auto"
+                              ? "Invincible picks the machine that has the project and the most room."
+                              : placement.machine === "here"
+                                ? "Always this server."
+                                : `Only ${machineChoice.label}: a run it can't take is refused, never sent elsewhere.`
+                          }
+                        >
+                          <Select
+                            value={placement.machine}
+                            onValueChange={(value) => {
+                              if (typeof value === "string")
+                                setPlacement({ machine: value, pushFromPin: false });
+                            }}
+                          >
+                            <SelectTrigger id="bot-machine" aria-label="Machine">
+                              <SelectValue>{machineChoice.label}</SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              {machineChoices.map((choice) => (
+                                <SelectItem key={choice.value} value={choice.value}>
+                                  {choice.label}
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        </FormField>
+
+                        <FormField
+                          id="bot-runs-on"
+                          label="Platform"
+                          hint="The platform its runs need, such as macOS for an Apple build."
+                        >
+                          <Select
+                            value={placement.runsOn}
+                            onValueChange={(value) => {
+                              if (value === "any" || value === "macos" || value === "linux") {
+                                setPlacement({ runsOn: value });
+                              }
+                            }}
+                          >
+                            <SelectTrigger id="bot-runs-on" aria-label="Platform">
+                              <SelectValue>{RUNS_ON_LABELS[placement.runsOn]}</SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              {(["any", "macos", "linux"] as const).map((value) => (
+                                <SelectItem key={value} value={value}>
+                                  {RUNS_ON_LABELS[value]}
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        </FormField>
+                      </div>
+
+                      {draft.deliver === "pr" && machineChoice.linked ? (
+                        <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                          <div className="min-w-0">
+                            <Label htmlFor="bot-push-from">
+                              Open pull requests from {machineChoice.label}
+                            </Label>
+                            <p className="text-xs text-muted-foreground">
+                              Its branch is pushed and its pull request opened there, with that
+                              machine's accounts.
+                            </p>
+                          </div>
+                          <Switch
+                            id="bot-push-from"
+                            checked={placement.pushFromPin}
+                            onCheckedChange={(checked) =>
+                              setPlacement({ pushFromPin: Boolean(checked) })
+                            }
+                          />
+                        </div>
+                      ) : null}
+
+                      <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                        <div className="min-w-0">
+                          <Label htmlFor="bot-listen">Listen to room</Label>
+                          <p className="text-xs text-muted-foreground">
+                            Respond to @all and plain room messages. Turn off for @name-only bots.
+                          </p>
+                        </div>
+                        <Switch
+                          id="bot-listen"
+                          checked={draft.listen}
+                          onCheckedChange={(checked) => update({ listen: Boolean(checked) })}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                        <div className="min-w-0">
+                          <Label htmlFor="bot-notify">Push reports to phone</Label>
+                          <p className="text-xs text-muted-foreground">
+                            Send a notification when this bot posts an answer (on servers set up for
+                            push).
+                          </p>
+                        </div>
+                        <Switch
+                          id="bot-notify"
+                          checked={draft.notify}
+                          onCheckedChange={(checked) => update({ notify: Boolean(checked) })}
+                        />
+                      </div>
+                    </div>
+                  </CollapsiblePanel>
+                </Collapsible>
+
+                {placementNote ? (
+                  <Alert>
+                    <InfoIcon />
+                    <AlertDescription>{placementNote}</AlertDescription>
+                  </Alert>
+                ) : null}
+              </>
+            )}
           </form>
         </DialogPanel>
         {error ? (
@@ -683,6 +703,17 @@ export function BotFormDialog({
           </div>
         ) : null}
         <DialogFooter>
+          {existing === null || onDelete === undefined ? null : (
+            <Button
+              type="button"
+              variant="ghost-destructive"
+              className="sm:me-auto"
+              disabled={saving}
+              onClick={onDelete}
+            >
+              Delete bot
+            </Button>
+          )}
           <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
             Cancel
           </Button>

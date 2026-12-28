@@ -305,7 +305,10 @@ function ProviderAccount({
                 ? gt`Not installed`
                 : usesCredentials
                   ? gt`Connect to load models`
-                  : gt`Not signed in`;
+                  : provider.auth.status === "unknown" && provider.status === "ready"
+                    ? // An agent on an API key answers without a sign-in, and doesn't report one.
+                      gt({ context: "agent status" })`Ready`
+                    : gt`Not signed in`;
   // A provider with several sign-in methods picks one from a menu on the same control.
   const methodActions: MenuAction[] = methods.map((method) => ({
     id: `method:${method.id}`,

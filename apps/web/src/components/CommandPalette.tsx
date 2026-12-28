@@ -67,6 +67,7 @@ import {
   BotIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
+  CodeXmlIcon,
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
@@ -140,6 +141,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
+import { useAppSide, useSwitchAppSide } from "./bots/appSide";
 import { useBotsEnvironmentIds } from "./bots/botsEnvironments";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 import { useStartTriage } from "../hooks/useStartTriage";
@@ -612,6 +614,8 @@ function OpenCommandPaletteDialog(props: {
     : undefined;
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
   const botsReachable = useBotsEnvironmentIds().length > 0;
+  const appSide = useAppSide();
+  const switchAppSide = useSwitchAppSide();
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
@@ -2127,16 +2131,19 @@ function OpenCommandPaletteDialog(props: {
       title: "Open bots",
       icon: <BotIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
-        await navigate({
-          to: "/workflows",
-          search: {
-            view: "bots",
-            ...(currentProject && currentProjectEnvironmentId
-              ? { env: currentProjectEnvironmentId, project: currentProject.workspaceRoot }
-              : {}),
-          },
-        });
+        await navigate({ to: "/workflows", search: { view: "bots" } });
       },
+    });
+  }
+  if (appSide === "bots") {
+    actionItems.push({
+      kind: "action",
+      value: "action:code",
+      searchTerms: ["code", "threads", "projects"],
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+      title: "Open code",
+      icon: <CodeXmlIcon className={ITEM_ICON_CLASS} />,
+      run: async () => switchAppSide("code"),
     });
   }
 

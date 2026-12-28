@@ -417,6 +417,7 @@ import {
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
+import { BotChatMark } from "../bots/BotChatMark";
 import { botThreadCopy } from "../bots/KeeperlessRoomNote";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
@@ -3392,6 +3393,7 @@ function ThreadFeedPlaceholder(props: {
   readonly bottomInset: number;
   readonly detail: string;
   readonly horizontalPadding: number;
+  readonly mark?: ReactNode;
   readonly title: string;
   readonly topInset: number;
 }) {
@@ -3408,6 +3410,7 @@ function ThreadFeedPlaceholder(props: {
       }}
     >
       <View className="max-w-[320px] items-center gap-2">
+        {props.mark}
         <Text className="text-center font-t3-bold text-lg text-foreground">{props.title}</Text>
         <Text className="text-center text-sm leading-normal text-foreground-secondary">
           {props.detail}
@@ -5501,6 +5504,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
           >
             <ThreadFeedPlaceholder
+              mark={<BotChatMark environmentId={props.environmentId} id={props.threadId} />}
               title={botCopy?.emptyTitle ?? gt`No conversation yet`}
               detail={
                 botCopy?.emptyDetail ??

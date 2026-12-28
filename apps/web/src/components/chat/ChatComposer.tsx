@@ -394,6 +394,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import { botChatCopy } from "@t3tools/client-runtime/bot-sides";
 import { KEEPERLESS_ROOM_PLACEHOLDER, KeeperlessRoomNote } from "../bots/KeeperlessRoomNote";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
@@ -1313,6 +1314,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // A keeper-less room sends to bots.send, which takes neither the model nor the mode, and the
   // server holds the bots' threads to the ceiling; with both pickers hidden, these would strand it.
   const keeperlessRoom = props.keeperlessRoom === true;
+  const botPlaceholder =
+    activeThread && botChatCopy(activeThread.id, activeThread.title)?.placeholder;
   // Nor does it need a provider that can continue the room's history.
   const sendNeedsProvider = noProviderAvailable && !keeperlessRoom;
   const sendDisabledReason =
@@ -4997,7 +5000,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       {offeredPromptSuggestion}
                     </span>
                   ) : (
-                    gt`Ask anything...`
+                    (botPlaceholder ?? gt`Ask anything...`)
                   )}
                 </button>
                 {collapsedComposerImagePreviews}
@@ -5200,7 +5203,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? gt`Enable a provider in Settings to send a message`
                               : props.keeperlessRoom
                                 ? KEEPERLESS_ROOM_PLACEHOLDER
-                                : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                                : (offeredPromptSuggestion ??
+                                  botPlaceholder ??
+                                  m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (

@@ -261,7 +261,7 @@ import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
-import { RoomBotAsks } from "../bots/BotAsks";
+import { ChatBotAsks, RoomBotAsks } from "../bots/BotAsks";
 import { botThreadCopy } from "../bots/KeeperlessRoomNote";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { threadOpens } from "../../state/threadOpens";
@@ -2077,7 +2077,9 @@ function ThreadDetailBody(
                     />
                     {props.keeperlessRoom === true ? (
                       <RoomBotAsks thread={props.selectedThread} />
-                    ) : null}
+                    ) : (
+                      <ChatBotAsks thread={props.selectedThread} />
+                    )}
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}
                       canOperateThread={props.canOperateThread}

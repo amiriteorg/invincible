@@ -92,6 +92,7 @@ import {
   type WorkflowRunNode,
   type WorkflowRunTone,
 } from "@t3tools/client-runtime/workflows";
+import { botRunEnd } from "@t3tools/client-runtime/bot-run-end";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 import { WorkflowReferenceChip } from "./WorkflowReferences";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
@@ -464,14 +465,17 @@ export function WorkflowRunFeed({
     // question is answered where it is, so the page stays put.
     if (!asks) panel.current?.scrollIntoView({ block: "nearest" });
   };
+  const botEnd = botRunEnd(run);
   const endWord =
-    run.status === "completed"
-      ? gt({ context: "how a workflow run ended" })`Finished`
-      : run.status === "stopped"
-        ? gt({ context: "how a workflow run ended" })`Stopped`
-        : run.status === "skipped"
-          ? gt({ context: "how a workflow run ended" })`Skipped`
-          : gt({ context: "how a workflow run ended" })`Cancelled`;
+    botEnd !== null
+      ? botEnd.word
+      : run.status === "completed"
+        ? gt({ context: "how a workflow run ended" })`Finished`
+        : run.status === "stopped"
+          ? gt({ context: "how a workflow run ended" })`Stopped`
+          : run.status === "skipped"
+            ? gt({ context: "how a workflow run ended" })`Skipped`
+            : gt({ context: "how a workflow run ended" })`Cancelled`;
   // While a question waits, the panel shows what led up to it.
   const asking =
     focus !== null &&
@@ -687,10 +691,10 @@ export function WorkflowRunFeed({
               ) : asking ? null : focus === "pause" ? (
                 pause(null, run.pauses, run.detail)
               ) : focus === "end" ? (
-                <FeedCard tone={run.status === "completed" ? "done" : "plain"}>
+                <FeedCard tone={run.status === "completed" && botEnd === null ? "done" : "plain"}>
                   <CardHead
                     mark={
-                      run.status === "completed" ? (
+                      run.status === "completed" && botEnd === null ? (
                         <CheckIcon className="size-3.5 text-success-foreground" />
                       ) : null
                     }

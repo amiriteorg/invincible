@@ -1,27 +1,30 @@
-import { View } from "react-native";
+import { botMark, I_BEAM_PATH, I_BEAM_VIEW_BOX } from "@t3tools/client-runtime/bot-mark";
+import { useId } from "react";
+import { Defs, LinearGradient, Path, Stop, Svg } from "react-native-svg";
 
-import { AppText as Text } from "../../components/ui/AppText";
-import { cn } from "../../lib/cn";
-import { projectAutoMonogram, projectIconColorClassNames } from "../../lib/projectIcon";
-
-/** A bot's mark: its first letter in the color its name gives it, round where a project's tile is square. */
+/** A bot's I-beam, in the finish its name gives it. */
 export function BotAvatar(props: { readonly name: string; readonly size: number }) {
-  const glyph = projectAutoMonogram(props.name);
-  const colors = projectIconColorClassNames(glyph?.kind === "monogram" ? glyph.color : "blue");
+  const id = useId();
+  const { light, stops, facets } = botMark(props.name);
   return (
-    <View
+    <Svg
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      className={cn("items-center justify-center rounded-full", colors.background)}
-      style={{ width: props.size, height: props.size }}
+      width={props.size}
+      height={props.size}
+      viewBox={I_BEAM_VIEW_BOX}
     >
-      <Text
-        allowFontScaling={false}
-        className={cn("font-t3-bold", colors.text)}
-        style={{ fontSize: props.size * 0.45, includeFontPadding: false }}
-      >
-        {props.name.charAt(0).toUpperCase()}
-      </Text>
-    </View>
+      <Defs>
+        <LinearGradient id={id} {...light}>
+          {stops.map(({ offset, color }) => (
+            <Stop key={offset} offset={offset} stopColor={color} />
+          ))}
+        </LinearGradient>
+      </Defs>
+      <Path d={I_BEAM_PATH} fill={`url(#${id})`} />
+      {facets.map(({ d, color, opacity }) => (
+        <Path key={d} d={d} fill={color} opacity={opacity} />
+      ))}
+    </Svg>
   );
 }

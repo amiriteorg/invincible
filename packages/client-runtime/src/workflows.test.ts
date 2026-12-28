@@ -160,6 +160,14 @@ describe("the list of runs", () => {
     expect(told({ status: "cancelled", endedAt: at(1), detail: "superseded" })).toBe(
       "Cancelled: superseded",
     );
+    expect(
+      told({
+        workflow: "bot",
+        status: "completed",
+        endedAt: at(1),
+        result: { answer: null, reason: "its turn failed", status: "failed" },
+      }),
+    ).toBe("Failed: reason: its turn failed");
   });
 
   it("says a run needs you while a run it invoked asks, whatever else it is at", () => {

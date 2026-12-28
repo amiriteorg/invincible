@@ -11,6 +11,7 @@ import type {
 export { botTitle } from "@t3tools/contracts";
 
 import { isBotChatThreadId } from "./botRoom.ts";
+import { botStarter } from "./botStarters.ts";
 import {
   hasUnseenCompletion,
   resolveThreadListStatus,
@@ -70,9 +71,17 @@ export interface BotStanding {
 const CHAT_NEEDS_YOU = new Set(["approval", "input", "action"]);
 const CHAT_WORKING = new Set(["preparing", "working"]);
 
+/** What a bot is for: a ready-made one's own line while it is told what it came with, else how its instructions start. */
+function aboutBot({ name, about }: Pick<BotSectionItem, "name" | "about">): string {
+  const starter = botStarter(name);
+  return starter !== undefined && starter.instructions.startsWith(about.replace(/…$/u, ""))
+    ? starter.blurb
+    : about;
+}
+
 /** Where a bot stands, from its tasks and its chat: what needs the owner first. */
 export function botStanding(
-  bot: Pick<BotSectionItem, "asks" | "about" | "agent" | "dayReached" | "activeRuns">,
+  bot: Pick<BotSectionItem, "name" | "asks" | "about" | "agent" | "dayReached" | "activeRuns">,
   chat: ThreadListRowStatusInput | null,
 ): BotStanding {
   if (bot.agent === null) return { tone: "stopped", text: "Needs fixing" };
@@ -92,7 +101,13 @@ export function botStanding(
   }
   if (chat !== null && hasUnseenCompletion(chat)) return { tone: "new", text: "New answer" };
   if (bot.dayReached) return { tone: "stopped", text: "Today's cap is reached" };
-  return { tone: "quiet", text: bot.about };
+  return { tone: "quiet", text: aboutBot(bot) };
+}
+
+/** What a bot's chat has for the owner while they are elsewhere: an answer it waits for, or one they haven't read. */
+export function botChatPulse(chat: ThreadListRowStatusInput): "needs-you" | "new" | null {
+  if (CHAT_NEEDS_YOU.has(resolveThreadListStatus(chat))) return "needs-you";
+  return hasUnseenCompletion(chat) ? "new" : null;
 }
 
 /** What an empty bot's chat and its composer say in place of a thread's; undefined for every other thread. */

@@ -14,6 +14,7 @@ import { useProject } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useChatBot } from "./useChatBot";
 
 function BotAskCard(props: { readonly environmentId: EnvironmentId; readonly ask: BotAsk }) {
   const { environmentId, ask } = props;
@@ -47,17 +48,19 @@ function BotAskCard(props: { readonly environmentId: EnvironmentId; readonly ask
           {`Task: ${ask.task}`}
         </Text>
       )}
-      {ask.choices.map((choice) => (
-        <Button
-          key={choice}
-          fullWidth
-          tone="secondary"
-          label={choice}
-          disabled={disabled}
-          loading={sending === choice}
-          onPress={() => void send(choice)}
-        />
-      ))}
+      <View className="flex-row flex-wrap gap-2 empty:hidden">
+        {ask.choices.map((choice) => (
+          <Button
+            key={choice}
+            size="compact"
+            tone="secondary"
+            label={choice}
+            disabled={disabled}
+            loading={sending === choice}
+            onPress={() => void send(choice)}
+          />
+        ))}
+      </View>
       {ask.reply ? (
         <>
           <TextInput
@@ -69,14 +72,16 @@ function BotAskCard(props: { readonly environmentId: EnvironmentId; readonly ask
             value={words}
             onChangeText={setWords}
           />
-          <Button
-            fullWidth
-            tone="primary"
-            label="Answer"
-            disabled={disabled || words.trim() === ""}
-            loading={sending === ""}
-            onPress={() => void send(null)}
-          />
+          {words.trim() === "" ? null : (
+            <Button
+              fullWidth
+              tone="primary"
+              label="Answer"
+              disabled={disabled}
+              loading={sending === ""}
+              onPress={() => void send(null)}
+            />
+          )}
         </>
       ) : null}
       {ask.stop ? (
@@ -101,7 +106,7 @@ function BotAskCard(props: { readonly environmentId: EnvironmentId; readonly ask
 /** What this project's bots wait on, each answered where it stands, as on web; nothing while none does. */
 export function BotAsks(props: {
   readonly environmentId: EnvironmentId;
-  readonly bots: BotsListResult["bots"];
+  readonly bots: ReadonlyArray<Pick<BotsListResult["bots"][number], "name" | "activeRuns">>;
 }) {
   const live = useEnvironmentQuery(
     serverEnvironment.workflowsLive({ environmentId: props.environmentId, input: {} }),
@@ -126,7 +131,24 @@ export function RoomBotAsks(props: {
       ? null
       : serverEnvironment.botsList({ environmentId, input: { project: project.workspaceRoot } }),
   );
-  if (!list.data) return null;
+  return list.data ? (
+    <AsksAboveComposer environmentId={environmentId} bots={list.data.bots} />
+  ) : null;
+}
+
+/** The same above the composer of a bot's own chat: what its tasks wait on, wherever they were asked. */
+export function ChatBotAsks({
+  thread,
+}: {
+  readonly thread: Pick<EnvironmentThreadShell, "environmentId" | "id">;
+}) {
+  const bot = useChatBot(thread);
+  return bot === undefined ? null : (
+    <AsksAboveComposer environmentId={thread.environmentId} bots={[bot]} />
+  );
+}
+
+function AsksAboveComposer(props: Parameters<typeof BotAsks>[0]) {
   return (
     <ScrollView
       style={{ maxHeight: 320, flexGrow: 0 }}
@@ -134,7 +156,7 @@ export function RoomBotAsks(props: {
       keyboardShouldPersistTaps="handled"
       nestedScrollEnabled
     >
-      <BotAsks environmentId={environmentId} bots={list.data.bots} />
+      <BotAsks {...props} />
     </ScrollView>
   );
 }

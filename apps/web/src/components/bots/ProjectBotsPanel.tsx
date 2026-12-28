@@ -9,6 +9,7 @@ import {
   stopBotCommand,
   type BotStarter,
 } from "@t3tools/client-runtime/bots";
+import { botTitle } from "@t3tools/client-runtime/bot-sides";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   isAtomCommandInterrupted,
@@ -27,6 +28,7 @@ import {
   BotIcon,
   CalendarClockIcon,
   ExternalLinkIcon,
+  MessageSquareIcon,
   MessageSquarePlusIcon,
   PencilIcon,
   PlusIcon,
@@ -41,6 +43,7 @@ import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { randomUUID } from "~/lib/utils";
 import { BotAsks } from "./BotAsks";
+import { BotAvatar } from "./BotAvatar";
 import { BotStarters } from "./BotStarters";
 import { defaultRoomPrompt, roomScheduleLinkSearch } from "./roomSchedule";
 import { useProjects } from "../../state/entities";
@@ -48,15 +51,6 @@ import { useEnvironmentQuery } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-} from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -64,6 +58,8 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../ui/textarea";
 import { BotFormDialog } from "./BotFormDialog";
 import { BotsOff } from "./BotsOff";
+import { DeleteBotDialog } from "./DeleteBotDialog";
+import { useOpenBotChat } from "./useOpenBotChat";
 import { roomPostWarningCopy, validateBotRoomMessage } from "@t3tools/client-runtime/bot-room";
 
 const DELIVER_LABELS: Readonly<Record<BotRecord["deliver"], string>> = {
@@ -91,13 +87,20 @@ function BotCard({
   item,
   providers,
   canOperate,
+  personal,
   stopping,
+  openingChat,
+  onChat,
   onEdit,
   onDelete,
   onStop,
   onOpenRun,
 }: {
   readonly item: BotListItem;
+  /** One of the owner's own, which works in its chat alone: no branch, no room and no cap to show. */
+  readonly personal: boolean;
+  readonly openingChat: boolean;
+  readonly onChat: (name: string) => void;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly canOperate: boolean;
   readonly stopping: boolean;
@@ -117,26 +120,30 @@ function BotCard({
   return (
     <div className="rounded-xl border bg-card p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
+        <BotAvatar name={name} />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-mono text-sm font-semibold text-foreground">@{name}</span>
+            <span className="text-sm font-semibold text-foreground">{botTitle(name)}</span>
             {record ? (
-              <>
-                <Badge size="sm" variant="secondary">
-                  {DELIVER_LABELS[record.deliver]}
-                </Badge>
-                <Badge size="sm" variant="outline">
-                  {record.base}
-                </Badge>
-                <Badge size="sm" variant={record.listen ? "info" : "outline"}>
-                  {record.listen ? "Listening" : "@mention only"}
-                </Badge>
-                {record.notify ? (
-                  <Badge size="sm" variant="outline">
-                    Notify
+              personal ? null : (
+                <>
+                  <span className="font-mono text-muted-foreground text-xs">@{name}</span>
+                  <Badge size="sm" variant="secondary">
+                    {DELIVER_LABELS[record.deliver]}
                   </Badge>
-                ) : null}
-              </>
+                  <Badge size="sm" variant="outline">
+                    {record.base}
+                  </Badge>
+                  <Badge size="sm" variant={record.listen ? "info" : "outline"}>
+                    {record.listen ? "Listening" : "@mention only"}
+                  </Badge>
+                  {record.notify ? (
+                    <Badge size="sm" variant="outline">
+                      Notify
+                    </Badge>
+                  ) : null}
+                </>
+              )
             ) : (
               <Badge size="sm" variant="error">
                 Invalid record
@@ -154,12 +161,18 @@ function BotCard({
                 {providerLabel(providers, record.agent.instanceId)} ·{" "}
                 <span className="font-mono">{record.agent.model}</span>
               </span>
-              {taskCap ? <span>{taskCap}</span> : null}
-              <span
-                className={dayReached !== null ? "font-medium text-warning-foreground" : undefined}
-              >
-                Today: {botSpendSummary(spentToday, record.budget.dayUsd)}
-              </span>
+              {personal ? null : (
+                <>
+                  {taskCap ? <span>{taskCap}</span> : null}
+                  <span
+                    className={
+                      dayReached !== null ? "font-medium text-warning-foreground" : undefined
+                    }
+                  >
+                    Today: {botSpendSummary(spentToday, record.budget.dayUsd)}
+                  </span>
+                </>
+              )}
             </div>
           ) : null}
         </div>
@@ -173,6 +186,17 @@ function BotCard({
             >
               <SquareIcon />
               Stop
+            </Button>
+          ) : null}
+          {record ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canOperate || openingChat}
+              onClick={() => onChat(name)}
+            >
+              <MessageSquareIcon />
+              {openingChat ? "Opening…" : "Chat"}
             </Button>
           ) : null}
           {record ? (
@@ -272,6 +296,7 @@ export function ProjectBotsPanel({
         .settings.mcpServers,
   );
   const navigate = useNavigate();
+  const chat = useOpenBotChat();
 
   const query = useEnvironmentQuery(
     selectedProject === null
@@ -295,7 +320,6 @@ export function ProjectBotsPanel({
     refreshList();
   }, [ceilingSignature, refreshList]);
 
-  const deleteBot = useAtomCommand(serverEnvironment.deleteBot);
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom);
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage);
 
@@ -311,7 +335,6 @@ export function ProjectBotsPanel({
     readonly staleRevision: string | undefined;
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
   const [openingRoom, setOpeningRoom] = useState(false);
   const [composerText, setComposerText] = useState("");
   const [sending, setSending] = useState(false);
@@ -347,6 +370,7 @@ export function ProjectBotsPanel({
   }
 
   const data = query.data;
+  const personal = data?.personal === true;
   const reopened =
     reopening === null
       ? undefined
@@ -458,6 +482,10 @@ export function ProjectBotsPanel({
 
   /** A new bot is written to in the room, so the first one opens it; opening costs no agent's turn. */
   const handleAdded = async (name: string, starter: BotStarter | null) => {
+    if (personal) {
+      await chat.open({ environmentId, project: selectedProject, name, say: starter?.say });
+      return;
+    }
     const roomThreadId =
       data?.room?.threadId ??
       (data?.roomClaimedBy === null && data.roomWorkflowRegistered ? await handleOpenRoom() : null);
@@ -485,25 +513,6 @@ export function ProjectBotsPanel({
         prompt: MORNING_BRIEF_PROMPT,
         dailyAt: "07:30",
       }),
-    });
-  };
-
-  const handleConfirmDelete = () => {
-    if (deleteTarget === null || deleting) return;
-    setActionError(null);
-    setDeleting(true);
-    void deleteBot({
-      environmentId,
-      input: { project: selectedProject, name: deleteTarget },
-    }).then((result) => {
-      setDeleting(false);
-      if (AsyncResult.isFailure(result)) {
-        if (isAtomCommandInterrupted(result)) return;
-        setActionError(commandFailureText(squashAtomCommandFailure(result)));
-        return;
-      }
-      setDeleteTarget(null);
-      query.refresh();
     });
   };
 
@@ -696,180 +705,182 @@ export function ProjectBotsPanel({
         {data?.workflowsEnabled ? (
           <>
             <BotAsks environmentId={environmentId} bots={data.bots} />
-            <section className="rounded-xl border bg-card p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-foreground">Room</h3>
-                  {data.room === null ? (
-                    <Badge size="sm" variant="outline">
-                      {data.roomClaimedBy ? "Opening…" : "Not opened"}
-                    </Badge>
-                  ) : (
-                    <Badge size="sm" variant="success">
-                      Open
-                    </Badge>
-                  )}
-                  <span className="text-xs text-muted-foreground">
-                    {data.room === null
-                      ? "A chat with this project's bots, pinned in the sidebar."
-                      : data.room.keeper
-                        ? "An agent reads each message and passes it to the right bot."
-                        : "Your messages go straight to the bots, and they answer in the room."}
-                  </span>
-                </div>
+            {personal && data.room === null ? null : (
+              <section className="rounded-xl border bg-card p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">Room</h3>
+                    {data.room === null ? (
+                      <Badge size="sm" variant="outline">
+                        {data.roomClaimedBy ? "Opening…" : "Not opened"}
+                      </Badge>
+                    ) : (
+                      <Badge size="sm" variant="success">
+                        Open
+                      </Badge>
+                    )}
+                    <span className="text-xs text-muted-foreground">
+                      {data.room === null
+                        ? "One chat with all of this project's bots."
+                        : data.room.keeper
+                          ? "An agent reads each message and passes it to the right bot."
+                          : "Your messages go straight to the bots, and they answer in the room."}
+                    </span>
+                  </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  {data.room === null ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={
-                        !canOperate ||
-                        openingRoom ||
-                        !data.workflowsEnabled ||
-                        data.roomClaimedBy !== null
-                      }
-                      onClick={() => void handleOpenRoom()}
-                    >
-                      <MessageSquarePlusIcon />
-                      {openingRoom ? "Opening…" : "Open room"}
-                    </Button>
-                  ) : (
-                    <>
-                      {activeRunCount > 0 ? (
-                        <Button
-                          size="xs"
-                          variant="destructive-outline"
-                          disabled={!canSend}
-                          onClick={() => handleStop(null)}
-                        >
-                          <SquareIcon />
-                          {stoppingTarget === "__all__" ? "Stopping…" : "Stop all"}
-                        </Button>
-                      ) : null}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {data.room === null ? (
                       <Button
-                        size="xs"
+                        size="sm"
                         variant="outline"
-                        render={
-                          <Link
-                            to="/$environmentId/$threadId"
-                            params={{
-                              environmentId,
-                              threadId: ThreadId.make(data.room.threadId),
-                            }}
-                          />
+                        disabled={
+                          !canOperate ||
+                          openingRoom ||
+                          !data.workflowsEnabled ||
+                          data.roomClaimedBy !== null
                         }
+                        onClick={() => void handleOpenRoom()}
                       >
-                        Open room
-                        <ExternalLinkIcon />
+                        <MessageSquarePlusIcon />
+                        {openingRoom ? "Opening…" : "Open room"}
                       </Button>
-                      {selectedProjectEntry !== undefined ? (
+                    ) : (
+                      <>
+                        {activeRunCount > 0 ? (
+                          <Button
+                            size="xs"
+                            variant="destructive-outline"
+                            disabled={!canSend}
+                            onClick={() => handleStop(null)}
+                          >
+                            <SquareIcon />
+                            {stoppingTarget === "__all__" ? "Stopping…" : "Stop all"}
+                          </Button>
+                        ) : null}
                         <Button
                           size="xs"
                           variant="outline"
                           render={
                             <Link
-                              to="/settings/scheduled-tasks"
-                              search={roomScheduleLinkSearch({
+                              to="/$environmentId/$threadId"
+                              params={{
                                 environmentId,
                                 threadId: ThreadId.make(data.room.threadId),
-                                projectId: selectedProjectEntry.id,
-                                prompt:
-                                  composerText.trim() !== ""
-                                    ? composerText
-                                    : defaultRoomPrompt(
-                                        data.bots
-                                          .filter((item) => item.record?.listen === true)
-                                          .map((item) => item.name),
-                                      ),
-                              })}
+                              }}
                             />
                           }
                         >
-                          <CalendarClockIcon />
-                          Schedule a message
+                          Open room
+                          <ExternalLinkIcon />
                         </Button>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {data.room !== null ? (
-                <div className="mt-3.5 space-y-2.5 border-t pt-3.5">
-                  {data.bots.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-muted-foreground">Mention:</span>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        type="button"
-                        onClick={() => insertMention("@all")}
-                      >
-                        @all
-                      </Button>
-                      {data.bots
-                        .filter((item) => item.record !== null)
-                        .map((item) => (
+                        {selectedProjectEntry !== undefined ? (
                           <Button
-                            key={item.name}
                             size="xs"
                             variant="outline"
-                            type="button"
-                            onClick={() => insertMention(`@${item.name}`)}
+                            render={
+                              <Link
+                                to="/settings/scheduled-tasks"
+                                search={roomScheduleLinkSearch({
+                                  environmentId,
+                                  threadId: ThreadId.make(data.room.threadId),
+                                  projectId: selectedProjectEntry.id,
+                                  prompt:
+                                    composerText.trim() !== ""
+                                      ? composerText
+                                      : defaultRoomPrompt(
+                                          data.bots
+                                            .filter((item) => item.record?.listen === true)
+                                            .map((item) => item.name),
+                                        ),
+                                })}
+                              />
+                            }
                           >
-                            @{item.name}
+                            <CalendarClockIcon />
+                            Schedule a message
                           </Button>
-                        ))}
-                    </div>
-                  ) : null}
-
-                  <Textarea
-                    rows={2}
-                    placeholder="Message the room (@name, @all, or stop @name)…"
-                    value={composerText}
-                    disabled={!canCompose}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      composerTextRef.current = next;
-                      if (failedMessage === null) setActionError(null);
-                      setComposerText(next);
-                    }}
-                    onKeyDown={handleComposerKeyDown}
-                    aria-label="Room message"
-                  />
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-muted-foreground">
-                      {lastSent ? (
-                        <span className="inline-flex items-center gap-2">
-                          <span>{lastSent.summary}.</span>
-                          <Button
-                            size="xs"
-                            variant="link"
-                            type="button"
-                            onClick={() => onOpenRun(lastSent.runId)}
-                          >
-                            View run
-                          </Button>
-                        </span>
-                      ) : (
-                        <span>Press ⌘/Ctrl + Enter to send.</span>
-                      )}
-                    </div>
-                    <Button
-                      size="sm"
-                      type="button"
-                      disabled={!canSendNew || composerText.trim() === ""}
-                      onClick={() => dispatchRoomText(composerText, "Sent to room", true)}
-                    >
-                      <SendIcon />
-                      {sending ? "Sending…" : "Send"}
-                    </Button>
+                        ) : null}
+                      </>
+                    )}
                   </div>
                 </div>
-              ) : null}
-            </section>
+
+                {data.room !== null ? (
+                  <div className="mt-3.5 space-y-2.5 border-t pt-3.5">
+                    {data.bots.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-muted-foreground">Mention:</span>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          type="button"
+                          onClick={() => insertMention("@all")}
+                        >
+                          @all
+                        </Button>
+                        {data.bots
+                          .filter((item) => item.record !== null)
+                          .map((item) => (
+                            <Button
+                              key={item.name}
+                              size="xs"
+                              variant="outline"
+                              type="button"
+                              onClick={() => insertMention(`@${item.name}`)}
+                            >
+                              @{item.name}
+                            </Button>
+                          ))}
+                      </div>
+                    ) : null}
+
+                    <Textarea
+                      rows={2}
+                      placeholder="Message the room (@name, @all, or stop @name)…"
+                      value={composerText}
+                      disabled={!canCompose}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        composerTextRef.current = next;
+                        if (failedMessage === null) setActionError(null);
+                        setComposerText(next);
+                      }}
+                      onKeyDown={handleComposerKeyDown}
+                      aria-label="Room message"
+                    />
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs text-muted-foreground">
+                        {lastSent ? (
+                          <span className="inline-flex items-center gap-2">
+                            <span>{lastSent.summary}.</span>
+                            <Button
+                              size="xs"
+                              variant="link"
+                              type="button"
+                              onClick={() => onOpenRun(lastSent.runId)}
+                            >
+                              View run
+                            </Button>
+                          </span>
+                        ) : (
+                          <span>Press ⌘/Ctrl + Enter to send.</span>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        type="button"
+                        disabled={!canSendNew || composerText.trim() === ""}
+                        onClick={() => dispatchRoomText(composerText, "Sent to room", true)}
+                      >
+                        <SendIcon />
+                        {sending ? "Sending…" : "Send"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </section>
+            )}
 
             <section className="space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -893,7 +904,9 @@ export function ProjectBotsPanel({
                       <EmptyMedia variant="icon">
                         <BotIcon />
                       </EmptyMedia>
-                      <EmptyTitle>No bots in this project yet</EmptyTitle>
+                      <EmptyTitle>
+                        {personal ? "No bots of your own yet" : "No bots in this project yet"}
+                      </EmptyTitle>
                       <EmptyDescription>
                         Start with a ready-made one below, or add your own.
                       </EmptyDescription>
@@ -908,6 +921,11 @@ export function ProjectBotsPanel({
                       item={item}
                       providers={providers}
                       canOperate={canOperate}
+                      personal={personal}
+                      openingChat={chat.opening === `${environmentId}:${item.name}`}
+                      onChat={(name) =>
+                        void chat.open({ environmentId, project: selectedProject, name })
+                      }
                       stopping={stoppingTarget === item.name || stoppingTarget === "__all__"}
                       onEdit={(record) =>
                         setDialogTarget({ mode: "edit", record, revision: item.revision })
@@ -921,6 +939,7 @@ export function ProjectBotsPanel({
               )}
             </section>
             <BotStarters
+              kind={personal ? "personal" : "code"}
               taken={new Set(data.bots.map((item) => item.name))}
               disabled={!canOperate}
               onPick={(bot) => setDialogTarget({ mode: "starter", bot })}
@@ -940,6 +959,7 @@ export function ProjectBotsPanel({
           }
           environmentId={environmentId}
           project={selectedProject}
+          personal={personal}
           providers={providers}
           ceilingInstanceIds={data?.ceilingInstanceIds}
           existing={editor.mode === "edit" ? editor.record : null}
@@ -986,32 +1006,15 @@ export function ProjectBotsPanel({
         </div>
       ) : null}
 
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setDeleteTarget(null);
-        }}
-      >
-        <AlertDialogPopup>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {deleteTarget ? `Delete @${deleteTarget}?` : "Delete bot?"}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              This removes the bot&apos;s configuration from this project. Active runs will not be
-              cancelled automatically; stop them first if needed.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" disabled={deleting} />}>
-              Cancel
-            </AlertDialogClose>
-            <Button variant="destructive" disabled={deleting} onClick={handleConfirmDelete}>
-              {deleting ? "Deleting…" : "Delete bot"}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
+      {deleteTarget === null ? null : (
+        <DeleteBotDialog
+          environmentId={environmentId}
+          project={selectedProject}
+          name={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={query.refresh}
+        />
+      )}
     </div>
   );
 }

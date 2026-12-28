@@ -46,6 +46,8 @@ describe("client-runtime bots helpers", () => {
     expect(firstBotProvider([codex, claude, antigravity, agent])).toBe(agent);
     expect(firstBotProvider([codex, claude, antigravity])).toBe(antigravity);
     expect(firstBotProvider([signedOut, agent])).toBe(agent);
+    const readyClaude = provider("claudeAgent", true, "authenticated");
+    expect(firstBotProvider([readyClaude, agent])).toBe(agent);
     expect(firstBotProvider([codex, claude])).toBe(claude);
     expect(firstBotProvider([codex])).toBeUndefined();
   });

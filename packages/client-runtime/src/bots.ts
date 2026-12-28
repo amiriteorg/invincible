@@ -112,7 +112,7 @@ export function botProviderSupport(
   };
 }
 
-/** The agent a new bot starts on: one that can work now, then one that holds a task's cap. */
+/** The agent a new bot starts on: one that can work now, Invincible-Agent before another that holds a task's cap. */
 export function firstBotProvider<
   Provider extends Pick<
     ServerProvider,
@@ -126,7 +126,11 @@ export function firstBotProvider<
     ({ installed, auth }) => installed && auth.status !== "unauthenticated",
   );
   const from = ready.length > 0 ? ready : supported;
-  return from.find((provider) => botProviderSupport(provider, options).holdsCeiling) ?? from[0];
+  return (
+    from.find(({ instanceId }) => INVINCIBLE_AGENT_HINT.test(String(instanceId))) ??
+    from.find((provider) => botProviderSupport(provider, options).holdsCeiling) ??
+    from[0]
+  );
 }
 
 export interface BotFormDraft {

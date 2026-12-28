@@ -5,7 +5,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { workflowQuestionKey, type BotsListResult, type EnvironmentId } from "@t3tools/contracts";
+import { workflowQuestionKey, type BotListItem, type EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { BotIcon } from "lucide-react";
 import { useState } from "react";
@@ -15,6 +15,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { useBotsServers } from "./useBotsServers";
 
 function BotAskCard({
   environmentId,
@@ -118,7 +119,7 @@ export function BotAsks({
   bots,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly bots: BotsListResult["bots"];
+  readonly bots: ReadonlyArray<Pick<BotListItem, "name" | "activeRuns">>;
 }) {
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
   const asks = botAsks(bots, live.data?.questions ?? []);
@@ -150,6 +151,25 @@ export function RoomBotAsks({
   return (
     <div className="mb-2 max-h-80 overflow-y-auto empty:hidden">
       <BotAsks environmentId={environmentId} bots={list.data?.bots ?? []} />
+    </div>
+  );
+}
+
+/** The same above the composer of a bot's own chat: what its tasks wait on, wherever they were asked. */
+export function ChatBotAsks({
+  environmentId,
+  threadId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: string;
+}) {
+  const { sections } = useBotsServers();
+  const bots = sections
+    .flatMap((section) => section.bots)
+    .filter(({ chatThreadId }) => chatThreadId === threadId);
+  return (
+    <div className="mb-2 max-h-80 overflow-y-auto empty:hidden">
+      <BotAsks environmentId={environmentId} bots={bots} />
     </div>
   );
 }

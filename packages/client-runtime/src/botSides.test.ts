@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { type BotOverviewItem, type BotOverviewProject, EnvironmentId } from "@t3tools/contracts";
 
 import { isBotThreadId } from "./botRoom.ts";
+import { botStarter } from "./botStarters.ts";
 import { botSections, botStanding, botTitle } from "./botSides.ts";
 
 const bot = (name: string, patch: Partial<BotOverviewItem> = {}): BotOverviewItem => ({
@@ -68,6 +69,8 @@ describe("the bots' side", () => {
   it("says what a quiet bot is for, and what stopped one that can't work", () => {
     const quiet = { ...bot("guide"), asks: 0 };
     expect(botStanding(quiet, null)).toEqual({ tone: "quiet", text: "guide does one thing." });
+    const readyMade = { ...quiet, name: "assistant", about: "You are the owner's assistant." };
+    expect(botStanding(readyMade, null).text).toBe(botStarter("assistant")?.blurb);
     expect(botStanding({ ...quiet, dayReached: true }, null).tone).toBe("stopped");
     expect(botStanding({ ...quiet, agent: null }, null).text).toBe("Needs fixing");
     expect(botStanding({ ...quiet, activeRuns: [run("r1"), run("r2")] }, null).text).toBe(

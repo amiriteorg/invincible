@@ -188,6 +188,9 @@ export function BotsHome(props: { readonly header: ReactNode }) {
   const [showOthers, setShowOthers] = useState(false);
   const [preparing, setPreparing] = useState<string | null>(null);
   const connected = environments.filter(({ connection }) => connection.phase === "connected");
+  const connecting = environments.some(
+    ({ connection: { phase } }) => phase === "connecting" || phase === "reconnecting",
+  );
   const idsKey = JSON.stringify(connected.map(({ environmentId }) => environmentId));
   const overviews = useAtomValue(serverEnvironment.botsOverviewAcross(idsKey));
   const live = useAtomValue(serverEnvironment.workflowsLiveAcross(idsKey));
@@ -295,7 +298,7 @@ export function BotsHome(props: { readonly header: ReactNode }) {
       {isReady && connected.length === 0 ? (
         <EmptyState
           variant="plain"
-          title="No server connected"
+          title={connecting ? "Connecting…" : "No server connected"}
           detail="Bots live on your servers. They show here when one connects."
         />
       ) : null}

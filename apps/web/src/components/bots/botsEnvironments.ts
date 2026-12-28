@@ -1,11 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isBotThreadId } from "@t3tools/client-runtime/bot-room";
+import { botChatPulse } from "@t3tools/client-runtime/bot-sides";
 import type { EnvironmentId } from "@t3tools/contracts";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations, environmentSummaries } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
+import { environmentThreadShells } from "../../state/threads";
 import { workflowEnvironmentIdsAtom } from "../workflows/useWorkflowEnvironmentIds";
 
 /** The connected servers bots can be opened on: those with workflows on, then those that can turn them on. */
@@ -41,6 +45,23 @@ const botsNeedYouAtom = Atom.make((get) => {
 
 export function useBotsNeedYou() {
   return useAtomValue(botsNeedYouAtom);
+}
+
+/** What the Bots side has for the owner while they work on code: its tasks' questions, and its chats. */
+const botsPulseAtom = Atom.make((get) => {
+  let needsYou = get(botsNeedYouAtom).count;
+  let unread = false;
+  for (const thread of get(environmentThreadShells.quietThreadShellsAtom)) {
+    if (!isBotThreadId(thread.id) || thread.archivedAt !== null) continue;
+    const pulse = botChatPulse(thread);
+    if (pulse === "needs-you") needsYou += 1;
+    else if (pulse === "new") unread = true;
+  }
+  return { needsYou, unread };
+}).pipe(Atom.withEquality(Equal.equals));
+
+export function useBotsPulse() {
+  return useAtomValue(botsPulseAtom);
 }
 
 /** The project's copy on the first of `environmentIds` that has it. */
