@@ -15,6 +15,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
 import * as ServerConfig from "../config.ts";
+import * as LaunchNotices from "../mcp/LaunchNotices.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -125,6 +126,7 @@ const machine = (launched: Array<ThreadLaunch.ThreadLaunchInput>) =>
           isScratchProject: () => Effect.succeed(false),
         }),
         Layer.mock(PeerForwarding.PeerForwarding)({}),
+        Layer.mock(LaunchNotices.LaunchNotices)({}),
         Layer.mock(ThreadImportService.ThreadImportService)({}),
         Layer.mock(HandoffImport.HandoffImport)({}),
         Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
