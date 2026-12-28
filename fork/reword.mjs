@@ -1,6 +1,6 @@
 // The wording (fork/rebrand.ts) on files that are run as they are, not bundled, in a copy that is built: the desktop
 // app's packaging script (scripts/build-desktop-artifact.ts) names its id, product, schemes, homepage and the texts macOS
-// asks with; its afterPack becomes the fork's (fork/mac/after-pack.cjs). Upstream's files stay upstream's in the
+// asks with; its afterPack for the Mac becomes the fork's (fork/mac/after-pack.cjs). Upstream's files stay upstream's in the
 // repository, so they merge. A git checkout is refused: this rewrites files. usage: node fork/reword.mjs <file>...
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -13,7 +13,7 @@ const ROOT = NodePath.resolve(import.meta.dirname, "..");
 export const EDITS = [
   {
     file: "scripts/build-desktop-artifact.ts",
-    from: '"scripts/prepare-server-compile-cache.cjs"',
+    from: '"scripts/macos-after-pack.ts"',
     to: '"fork/mac/after-pack.cjs"',
   },
 ];

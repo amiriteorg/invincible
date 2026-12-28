@@ -37,7 +37,8 @@ latest seldom meets an edit of ours.
    writes the Mac's Icon Composer project, the web manifest's name, and removes the `.well-known` files that let T3's
    phone apps claim this server's links, in the copy a build runs in (`fork/ultra/build.sh`, `fork/mini-build.sh`); it
    refuses a git checkout. `fork/reword.mjs` does the same for the desktop packaging script, which runs unbundled, and
-   points its afterPack at the fork's (`fork/mac/after-pack.cjs`: upstream's, then the Mac app's name (10.) and the release's bundled workflows).
+   points its afterPack for the Mac at the fork's (`fork/mac/after-pack.cjs`: upstream's, then the Mac app's name (10.) and
+   the release's bundled workflows). `fork/mac/build.sh` refuses an app without them.
 4. **The phone app's identity, when its copy is built.** `fork/mobile/prepare.mjs` makes upstream's
    `apps/mobile/app.config.ts` end in `withFork(config)` (`fork/mobile/config.ts`: ids, name, version, icons, splash, no
    Clerk, relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording

@@ -5,8 +5,6 @@ const NodeChildProcess = require("node:child_process");
 const NodeFS = require("node:fs");
 const NodePath = require("node:path");
 
-const upstream = require("../../scripts/prepare-server-compile-cache.cjs");
-
 function bundleWorkflows(app) {
   const source = NodePath.join(__dirname, "../workflows");
   const destination = NodePath.join(app, "Contents/Resources/fork/workflows");
@@ -27,7 +25,8 @@ function bundleWorkflows(app) {
 }
 
 module.exports = async (context) => {
-  await upstream(context);
+  const upstream = await import("../../scripts/macos-after-pack.ts");
+  await upstream.default(context);
   if (context.electronPlatformName !== "darwin") return;
   const app = NodePath.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   NodeChildProcess.execFileSync(NodePath.join(__dirname, "display-name.sh"), [app], {

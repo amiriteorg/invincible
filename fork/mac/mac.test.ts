@@ -289,6 +289,11 @@ NodeTest.test(
     const built = reworded(read(edit!.file), edit!.file);
     NodeAssert.equal(built.split(edit!.to).length, 2);
     NodeAssert.ok(!built.includes(edit!.from));
+    // Set per platform, over the config's first: the Mac's must be the fork's, or the app has no bots and upstream's name.
+    NodeAssert.deepEqual(
+      [...built.matchAll(/buildConfig\.afterPack = [^"]*"([^"]+)"/g)].map(([, hook]) => hook),
+      ["fork/mac/after-pack.cjs", "scripts/linux-after-pack.ts"],
+    );
     // A build retried in the copy it reworded meets its own edit, exactly as it left it, and leaves it so.
     NodeAssert.equal(reworded(built, edit!.file), built);
     for (const file of [
@@ -313,13 +318,10 @@ NodeTest.test(
     );
     for (const build of ["fork/mac/build.sh", "fork/mini-build.sh"])
       NodeAssert.ok(read(build).includes(`node fork/reword.mjs ${edit!.file} `), build);
-    NodeAssert.match(
-      read("fork/mac/after-pack.cjs"),
-      /require\("\.\.\/\.\.\/scripts\/prepare-server-compile-cache\.cjs"\)/,
-    );
-    NodeAssert.ok(
-      NodeFS.existsSync(NodePath.join(root, "scripts/prepare-server-compile-cache.cjs")),
-    );
+    // The hook the edit takes the place of is the one the fork's runs first.
+    const upstreams = JSON.parse(edit!.from);
+    NodeAssert.ok(read("fork/mac/after-pack.cjs").includes(`import("../../${upstreams}")`));
+    NodeAssert.ok(NodeFS.existsSync(NodePath.join(root, upstreams)));
     NodeAssert.ok(read("fork/mac/display-name.sh").includes(`NAME="${DISPLAY_NAME}"`));
   },
 );
