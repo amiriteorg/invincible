@@ -38,7 +38,8 @@ latest seldom meets an edit of ours.
    phone apps claim this server's links, in the copy a build runs in (`fork/ultra/build.sh`, `fork/mini-build.sh`); it
    refuses a git checkout. `fork/reword.mjs` does the same for the desktop packaging script, which runs unbundled, and
    points its afterPack for the Mac at the fork's (`fork/mac/after-pack.cjs`: upstream's, then the Mac app's name (10.) and
-   the release's bundled workflows). `fork/mac/build.sh` refuses an app without them.
+   the release's bundled workflows). `fork/mac/build.sh` refuses an app without them. The Windows app gets its shown name
+   and the workflows the same way (below, "The Windows app").
 4. **The phone app's identity, when its copy is built.** `fork/mobile/prepare.mjs` makes upstream's
    `apps/mobile/app.config.ts` end in `withFork(config)` (`fork/mobile/config.ts`: ids, name, version, icons, splash, no
    Clerk, relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording
@@ -794,6 +795,8 @@ One row each; `fork/upstream-merge.sh` fails where this table and the edits diff
 | `fork/brand/`                                                                                                                                                                                                                                               | The app's mark, the owner's IW monogram, as the drawing all icons come from (`brand.mjs`)                                                    |
 | `fork/icons.mjs`, `fork/reword.mjs`, `fork/mac/app-icon.icon/`                                                                                                                                                                                              | A built copy's icons and packaging words                                                                                                     |
 | `fork/mac/after-pack.cjs`, `fork/mac/display-name.sh`                                                                                                                                                                                                       | The name macOS shows the Mac app by and its bundled `fork/workflows/` files, put in as it is packed                                          |
+| `fork/bundled-workflows.cjs`                                                                                                                                                                                                                                | Puts the `fork/workflows/` files in a desktop app as it is packed, for the Mac and Windows                                                   |
+| `fork/win/` (`build.mjs`, `win.test.ts`)                                                                                                                                                                                                                    | The Windows app: built on a Windows machine, unsigned                                                                                        |
 | `fork/upstream-merge.sh`, `fork/upstream-merge.test.ts`, `fork/reviewed-github.txt`                                                                                                                                                                         | Taking upstream's changes; the files under `.github/` a person has read                                                                      |
 | `fork/sync-ultra.sh`, `fork/ultra/build.sh`, `fork/ultra/tests.sh`, `fork/ultra/quiet.sh`, `fork/ultra/failures.mjs`, `fork/ultra/verdict.mjs`, `fork/ultra/known-failing.txt`, `fork/ultra/left.sh`, `fork/ultra/end-left.sh`                              | Building and testing on Ultra                                                                                                                |
 | `fork/release-ultra.sh`, `fork/ultra/gate.sh`, `fork/ultra/gate.test.ts`, `fork/ultra/zone.sh`, `fork/ultra/release.sh`, `fork/ultra/setup.sh`, `fork/ultra/invz.service`, `fork/ultra/invz-egress.{nft,service}`, `fork/ultra/node-writes.mjs`             | Releasing a gated commit to a zone                                                                                                           |
@@ -1014,6 +1017,18 @@ then refuses every job but a `v*` tag of this repository running that workflow, 
 step. It checks main by reading main's history, without files, from GitHub. So no pull request, branch or commit that
 didn't land reaches the keychain. Its job-completed hook (`fork/mac/runner-job-completed.sh`) locks the keychain again
 however the job ended.
+
+## The Windows app
+
+`node fork/win/build.mjs <version> <out>`, on a Windows x64 machine with Node and Rust's MSVC toolchain, in a copy that is no
+git checkout (GitHub's archive of a commit, which names it), builds the installer as `fork/mac/build.sh` builds the Mac app.
+Nothing signs it, so Windows warns before a downloaded copy runs, and no release job makes it: it is built and installed by
+hand. It differs from upstream's in what `fork/reword.mjs` edits:
+
+- The Start menu and the uninstaller say Invincible Wrangler. The program is `Invincible.exe`, in `Programs\invapp`.
+- The workflows are in `server.asar`, not loose as in the Mac app: upstream fails an installer of more than 80 loose files,
+  which Windows is slow to unpack, and the workflows alone are over 40.
+- It has no compile cache, as upstream's Windows app, built on Linux, has none: made on Windows it is 240 more loose files.
 
 ## The phone apps
 
