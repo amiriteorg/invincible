@@ -571,6 +571,8 @@ export interface BotAsk {
   readonly question: WorkflowQuestion;
   /** What it asks, without the "@name asks:" its title starts with. */
   readonly text: string;
+  /** The task it asks about, cut short; null where the question doesn't name one. */
+  readonly task: string | null;
   /** Answers the bot suggests, or "go on" at its day's cap. */
   readonly choices: ReadonlyArray<string>;
   /** Takes an answer in the owner's own words. */
@@ -581,16 +583,24 @@ export interface BotAsk {
 const REPLY = "reply";
 const STOP = "stop";
 
-const askOf = (bot: string, question: WorkflowQuestion, view: WorkflowQuestionView): BotAsk => ({
-  bot,
-  question,
-  text: view.body ?? view.title,
-  choices: view.choices
-    .map(({ value }) => value)
-    .filter((value) => value !== REPLY && value !== STOP),
-  reply: view.choices.some(({ value }) => value === REPLY),
-  stop: view.choices.some(({ value }) => value === STOP),
-});
+/** How `lib/bot.mjs` ends a question that names its task. */
+const TASK_LINE = "\n\nTask: ";
+
+function askOf(bot: string, question: WorkflowQuestion, view: WorkflowQuestionView): BotAsk {
+  const body = view.body ?? view.title;
+  const taskAt = body.lastIndexOf(TASK_LINE);
+  return {
+    bot,
+    question,
+    text: taskAt < 0 ? body : body.slice(0, taskAt),
+    task: taskAt < 0 ? null : body.slice(taskAt + TASK_LINE.length),
+    choices: view.choices
+      .map(({ value }) => value)
+      .filter((value) => value !== REPLY && value !== STOP),
+    reply: view.choices.some(({ value }) => value === REPLY),
+    stop: view.choices.some(({ value }) => value === STOP),
+  };
+}
 
 /** The open questions among `questions` that this project's bots asked, oldest first, as the server lists them. */
 export function botAsks(

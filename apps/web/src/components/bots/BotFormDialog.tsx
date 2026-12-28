@@ -28,9 +28,10 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { InfoIcon } from "lucide-react";
+import { ChevronDownIcon, InfoIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { cn } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "../../state/server";
 import { yourMachines } from "../settings/YourMachinesSettings";
@@ -38,6 +39,7 @@ import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   Dialog,
   DialogDescription,
@@ -177,6 +179,7 @@ export function BotFormDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
+  const [showMore, setShowMore] = useState(existing !== null);
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const setBot = useAtomCommand(serverEnvironment.setBot);
   const machinesQuery = useEnvironmentQuery(yourMachines({ environmentId, input: {} }));
@@ -291,7 +294,9 @@ export function BotFormDialog({
               ? "Changes take effect on the next task this bot starts."
               : isBrief
                 ? "@brief reads what changed overnight and answers in the room. Nothing is saved until you press Save; then its 07:30 schedule opens for you to save too."
-                : "Give a bot a role, agent, delivery mode, and daily cap for this project."}
+                : template
+                  ? "Check what it's told and what it may spend. Nothing is saved until you press Save."
+                  : "Say what it looks after, which agent runs it, and what it may spend."}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -316,25 +321,55 @@ export function BotFormDialog({
                 </AlertDescription>
               </Alert>
             ) : null}
-            <FormField
-              id="bot-name"
-              label="Name"
-              hint={
-                existing
-                  ? "Bot names cannot be changed while editing; delete and add a new bot to rename."
-                  : 'Lowercase slug used for @mentions (for example, "docs" or "triage").'
-              }
-            >
-              <Input
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
                 id="bot-name"
-                placeholder="docs"
-                value={draft.name}
-                disabled={existing !== null}
-                onChange={(event) => update({ name: event.target.value })}
-                maxLength={32}
-                autoFocus={existing === null}
-              />
-            </FormField>
+                label="Name"
+                hint={
+                  existing
+                    ? "A bot keeps its name. To rename it, delete it and add a new one."
+                    : `You call it with @${draft.name || "docs"}. Lowercase letters, digits and dashes.`
+                }
+              >
+                <Input
+                  id="bot-name"
+                  placeholder="docs"
+                  value={draft.name}
+                  disabled={existing !== null}
+                  onChange={(event) => update({ name: event.target.value })}
+                  maxLength={32}
+                  autoFocus={existing === null}
+                />
+              </FormField>
+
+              <FormField id="bot-deliver" label="Deliver" hint={deliverOption.hint}>
+                <Select
+                  value={draft.deliver}
+                  onValueChange={(value) => {
+                    if (value === "answer" || value === "branch" || value === "pr") {
+                      update({ deliver: value });
+                    }
+                  }}
+                >
+                  <SelectTrigger id="bot-deliver" aria-label="Deliver">
+                    <SelectValue>{deliverOption.label}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {DELIVER_OPTIONS.map((option) => {
+                      const requiresWrite = option.value === "branch" || option.value === "pr";
+                      const disabled = requiresWrite && !canWriteSourceControl;
+                      return (
+                        <SelectItem key={option.value} value={option.value} disabled={disabled}>
+                          {disabled
+                            ? `${option.label} (requires source-control write)`
+                            : option.label}
+                        </SelectItem>
+                      );
+                    })}
+                  </SelectPopup>
+                </Select>
+              </FormField>
+            </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
               <FormField id="bot-agent" label="Agent">
@@ -415,133 +450,19 @@ export function BotFormDialog({
               </Alert>
             ) : null}
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <FormField id="bot-deliver" label="Deliver" hint={deliverOption.hint}>
-                <Select
-                  value={draft.deliver}
-                  onValueChange={(value) => {
-                    if (value === "answer" || value === "branch" || value === "pr") {
-                      update({ deliver: value });
-                    }
-                  }}
-                >
-                  <SelectTrigger id="bot-deliver" aria-label="Deliver">
-                    <SelectValue>{deliverOption.label}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {DELIVER_OPTIONS.map((option) => {
-                      const requiresWrite = option.value === "branch" || option.value === "pr";
-                      const disabled = requiresWrite && !canWriteSourceControl;
-                      return (
-                        <SelectItem key={option.value} value={option.value} disabled={disabled}>
-                          {disabled
-                            ? `${option.label} (requires source-control write)`
-                            : option.label}
-                        </SelectItem>
-                      );
-                    })}
-                  </SelectPopup>
-                </Select>
-              </FormField>
-
-              <FormField
-                id="bot-base"
-                label="Base branch"
-                hint="Tasks start from this branch on origin, or in the project itself if it has no remote."
-              >
-                <Input
-                  id="bot-base"
-                  placeholder="main"
-                  value={draft.base}
-                  onChange={(event) => update({ base: event.target.value })}
-                />
-              </FormField>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <FormField
-                id="bot-machine"
-                label="Machine"
-                hint={
-                  placement.machine === "auto"
-                    ? "Invincible picks the machine that has the project and the most room."
-                    : placement.machine === "here"
-                      ? "Always this server."
-                      : `Only ${machineChoice.label}: a run it can't take is refused, never sent elsewhere.`
-                }
-              >
-                <Select
-                  value={placement.machine}
-                  onValueChange={(value) => {
-                    if (typeof value === "string")
-                      setPlacement({ machine: value, pushFromPin: false });
-                  }}
-                >
-                  <SelectTrigger id="bot-machine" aria-label="Machine">
-                    <SelectValue>{machineChoice.label}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {machineChoices.map((choice) => (
-                      <SelectItem key={choice.value} value={choice.value}>
-                        {choice.label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </FormField>
-
-              <FormField
-                id="bot-runs-on"
-                label="Platform"
-                hint="The platform its runs need, such as macOS for an Apple build."
-              >
-                <Select
-                  value={placement.runsOn}
-                  onValueChange={(value) => {
-                    if (value === "any" || value === "macos" || value === "linux") {
-                      setPlacement({ runsOn: value });
-                    }
-                  }}
-                >
-                  <SelectTrigger id="bot-runs-on" aria-label="Platform">
-                    <SelectValue>{RUNS_ON_LABELS[placement.runsOn]}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {(["any", "macos", "linux"] as const).map((value) => (
-                      <SelectItem key={value} value={value}>
-                        {RUNS_ON_LABELS[value]}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </FormField>
-            </div>
-
-            {draft.deliver === "pr" && machineChoice.linked ? (
-              <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                <div className="min-w-0">
-                  <Label htmlFor="bot-push-from">
-                    Open pull requests from {machineChoice.label}
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    Its branch is pushed and its pull request opened there, with that machine's
-                    accounts.
-                  </p>
-                </div>
-                <Switch
-                  id="bot-push-from"
-                  checked={placement.pushFromPin}
-                  onCheckedChange={(checked) => setPlacement({ pushFromPin: Boolean(checked) })}
-                />
-              </div>
-            ) : null}
-
-            {placementNote ? (
-              <Alert>
-                <InfoIcon />
-                <AlertDescription>{placementNote}</AlertDescription>
-              </Alert>
-            ) : null}
+            <FormField
+              id="bot-instructions"
+              label="Instructions"
+              hint="What it looks after, what it leaves alone, and what a good answer has."
+            >
+              <Textarea
+                id="bot-instructions"
+                rows={5}
+                placeholder="Keep documentation accurate, concise, and verified against the source."
+                value={draft.instructions}
+                onChange={(event) => update({ instructions: event.target.value })}
+              />
+            </FormField>
 
             <div className="grid gap-4 sm:grid-cols-2">
               <FormField
@@ -549,8 +470,8 @@ export function BotFormDialog({
                 label="Per-task cap (USD)"
                 hint={
                   support && !support.holdsCeiling
-                    ? 'Fixed to "none" for this agent.'
-                    : 'Default $1.00. Switch to "none" to run uncapped.'
+                    ? "This agent can't hold a cap for one task; its daily cap still counts."
+                    : "One task stops at this much."
                 }
               >
                 {support && !support.holdsCeiling ? (
@@ -589,7 +510,11 @@ export function BotFormDialog({
                 )}
               </FormField>
 
-              <FormField id="bot-day-usd" label="Daily cap (USD)" hint="UTC day spend ceiling.">
+              <FormField
+                id="bot-day-usd"
+                label="Daily cap (USD)"
+                hint="It stops and asks you at this much a day (UTC)."
+              >
                 <Input
                   id="bot-day-usd"
                   inputMode="decimal"
@@ -600,47 +525,147 @@ export function BotFormDialog({
               </FormField>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-              <div className="min-w-0">
-                <Label htmlFor="bot-listen">Listen to room</Label>
-                <p className="text-xs text-muted-foreground">
-                  Respond to @all and plain room messages. Turn off for @name-only bots.
-                </p>
-              </div>
-              <Switch
-                id="bot-listen"
-                checked={draft.listen}
-                onCheckedChange={(checked) => update({ listen: Boolean(checked) })}
-              />
-            </div>
+            <Collapsible open={showMore} onOpenChange={setShowMore}>
+              <CollapsibleTrigger render={<Button variant="ghost-muted" size="xs" />}>
+                More options
+                <ChevronDownIcon
+                  aria-hidden
+                  className={cn("transition-transform", showMore && "rotate-180")}
+                />
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                <div className="grid gap-4 pt-4">
+                  <FormField
+                    id="bot-base"
+                    label="Base branch"
+                    hint="Tasks start from this branch on origin, or in the project itself if it has no remote."
+                  >
+                    <Input
+                      id="bot-base"
+                      placeholder="main"
+                      value={draft.base}
+                      onChange={(event) => update({ base: event.target.value })}
+                    />
+                  </FormField>
 
-            <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-              <div className="min-w-0">
-                <Label htmlFor="bot-notify">Push reports to phone</Label>
-                <p className="text-xs text-muted-foreground">
-                  Send a notification when this bot posts an answer (on servers set up for push).
-                </p>
-              </div>
-              <Switch
-                id="bot-notify"
-                checked={draft.notify}
-                onCheckedChange={(checked) => update({ notify: Boolean(checked) })}
-              />
-            </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <FormField
+                      id="bot-machine"
+                      label="Machine"
+                      hint={
+                        placement.machine === "auto"
+                          ? "Invincible picks the machine that has the project and the most room."
+                          : placement.machine === "here"
+                            ? "Always this server."
+                            : `Only ${machineChoice.label}: a run it can't take is refused, never sent elsewhere.`
+                      }
+                    >
+                      <Select
+                        value={placement.machine}
+                        onValueChange={(value) => {
+                          if (typeof value === "string")
+                            setPlacement({ machine: value, pushFromPin: false });
+                        }}
+                      >
+                        <SelectTrigger id="bot-machine" aria-label="Machine">
+                          <SelectValue>{machineChoice.label}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {machineChoices.map((choice) => (
+                            <SelectItem key={choice.value} value={choice.value}>
+                              {choice.label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </FormField>
 
-            <FormField
-              id="bot-instructions"
-              label="Instructions"
-              hint="Describe the bot's scope, boundaries, and what good work looks like."
-            >
-              <Textarea
-                id="bot-instructions"
-                rows={3}
-                placeholder="Keep documentation accurate, concise, and verified against the source."
-                value={draft.instructions}
-                onChange={(event) => update({ instructions: event.target.value })}
-              />
-            </FormField>
+                    <FormField
+                      id="bot-runs-on"
+                      label="Platform"
+                      hint="The platform its runs need, such as macOS for an Apple build."
+                    >
+                      <Select
+                        value={placement.runsOn}
+                        onValueChange={(value) => {
+                          if (value === "any" || value === "macos" || value === "linux") {
+                            setPlacement({ runsOn: value });
+                          }
+                        }}
+                      >
+                        <SelectTrigger id="bot-runs-on" aria-label="Platform">
+                          <SelectValue>{RUNS_ON_LABELS[placement.runsOn]}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {(["any", "macos", "linux"] as const).map((value) => (
+                            <SelectItem key={value} value={value}>
+                              {RUNS_ON_LABELS[value]}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </FormField>
+                  </div>
+
+                  {draft.deliver === "pr" && machineChoice.linked ? (
+                    <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                      <div className="min-w-0">
+                        <Label htmlFor="bot-push-from">
+                          Open pull requests from {machineChoice.label}
+                        </Label>
+                        <p className="text-xs text-muted-foreground">
+                          Its branch is pushed and its pull request opened there, with that
+                          machine's accounts.
+                        </p>
+                      </div>
+                      <Switch
+                        id="bot-push-from"
+                        checked={placement.pushFromPin}
+                        onCheckedChange={(checked) =>
+                          setPlacement({ pushFromPin: Boolean(checked) })
+                        }
+                      />
+                    </div>
+                  ) : null}
+
+                  <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                    <div className="min-w-0">
+                      <Label htmlFor="bot-listen">Listen to room</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Respond to @all and plain room messages. Turn off for @name-only bots.
+                      </p>
+                    </div>
+                    <Switch
+                      id="bot-listen"
+                      checked={draft.listen}
+                      onCheckedChange={(checked) => update({ listen: Boolean(checked) })}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                    <div className="min-w-0">
+                      <Label htmlFor="bot-notify">Push reports to phone</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Send a notification when this bot posts an answer (on servers set up for
+                        push).
+                      </p>
+                    </div>
+                    <Switch
+                      id="bot-notify"
+                      checked={draft.notify}
+                      onCheckedChange={(checked) => update({ notify: Boolean(checked) })}
+                    />
+                  </div>
+                </div>
+              </CollapsiblePanel>
+            </Collapsible>
+
+            {placementNote ? (
+              <Alert>
+                <InfoIcon />
+                <AlertDescription>{placementNote}</AlertDescription>
+              </Alert>
+            ) : null}
           </form>
         </DialogPanel>
         {error ? (

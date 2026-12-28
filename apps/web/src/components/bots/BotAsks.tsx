@@ -52,9 +52,10 @@ function BotAskCard({
         <BotIcon aria-hidden className="size-4 text-warning-foreground" />
         <span>@{ask.bot} needs an answer</span>
       </p>
-      <p className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap text-muted-foreground">
-        {ask.text}
-      </p>
+      <p className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap">{ask.text}</p>
+      {ask.task === null ? null : (
+        <p className="mt-1 truncate text-muted-foreground text-xs">Task: {ask.task}</p>
+      )}
       <form
         className="mt-3 flex flex-wrap items-center gap-2"
         onSubmit={(event) => {

@@ -42,6 +42,11 @@ function BotAskCard(props: { readonly environmentId: EnvironmentId; readonly ask
         {`@${ask.bot} needs an answer`}
       </Text>
       <Text className="text-base text-foreground">{ask.text}</Text>
+      {ask.task === null ? null : (
+        <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+          {`Task: ${ask.task}`}
+        </Text>
+      )}
       {ask.choices.map((choice) => (
         <Button
           key={choice}

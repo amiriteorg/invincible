@@ -705,7 +705,7 @@ describe("ProjectBotsPanel", () => {
       question("run-of-another-workflow", "merge", { title: "Merge it?", choices: ["yes"] }),
       question("run-active-1", "ask/1", {
         title: "@docs asks: Which guide?",
-        data: { body: "Which guide is current?" },
+        data: { body: "Which guide is current?\n\nTask: @docs check the setup guide" },
         choices: ["v2", "reply", "stop"],
       }),
     ];
@@ -720,7 +720,8 @@ describe("ProjectBotsPanel", () => {
       />,
     );
     const card = screen.getByRole("region", { name: "@docs needs an answer" });
-    await expect.element(card.getByText("Which guide is current?")).toBeVisible();
+    await expect.element(card.getByText("Which guide is current?", { exact: true })).toBeVisible();
+    await expect.element(card.getByText("Task: @docs check the setup guide")).toBeVisible();
     await expect.element(screen.getByText("Merge it?")).not.toBeInTheDocument();
     await expect.element(card.getByRole("button", { name: "Answer" })).toBeDisabled();
     await card.getByRole("textbox", { name: "Answer @docs" }).fill("the old one is gone");
