@@ -9,7 +9,7 @@ import { cn } from "../../../lib/cn";
 import { ConnectionStatusDot } from "../../connection/ConnectionStatusDot";
 
 /**
- * One integration in a settings list: its mark with a status dot, what state it is in, an
+ * One integration in a settings list: its mark, a status dot beside what state it is in, an
  * optional switch, and its own page behind the row. The layout of the Environments list's rows.
  */
 export function SettingsProviderRow(props: {
@@ -32,16 +32,7 @@ export function SettingsProviderRow(props: {
   const summary = (
     <View className="min-w-0 flex-1 gap-0.5">
       <View className="flex-row items-center gap-2 overflow-hidden">
-        <View className="size-5 items-center justify-center">
-          {props.icon}
-          <View className="absolute -top-1 -left-1">
-            <ConnectionStatusDot
-              state={props.ready ? "connected" : "available"}
-              pulse={false}
-              size={7}
-            />
-          </View>
-        </View>
+        <View className="size-5 items-center justify-center">{props.icon}</View>
         <Text className="shrink-0 text-base font-t3-bold leading-snug text-foreground">
           {props.label}
         </Text>
@@ -54,9 +45,19 @@ export function SettingsProviderRow(props: {
           </Text>
         ) : null}
       </View>
-      <Text className="text-xs text-foreground-muted" numberOfLines={2}>
-        {props.description}
-      </Text>
+      <View className="flex-row items-start gap-0.5">
+        {/* Under the mark's center, beside the words it stands for: over the mark it hid part of the logo. */}
+        <View className="w-5 items-center">
+          <ConnectionStatusDot
+            state={props.ready ? "connected" : "available"}
+            pulse={false}
+            size={7}
+          />
+        </View>
+        <Text className="min-w-0 flex-1 pl-1.5 text-xs text-foreground-muted" numberOfLines={2}>
+          {props.description}
+        </Text>
+      </View>
     </View>
   );
   return (

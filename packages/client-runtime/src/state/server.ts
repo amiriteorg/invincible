@@ -1428,6 +1428,27 @@ export function createServerEnvironmentAtoms<R, E>(
       sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
     ).pipe(Atom.withLabel(`environment-data:server:workflows:live-across:${environmentIdsKey}`));
   });
+  // Fork: every bot on a server, read again as its bots or their tasks change (fork/workflows/BOTS.md, "A bot's chat").
+  const botsOverview = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:overview",
+    tag: WS_METHODS.botsOverview,
+    refreshTrigger: ({ environmentId }) => {
+      const snapshot = liveWorkflowSnapshot(environmentId);
+      return Atom.make((get) => {
+        const live = snapshot(get);
+        return `${get(botChangesAtom(environmentId))}:${live === undefined ? "" : botsListRefreshSignature(live)}`;
+      });
+    },
+  });
+  const botsOverviewAcross = Atom.family((environmentIdsKey: string) => {
+    const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
+      environmentId,
+      atom: botsOverview({ environmentId, input: {} }),
+    }));
+    return Atom.make((get) =>
+      sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
+    ).pipe(Atom.withLabel(`environment-data:server:bots:overview-across:${environmentIdsKey}`));
+  });
   // One change of a run or file at a time per target, so a double click does not act twice.
   const workflowRunConcurrency = {
     mode: "singleFlight" as const,
@@ -1762,17 +1783,8 @@ export function createServerEnvironmentAtoms<R, E>(
       },
     }),
     // Fork: every bot on the server, for the Bots side's sidebar and the phone's Bots tab.
-    botsOverview: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:bots:overview",
-      tag: WS_METHODS.botsOverview,
-      refreshTrigger: ({ environmentId }) => {
-        const snapshot = liveWorkflowSnapshot(environmentId);
-        return Atom.make((get) => {
-          const live = snapshot(get);
-          return `${get(botChangesAtom(environmentId))}:${live === undefined ? "" : botsListRefreshSignature(live)}`;
-        });
-      },
-    }),
+    botsOverview,
+    botsOverviewAcross,
     // Fork: the machines this server links to, which the bot forms offer as places a bot runs (fork/workflows/BOTS.md).
     yourMachines: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:fork:your-machines",

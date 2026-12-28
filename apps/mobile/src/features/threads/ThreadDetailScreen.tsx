@@ -262,7 +262,7 @@ import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import { RoomBotAsks } from "../bots/BotAsks";
-import { keeperlessRoomCopy } from "../bots/KeeperlessRoomNote";
+import { botThreadCopy } from "../bots/KeeperlessRoomNote";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { threadOpens } from "../../state/threadOpens";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
@@ -2292,8 +2292,11 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
-                            : (keeperlessRoomCopy(props.keeperlessRoom)?.placeholder ??
-                              gt`Ask anything`)
+                            : (botThreadCopy({
+                                keeperlessRoom: props.keeperlessRoom,
+                                threadId: props.selectedThread.id,
+                                title: props.selectedThread.title,
+                              })?.placeholder ?? gt`Ask anything`)
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

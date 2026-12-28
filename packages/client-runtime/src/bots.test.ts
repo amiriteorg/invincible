@@ -12,6 +12,7 @@ import {
   botsCeilingSignature,
   botsListRefreshSignature,
   botStarterDraft,
+  botStartersOf,
   botsUnsupportedByServer,
   briefServers,
   defaultRoomPrompt,
@@ -571,6 +572,19 @@ describe("the morning brief's template", () => {
     });
     expect(saved).toMatchObject(BOT_STARTERS.map(({ name, deliver }) => ({ name, deliver })));
     expect(BOT_STARTERS.filter(({ listen }) => listen).map(({ name }) => name)).toEqual(["guide"]);
+  });
+
+  it("fills a form that saves from every bot of the owner's own, none of which writes to a repository", () => {
+    const provider = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const personal = botStartersOf("personal");
+    const names = new Set(BOT_STARTERS.map(({ name }) => name));
+    for (const starter of personal) {
+      const { draft } = botStarterDraft(starter, { ...claude, servers: {}, hasRemote: false });
+      const built = botDraftToRecordInput(draft, "/home/owner/Personal", provider);
+      expect(built.ok && built.record).toMatchObject({ deliver: "answer", listen: false });
+      // One name is one bot on a server, whichever project it lives in.
+      expect(names.has(starter.name)).toBe(false);
+    }
   });
 
   it("has a pull-request bot answer in the room where the project has no remote, and says so", () => {

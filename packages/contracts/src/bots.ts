@@ -33,6 +33,10 @@ export const BotName = Schema.String.check(
 );
 export type BotName = typeof BotName.Type;
 
+/** "morning-brief" as lists and its chat show it: "Morning brief". A message still reaches it as @morning-brief. */
+export const botTitle = (name: string) =>
+  name.charAt(0).toUpperCase() + name.slice(1).replace(/-+/gu, " ");
+
 export const BotBaseBranch = Schema.String.check(
   Schema.makeFilter(
     (value) =>
@@ -217,6 +221,8 @@ export const BotsListResult = Schema.Struct({
   /** Authoritative provider instance ids on this server that enforce per-task spend ceilings. */
   ceilingInstanceIds: Schema.optional(Schema.Array(Schema.String)),
   bots: Schema.Array(BotListItem),
+  /** The owner's own project rather than a repository's (`bots.openHome`). Absent from an older server. */
+  personal: Schema.optional(Schema.Boolean),
   /** Why the list is empty when the path isn't a registered project; read from the registry alone, never the disk. */
   unregistered: Schema.optional(Schema.String),
 });

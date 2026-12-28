@@ -45,6 +45,9 @@ import { CopyDeviceCodeRow } from "../../fork/CopyDeviceCodeRow";
 import { needsInlineProviderInstall } from "../../fork/providerInstall";
 import { ProviderInstallRow } from "../../fork/ProviderInstallRow";
 
+/** Names older servers gave these agents, which are not an owner's own: the row needs no second name beside one. */
+const FORMER_PROVIDER_NAMES: Readonly<Record<string, string>> = { cursor: "Cursor", grok: "Grok" };
+
 export function SettingsProviderAccountsRouteScreen() {
   const gt = useGT();
   const environmentMenu = useSettingsEnvironmentMenu();
@@ -468,7 +471,9 @@ function ProviderAccount({
             key={email}
             name={name}
             status={
-              name === providerName || provider.driver === "acpRegistry"
+              name === providerName ||
+              provider.driver === "acpRegistry" ||
+              FORMER_PROVIDER_NAMES[provider.driver] === name
                 ? status
                 : [providerName, status].filter(Boolean).join(" · ")
             }

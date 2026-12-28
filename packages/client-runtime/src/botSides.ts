@@ -1,0 +1,110 @@
+/* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
+// The app has two sides: code, with its threads, and bots, with their chats and rooms. Both clients draw them from here.
+import type {
+  BotOverviewItem,
+  BotOverviewProject,
+  BotsOverviewResult,
+  EnvironmentId,
+  WorkflowQuestion,
+} from "@t3tools/contracts";
+
+export { botTitle } from "@t3tools/contracts";
+
+import { isBotChatThreadId } from "./botRoom.ts";
+import {
+  hasUnseenCompletion,
+  resolveThreadListStatus,
+  type ThreadListRowStatusInput,
+} from "./state/threadStatus.ts";
+
+export interface BotsServer {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly overview: BotsOverviewResult;
+  /** What its workflow runs wait on the owner for. */
+  readonly questions: ReadonlyArray<Pick<WorkflowQuestion, "runId">>;
+}
+
+export interface BotSectionItem extends BotOverviewItem {
+  /** How many of its tasks wait on the owner. */
+  readonly asks: number;
+}
+
+export interface BotSection extends Omit<BotOverviewProject, "bots"> {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  /** Its server's name, given only when more than one is listed. */
+  readonly server: string | null;
+  readonly bots: ReadonlyArray<BotSectionItem>;
+}
+
+/** Every bot on the given servers by project: the owner's own first, then their projects by name. */
+export function botSections(servers: ReadonlyArray<BotsServer>): ReadonlyArray<BotSection> {
+  const sections = servers.flatMap(({ environmentId, label, overview, questions }) => {
+    const asked = questions.map(({ runId }) => runId);
+    return overview.projects.map((project) => ({
+      ...project,
+      key: `${environmentId}:${project.projectId}`,
+      environmentId,
+      server: servers.length > 1 ? label : null,
+      bots: project.bots.map((bot) => ({
+        ...bot,
+        asks: asked.filter((runId) => bot.activeRuns.some((run) => run.runId === runId)).length,
+      })),
+    }));
+  });
+  return [...sections].sort(
+    (left, right) =>
+      Number(right.personal) - Number(left.personal) || left.title.localeCompare(right.title),
+  );
+}
+
+export type BotTone = "needs-you" | "working" | "new" | "stopped" | "quiet";
+
+export interface BotStanding {
+  readonly tone: BotTone;
+  /** What it is doing, or what it is for when it is doing nothing. */
+  readonly text: string;
+}
+
+const CHAT_NEEDS_YOU = new Set(["approval", "input", "action"]);
+const CHAT_WORKING = new Set(["preparing", "working"]);
+
+/** Where a bot stands, from its tasks and its chat: what needs the owner first. */
+export function botStanding(
+  bot: Pick<BotSectionItem, "asks" | "about" | "agent" | "dayReached" | "activeRuns">,
+  chat: ThreadListRowStatusInput | null,
+): BotStanding {
+  if (bot.agent === null) return { tone: "stopped", text: "Needs fixing" };
+  const chatStatus = chat === null ? "ready" : resolveThreadListStatus(chat);
+  if (bot.asks > 0 || CHAT_NEEDS_YOU.has(chatStatus)) {
+    return { tone: "needs-you", text: "Needs you" };
+  }
+  if (CHAT_WORKING.has(chatStatus)) return { tone: "working", text: "Working" };
+  if (bot.activeRuns.length > 0) {
+    return {
+      tone: "working",
+      text: bot.activeRuns.length === 1 ? "Working" : `Working on ${bot.activeRuns.length} tasks`,
+    };
+  }
+  if (chatStatus === "failed" || chatStatus === "limited") {
+    return { tone: "stopped", text: "Couldn't answer" };
+  }
+  if (chat !== null && hasUnseenCompletion(chat)) return { tone: "new", text: "New answer" };
+  if (bot.dayReached) return { tone: "stopped", text: "Today's cap is reached" };
+  return { tone: "quiet", text: bot.about };
+}
+
+/** What an empty bot's chat and its composer say in place of a thread's; undefined for every other thread. */
+export const botChatCopy = (threadId: string, title: string) =>
+  isBotChatThreadId(threadId)
+    ? {
+        placeholder: `Message ${title}`,
+        emptyTitle: "No messages yet",
+        emptyDetail: "Ask for something now, or say what it should do for you every day.",
+      }
+    : undefined;
+
+/** Whether a failed `bots.overview` means the server predates it, which only an update fixes. */
+export const botsOverviewUnsupported = (error: string) =>
+  /Unknown request tag: bots\.overview|RPC method bots\.overview has no declared/u.test(error);

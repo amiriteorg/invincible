@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
-  BOT_STARTERS,
+  botStartersOf,
   type BotMachineChoice,
   type BotStarter,
   botsUnsupportedByServer,
@@ -250,7 +250,9 @@ export function roomScheduleEditorDraft(
 export function startersToAdd(state: BotsScreenState): ReadonlyArray<BotStarter> {
   if (state.kind !== "ready" || state.readOnly || state.offline) return [];
   const taken = new Set(state.list.bots.map((bot) => bot.name));
-  return BOT_STARTERS.filter((starter) => !taken.has(starter.name));
+  return botStartersOf(state.list.personal === true ? "personal" : "code").filter(
+    (starter) => !taken.has(starter.name),
+  );
 }
 
 /** Describes the project MCP servers @brief is walled to, matching web's Morning brief banner; null when none. */

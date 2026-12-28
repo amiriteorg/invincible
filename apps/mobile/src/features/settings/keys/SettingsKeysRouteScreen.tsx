@@ -76,7 +76,7 @@ function AgentsSection({
         agents.map((agent, index) => (
           <Separated key={agent.instanceId} separated={index > 0}>
             <ListRow
-              leading={<ProviderIcon provider={agent.driver} size={20} />}
+              leading={<ProviderIcon provider={agent.driver} iconUrl={agent.iconUrl} size={20} />}
               label={agent.name}
               description={
                 agent.variableCount === 0

@@ -14,7 +14,14 @@ import type {
 import { MORNING_BRIEF_INSTRUCTIONS, BRIEF_STARTER_NAME, type BotStarter } from "./botStarters.ts";
 import { readWorkflowQuestion, type WorkflowQuestionView } from "./workflows.ts";
 
-export { BOT_STARTERS, botStarter, MORNING_BRIEF_PROMPT, type BotStarter } from "./botStarters.ts";
+export {
+  BOT_STARTERS,
+  botStarter,
+  botStartersOf,
+  MORNING_BRIEF_PROMPT,
+  type BotStarter,
+  type BotStarterKind,
+} from "./botStarters.ts";
 
 const BOT_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const BOT_BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;

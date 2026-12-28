@@ -132,6 +132,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   const postedMessages: Array<WorkflowThreads.WorkflowThreadPostInput> = [];
   const getByWorkspaceRootCalls: Array<string> = [];
   const deletedThreadIds = new Set<string>();
+  const archivedThreadIds = new Set<string>();
 
   const mockThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
     dispatch: (command) =>
@@ -153,7 +154,11 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
         : Effect.succeed(
             deletedThreadIds.has(threadId)
               ? ({ id: threadId, deletedAt: "2026-12-10T00:00:00.000Z" } as never)
-              : ({ id: threadId, deletedAt: null } as never),
+              : ({
+                  id: threadId,
+                  deletedAt: null,
+                  archivedAt: archivedThreadIds.has(threadId) ? "2026-12-10T00:00:00.000Z" : null,
+                } as never),
           ),
   });
 
@@ -444,6 +449,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
     startedWorkflows,
     postedMessages,
     getByWorkspaceRootCalls,
+    archivedThreadIds,
     deletedThreadIds,
   };
 });
@@ -456,7 +462,7 @@ describe("BotsService", () => {
 
   it.effect("a bot has one chat, told on each turn what the bot is told now", () =>
     Effect.gen(function* () {
-      const { fullLayer, dispatched, deletedThreadIds } = yield* setup();
+      const { fullLayer, dispatched, deletedThreadIds, archivedThreadIds } = yield* setup();
       yield* Effect.gen(function* () {
         const bots = yield* BotsService.BotsService;
         const brief = yield* BotChat.BotChatBrief;
@@ -470,10 +476,8 @@ describe("BotsService", () => {
           { concurrency: "unbounded" },
         );
         assert.strictEqual(chat[0].threadId, chat[1].threadId);
-        assert.deepEqual(
-          dispatched.map((command) => command.type),
-          ["thread.create"],
-        );
+        assert.lengthOf(dispatched, 1);
+        assert.deepInclude(dispatched[0], { type: "thread.create", title: "Helper" });
         assert.include(yield* brief.instructions(chat[0].threadId), "Never send mail.");
         assert.isUndefined(yield* brief.instructions("another-thread"));
 
@@ -488,12 +492,23 @@ describe("BotsService", () => {
           },
         });
 
+        archivedThreadIds.add(chat[0].threadId);
+        assert.deepEqual(yield* bots.openChat({ project: PROJECT_A, name: "helper" }), chat[0]);
+        assert.deepInclude(dispatched.at(-1), {
+          type: "thread.unarchive",
+          threadId: ThreadId.make(chat[0].threadId),
+        });
+
         deletedThreadIds.add(chat[0].threadId);
         const second = yield* bots.openChat({ project: PROJECT_A, name: "helper" });
         assert.notStrictEqual(second.threadId, chat[0].threadId);
 
         yield* bots.delete({ project: PROJECT_A, name: "helper" });
         assert.isUndefined(yield* brief.instructions(second.threadId));
+        assert.deepInclude(dispatched.at(-1), {
+          type: "thread.archive",
+          threadId: ThreadId.make(second.threadId),
+        });
         const refused = yield* Effect.exit(bots.openChat({ project: PROJECT_A, name: "helper" }));
         assert.strictEqual(refused._tag, "Failure");
       }).pipe(Effect.provide(fullLayer));

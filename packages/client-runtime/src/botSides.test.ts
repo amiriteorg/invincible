@@ -1,0 +1,89 @@
+import { describe, expect, it } from "@effect/vitest";
+import { type BotOverviewItem, type BotOverviewProject, EnvironmentId } from "@t3tools/contracts";
+
+import { isBotThreadId } from "./botRoom.ts";
+import { botSections, botStanding, botTitle } from "./botSides.ts";
+
+const bot = (name: string, patch: Partial<BotOverviewItem> = {}): BotOverviewItem => ({
+  name,
+  agent: { instanceId: "claudeAgent", model: "claude-sonnet-5-5", ceiling: true },
+  about: `${name} does one thing.`,
+  dayReached: false,
+  activeRuns: [],
+  chatThreadId: null,
+  ...patch,
+});
+const project = (title: string, bots: ReadonlyArray<BotOverviewItem>): BotOverviewProject => ({
+  project: `/repos/${title}`,
+  projectId: title,
+  title,
+  personal: title === "Personal",
+  room: null,
+  bots,
+});
+const run = (runId: string) => ({
+  runId,
+  title: "Task",
+  status: "waiting" as const,
+  detail: null,
+  startedAt: "2026-12-28T08:00:00.000Z",
+  updatedAt: "2026-12-28T08:00:00.000Z",
+});
+
+describe("the bots' side", () => {
+  it("lists the owner's own bots first, names servers only when there are two, and counts what asks", () => {
+    const mac = {
+      environmentId: EnvironmentId.make("mac"),
+      label: "Mac",
+      questions: [{ runId: "r1" }],
+      overview: {
+        workflowsEnabled: true,
+        projects: [
+          project("web", [bot("fix", { activeRuns: [run("r1"), run("r2")] })]),
+          project("api", [bot("guide")]),
+        ],
+      },
+    };
+    expect(botSections([mac]).map(({ title, server }) => [title, server])).toEqual([
+      ["api", null],
+      ["web", null],
+    ]);
+    const mini = {
+      ...mac,
+      environmentId: EnvironmentId.make("mini"),
+      label: "Mini",
+      questions: [],
+      overview: { workflowsEnabled: true, projects: [project("Personal", [bot("assistant")])] },
+    };
+    const both = botSections([mac, mini]);
+    expect(both.map(({ title, server }) => [title, server])).toEqual([
+      ["Personal", "Mini"],
+      ["api", "Mac"],
+      ["web", "Mac"],
+    ]);
+    expect(both[2]?.bots[0]?.asks).toBe(1);
+    expect(botStanding(both[2]!.bots[0]!, null)).toEqual({ tone: "needs-you", text: "Needs you" });
+  });
+
+  it("says what a quiet bot is for, and what stopped one that can't work", () => {
+    const quiet = { ...bot("guide"), asks: 0 };
+    expect(botStanding(quiet, null)).toEqual({ tone: "quiet", text: "guide does one thing." });
+    expect(botStanding({ ...quiet, dayReached: true }, null).tone).toBe("stopped");
+    expect(botStanding({ ...quiet, agent: null }, null).text).toBe("Needs fixing");
+    expect(botStanding({ ...quiet, activeRuns: [run("r1"), run("r2")] }, null).text).toBe(
+      "Working on 2 tasks",
+    );
+  });
+
+  it("shows a name as words", () => {
+    expect(["fix", "morning-brief"].map(botTitle)).toEqual(["Fix", "Morning brief"]);
+  });
+
+  it("knows a bot's chat and a room from any other thread", () => {
+    expect(["bot-chat:1", "bot-room:1", "thread-1"].map(isBotThreadId)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+});

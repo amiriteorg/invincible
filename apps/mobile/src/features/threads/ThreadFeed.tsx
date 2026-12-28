@@ -417,7 +417,7 @@ import {
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
-import { keeperlessRoomCopy } from "../bots/KeeperlessRoomNote";
+import { botThreadCopy } from "../bots/KeeperlessRoomNote";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
 // composer, so a drag toward older messages dismisses it explicitly.
@@ -3562,6 +3562,11 @@ function PerfContentMark(props: { readonly probe: PerfProbe; readonly thread: st
 }
 
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
+  const botCopy = botThreadCopy({
+    keeperlessRoom: props.keeperlessRoom,
+    threadId: props.threadId,
+    title: props.threadTitle,
+  });
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
@@ -5496,11 +5501,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
           >
             <ThreadFeedPlaceholder
-              title={
-                keeperlessRoomCopy(props.keeperlessRoom)?.emptyTitle ?? gt`No conversation yet`
-              }
+              title={botCopy?.emptyTitle ?? gt`No conversation yet`}
               detail={
-                keeperlessRoomCopy(props.keeperlessRoom)?.emptyDetail ??
+                botCopy?.emptyDetail ??
                 gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`
               }
               topInset={topContentInset}

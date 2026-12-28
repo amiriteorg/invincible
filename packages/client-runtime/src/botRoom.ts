@@ -69,6 +69,13 @@ export function readableRoomMessage(text: string, environmentId: EnvironmentId):
 /** A room the server opened: no agent answers in it. An older one, made by its keeper, has an ordinary thread's id. */
 export const isBotRoomThreadId = (threadId: string) => threadId.startsWith("bot-room:");
 
+/** A bot's own chat, which `bots.openChat` alone makes. */
+export const isBotChatThreadId = (threadId: string) => threadId.startsWith("bot-chat:");
+
+/** A thread the bots' side of the app lists, so the code side's lists leave it out. */
+export const isBotThreadId = (threadId: string) =>
+  isBotChatThreadId(threadId) || isBotRoomThreadId(threadId);
+
 export function isKeeperlessRoomRejectionError(error: unknown): boolean {
   return collectErrorStrings(error).some((message) =>
     message.includes(KEEPERLESS_ROOM_GUARD_MESSAGE),

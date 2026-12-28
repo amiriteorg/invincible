@@ -1,5 +1,6 @@
 import {
   BOT_MESSAGE_MAX_CHARS,
+  botTitle,
   type BotActiveRun,
   type BotListItem,
   type BotOverviewItem,
@@ -397,6 +398,14 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const isPersonal = Effect.fnUntraced(function* (project: string) {
+    const home = parseBotHome(yield* kvGet(BOT_HOME_KEY));
+    return (
+      home !== null &&
+      normalizeProjectPathForComparison(home) === normalizeProjectPathForComparison(project)
+    );
+  });
+
   const withStoreTransaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
 
@@ -684,6 +693,7 @@ const make = Effect.gen(function* () {
       roomClaimedBy: claimedBy,
       day,
       ceilingInstanceIds,
+      personal: yield* isPersonal(canonicalProject),
       bots,
     };
   });
@@ -762,6 +772,7 @@ const make = Effect.gen(function* () {
       const project = yield* resolveRegisteredProject(input.project);
       const comparableProject = normalizeProjectPathForComparison(project.workspaceRoot);
       const key = botKey(input.name);
+      const chat = parseBotChat(yield* kvGet(botChatKey(input.name)));
       const outcome = yield* withStoreTransaction(
         Effect.gen(function* () {
           const raw = yield* kvGet(key);
@@ -778,7 +789,7 @@ const make = Effect.gen(function* () {
           // Clear learned memory on delete so a recreated bot starts clean, while preserving spent/* daily caps.
           yield* kvDelete(botMemoryKey(input.name));
           yield* kvDelete(botGenerationKey(input.name));
-          // Its thread stays, as an ordinary one: a bot made again under the name starts a chat of its own.
+          // A bot made again under the name starts a chat of its own.
           yield* kvDelete(botChatKey(input.name));
           yield* kvDelete(pushReportKey(input.name));
           return { deleted: true, conflict: null as string | null };
@@ -786,6 +797,20 @@ const make = Effect.gen(function* () {
       );
       if (outcome.conflict !== null) {
         return yield* new BotsRequestError({ message: outcome.conflict });
+      }
+      // Lists leave a bot's chat to the bots' side, where nothing names this one now: the archive keeps it readable.
+      if (outcome.deleted && chat !== null) {
+        yield* threads
+          .dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make(`bot-chat-archive:${chat.threadId}`),
+            threadId: ThreadId.make(chat.threadId),
+          })
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("BotsService.delete could not archive the bot's chat", { cause }),
+            ),
+          );
       }
       return { deleted: outcome.deleted };
     },
@@ -1000,6 +1025,25 @@ const make = Effect.gen(function* () {
           );
         yield* kvSet(key, { threadId: current.threadId, agent: wanted });
       }
+      const shell = yield* threads
+        .getThreadShell(ThreadId.make(current.threadId))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (shell !== null && shell.archivedAt !== null) {
+        yield* threads
+          .dispatch({
+            type: "thread.unarchive",
+            commandId: CommandId.make(`bot-chat-unarchive:${yield* nextUuid()}`),
+            threadId: ThreadId.make(current.threadId),
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new BotsRequestError({
+                  message: `Could not bring back @${input.name}'s chat: ${error.message}`,
+                }),
+            ),
+          );
+      }
       return { threadId: current.threadId };
     }
     const currentSettings = yield* settings.getSettings.pipe(
@@ -1019,7 +1063,7 @@ const make = Effect.gen(function* () {
         commandId: CommandId.make(`bot-chat-create:${threadId}`),
         threadId,
         projectId: project.id,
-        title: `@${input.name}`,
+        title: botTitle(input.name),
         titleRenamed: true,
         modelSelection: modelSelectionOf(agent),
         runtimeMode: resolved.defaultRuntimeMode,

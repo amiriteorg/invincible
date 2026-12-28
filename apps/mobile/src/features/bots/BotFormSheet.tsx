@@ -50,7 +50,9 @@ import { useEnvironmentPresentation } from "../../state/presentation";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
+import { setComposerDraftText } from "../../state/use-composer-drafts";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useScheduledTaskEditor } from "../settings/scheduled-task-editor";
 import {
   botFormState,
@@ -150,6 +152,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
   const setBot = useAtomCommand(serverEnvironment.setBot, { reportFailure: false });
   const deleteBot = useAtomCommand(serverEnvironment.deleteBot, { reportFailure: false });
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom, { reportFailure: false });
+  const openBotChat = useAtomCommand(serverEnvironment.openBotChat, { reportFailure: false });
   const canOperate = useAtomValue(serverEnvironment.setBot.permissionAtom(environmentId));
   const environmentPresentation = useEnvironmentPresentation(environmentId).presentation;
   const connected = environmentPresentation?.connection.phase === "connected";
@@ -160,6 +163,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
     canOperate,
     connected,
   });
+  const personal = list.data?.personal === true;
   const existing = formState.kind === "form" ? formState.existing : null;
   const canSave = formState.kind === "form" && formState.canSave;
   const canDelete = formState.kind === "form" && formState.canDelete;
@@ -275,6 +279,27 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
         const failure = squashAtomCommandFailure(result);
         setStale(isStaleBotSave(failure));
         setError(failure instanceof Error ? failure.message : String(failure));
+        return;
+      }
+      // A bot of the owner's own is met in its chat, which opens with a first message ready to send.
+      if (personal) {
+        if (name === undefined) {
+          const opened = await openBotChat({
+            environmentId,
+            input: { project, name: built.name },
+          });
+          if (AsyncResult.isSuccess(opened)) {
+            const threadId = ThreadId.make(opened.value.threadId);
+            if (starter !== undefined) {
+              setComposerDraftText(scopedThreadKey(environmentId, threadId), starter.say);
+            }
+            setSaving(false);
+            navigation.dispatch(StackActions.replace("Thread", { environmentId, threadId }));
+            return;
+          }
+        }
+        setSaving(false);
+        close();
         return;
       }
       // A new bot is written to in the room, so the first one opens it, as on web; opening costs no agent's turn.
@@ -403,6 +428,11 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
         ) : null}
         {formState.kind !== "form" ? null : (
           <>
+            {personal ? (
+              <Text className="text-sm text-foreground-muted">
+                It gets a chat of its own. What you say there isn't counted in a daily cap yet.
+              </Text>
+            ) : null}
             {!isBrief && template?.note ? (
               <Text className="text-sm text-foreground-muted">{template.note}</Text>
             ) : null}
@@ -422,7 +452,11 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
             {name === undefined ? (
               <Field
                 label="Name"
-                hint="Lowercase letters, digits or dashes; the room mentions it as @name."
+                hint={
+                  personal
+                    ? "Lowercase letters, digits or dashes."
+                    : "Lowercase letters, digits or dashes; the room mentions it as @name."
+                }
                 value={current.name}
                 onChange={(value) => update({ name: value })}
               />
@@ -432,7 +466,11 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
                 <ListChoiceRow
                   key={String(provider.instanceId)}
                   label={provider.displayName ?? String(provider.instanceId)}
-                  description={botProviderSupport(provider, supportOptions).note ?? undefined}
+                  description={
+                    personal
+                      ? undefined
+                      : (botProviderSupport(provider, supportOptions).note ?? undefined)
+                  }
                   selected={current.instanceId === String(provider.instanceId)}
                   onPress={() =>
                     update({
@@ -473,98 +511,102 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
               value={current.instructions}
               onChange={(value) => update({ instructions: value })}
             />
-            <ListSection title="Delivers">
-              {DELIVERIES.map((option) => (
-                <ListChoiceRow
-                  key={option.value}
-                  label={option.label}
-                  description={option.hint}
-                  selected={current.deliver === option.value}
-                  disabled={option.value !== "answer" && !canWriteSourceControl}
-                  onPress={() => update({ deliver: option.value })}
+            {personal ? null : (
+              <>
+                <ListSection title="Delivers">
+                  {DELIVERIES.map((option) => (
+                    <ListChoiceRow
+                      key={option.value}
+                      label={option.label}
+                      description={option.hint}
+                      selected={current.deliver === option.value}
+                      disabled={option.value !== "answer" && !canWriteSourceControl}
+                      onPress={() => update({ deliver: option.value })}
+                    />
+                  ))}
+                </ListSection>
+                <ListSection title="Runs on" footer={placementNote ?? undefined}>
+                  {machineChoices.map((choice) => (
+                    <ListChoiceRow
+                      key={choice.value}
+                      label={choice.label}
+                      description={machineRowDescription(choice)}
+                      selected={placement.machine === choice.value}
+                      onPress={() => setPlacement({ machine: choice.value, pushFromPin: false })}
+                    />
+                  ))}
+                </ListSection>
+                <ListSection title="Platform">
+                  {(["any", "macos", "linux"] as const).map((value) => (
+                    <ListChoiceRow
+                      key={value}
+                      label={RUNS_ON_LABELS[value]}
+                      selected={placement.runsOn === value}
+                      onPress={() => setPlacement({ runsOn: value })}
+                    />
+                  ))}
+                </ListSection>
+                {current.deliver === "pr" && machineChoice?.linked === true ? (
+                  <ListSection>
+                    <ListToggleRow
+                      label={`Open pull requests from ${machineChoice.label}`}
+                      description="Its branch is pushed and its pull request opened there, with that machine's accounts."
+                      value={placement.pushFromPin}
+                      onValueChange={(value) => setPlacement({ pushFromPin: value })}
+                    />
+                  </ListSection>
+                ) : null}
+                <Field
+                  label="Base branch"
+                  value={current.base}
+                  onChange={(value) => update({ base: value })}
                 />
-              ))}
-            </ListSection>
-            <ListSection title="Runs on" footer={placementNote ?? undefined}>
-              {machineChoices.map((choice) => (
-                <ListChoiceRow
-                  key={choice.value}
-                  label={choice.label}
-                  description={machineRowDescription(choice)}
-                  selected={placement.machine === choice.value}
-                  onPress={() => setPlacement({ machine: choice.value, pushFromPin: false })}
+                <Field
+                  label="Per-task cap (USD)"
+                  hint={
+                    support !== null && !support.holdsCeiling
+                      ? 'Fixed to "none" for this agent.'
+                      : 'Leave empty for "none", to run uncapped.'
+                  }
+                  keyboardType="decimal-pad"
+                  editable={support === null || support.holdsCeiling}
+                  value={
+                    support !== null && !support.holdsCeiling
+                      ? "none"
+                      : current.taskUsdMode === "none"
+                        ? ""
+                        : current.taskUsd
+                  }
+                  onChange={(value) =>
+                    update(
+                      value.trim() === ""
+                        ? { taskUsdMode: "none" }
+                        : { taskUsdMode: "capped", taskUsd: value },
+                    )
+                  }
                 />
-              ))}
-            </ListSection>
-            <ListSection title="Platform">
-              {(["any", "macos", "linux"] as const).map((value) => (
-                <ListChoiceRow
-                  key={value}
-                  label={RUNS_ON_LABELS[value]}
-                  selected={placement.runsOn === value}
-                  onPress={() => setPlacement({ runsOn: value })}
+                <Field
+                  label="Daily cap (USD)"
+                  keyboardType="decimal-pad"
+                  value={current.dayUsd}
+                  onChange={(value) => update({ dayUsd: value })}
                 />
-              ))}
-            </ListSection>
-            {current.deliver === "pr" && machineChoice?.linked === true ? (
-              <ListSection>
-                <ListToggleRow
-                  label={`Open pull requests from ${machineChoice.label}`}
-                  description="Its branch is pushed and its pull request opened there, with that machine's accounts."
-                  value={placement.pushFromPin}
-                  onValueChange={(value) => setPlacement({ pushFromPin: value })}
-                />
-              </ListSection>
-            ) : null}
-            <Field
-              label="Base branch"
-              value={current.base}
-              onChange={(value) => update({ base: value })}
-            />
-            <Field
-              label="Per-task cap (USD)"
-              hint={
-                support !== null && !support.holdsCeiling
-                  ? 'Fixed to "none" for this agent.'
-                  : 'Leave empty for "none", to run uncapped.'
-              }
-              keyboardType="decimal-pad"
-              editable={support === null || support.holdsCeiling}
-              value={
-                support !== null && !support.holdsCeiling
-                  ? "none"
-                  : current.taskUsdMode === "none"
-                    ? ""
-                    : current.taskUsd
-              }
-              onChange={(value) =>
-                update(
-                  value.trim() === ""
-                    ? { taskUsdMode: "none" }
-                    : { taskUsdMode: "capped", taskUsd: value },
-                )
-              }
-            />
-            <Field
-              label="Daily cap (USD)"
-              keyboardType="decimal-pad"
-              value={current.dayUsd}
-              onChange={(value) => update({ dayUsd: value })}
-            />
-            <ListSection title="Room">
-              <ListToggleRow
-                label="Listen to room"
-                description="Reply to @all as well as @name."
-                value={current.listen}
-                onValueChange={(value) => update({ listen: value })}
-              />
-              <ListToggleRow
-                label="Push reports to phone"
-                description="Notify when this bot posts an answer (on servers set up for push)."
-                value={current.notify}
-                onValueChange={(value) => update({ notify: value })}
-              />
-            </ListSection>
+                <ListSection title="Room">
+                  <ListToggleRow
+                    label="Listen to room"
+                    description="Reply to @all as well as @name."
+                    value={current.listen}
+                    onValueChange={(value) => update({ listen: value })}
+                  />
+                  <ListToggleRow
+                    label="Push reports to phone"
+                    description="Notify when this bot posts an answer (on servers set up for push)."
+                    value={current.notify}
+                    onValueChange={(value) => update({ notify: value })}
+                  />
+                </ListSection>
+              </>
+            )}
             {name === undefined ? null : (
               <ListSection>
                 <ListActionRow
