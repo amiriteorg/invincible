@@ -147,7 +147,7 @@ const makeToolchain = Effect.fn("invincibleAgent.test.makeToolchain")(function* 
       FAKE_NPM_LOG: log,
       FAKE_IA_CLI: path.join(root, "cli.js"),
       ...Object.fromEntries(
-        [INVINCIBLE_AGENT_VERSION, "0.8.0", "0.9.0", "1.0.0"].map((version) => [
+        [INVINCIBLE_AGENT_VERSION, "0.9.0", "1.0.0", "1.1.0"].map((version) => [
           `FAKE_IA_INTEGRITY_${version.replaceAll(".", "_")}`,
           integrityOf(version),
         ]),
@@ -583,9 +583,9 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  // The release's pin is 0.7.0; each choice was made under a release before it, pinned at 0.1.0.
+  // The release's pin is 0.8.0; each choice was made under a release before it, pinned at 0.1.0.
   it.effect.each([
-    { name: "newer than the pin it moved to, is kept", chosen: "0.8.0", runs: "0.8.0" },
+    { name: "newer than the pin it moved to, is kept", chosen: "0.9.0", runs: "0.9.0" },
     { name: "the pin it moved to, is dropped", chosen: INVINCIBLE_AGENT_VERSION, runs: null },
     { name: "older than the pin it moved to, is dropped", chosen: "0.1.5", runs: null },
   ])("a version chosen before the pin moved, $name", ({ chosen, runs }) =>
@@ -830,26 +830,26 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         expect(offered.versionAdvisory).toMatchObject({
           status: "behind_latest",
           currentVersion: INVINCIBLE_AGENT_VERSION,
-          latestVersion: "0.8.0",
+          latestVersion: "0.9.0",
           canUpdate: true,
         });
 
-        expect(yield* update).toContain("Installing Invincible-Agent 0.8.0");
-        expect((yield* toolchain.npmCalls).at(-1)).toMatch(/ invincible-agent@0\.8\.0$/u);
+        expect(yield* update).toContain("Installing Invincible-Agent 0.9.0");
+        expect((yield* toolchain.npmCalls).at(-1)).toMatch(/ invincible-agent@0\.9\.0$/u);
         expect(yield* catalog.inspect(settings())).toMatchObject({
           status: "ready",
-          version: "0.8.0",
+          version: "0.9.0",
         });
         const resolved = yield* catalog.resolve(settings(), "/workspace").pipe(Effect.scoped);
-        expect(resolved.spawn.args).toEqual([yield* cliOf("0.8.0"), "acp"]);
-        const updated = yield* managed.withVersionAdvisory(readySnapshot("0.8.0"));
+        expect(resolved.spawn.args).toEqual([yield* cliOf("0.9.0"), "acp"]);
+        const updated = yield* managed.withVersionAdvisory(readySnapshot("0.9.0"));
         expect(updated.versionAdvisory).toMatchObject({
           status: "current",
-          latestVersion: "0.8.0",
+          latestVersion: "0.9.0",
         });
         // Nothing installed the pin, which the agent no longer runs.
         expect(yield* toolchain.npmCalls).toHaveLength(1);
-      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.8.0"))));
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.9.0"))));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -859,7 +859,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
       let asked = 0;
       const npm = () => {
         asked += 1;
-        return npmLatest("0.8.0")();
+        return npmLatest("0.9.0")();
       };
       yield* Effect.gen(function* () {
         const managed = yield* managedVersion;
@@ -876,24 +876,24 @@ describe("Invincible-Agent in a server's agent catalog", () => {
       let asked = 0;
       const npm = () => {
         asked += 1;
-        return npmLatest("0.8.0")();
+        return npmLatest("0.9.0")();
       };
       yield* Effect.gen(function* () {
         const managed = yield* managedVersion;
         // The check, as the maintenance runner makes it: maintenance read afresh, then the lookup.
         const maintenance = yield* managed.maintenance({ fresh: true });
-        expect(yield* maintenance.lookupLatestVersion!).toBe("0.8.0");
+        expect(yield* maintenance.lookupLatestVersion!).toBe("0.9.0");
         expect(asked).toBe(1);
         const offered = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
         expect(offered.versionAdvisory).toMatchObject({
           status: "behind_latest",
-          latestVersion: "0.8.0",
+          latestVersion: "0.9.0",
           canUpdate: true,
         });
         // A later refresh reads maintenance afresh too, and still asks npm nothing.
         yield* managed.maintenance({ fresh: true });
         const later = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
-        expect(later.versionAdvisory).toMatchObject({ latestVersion: "0.8.0" });
+        expect(later.versionAdvisory).toMatchObject({ latestVersion: "0.9.0" });
         expect(asked).toBe(1);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npm)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -929,12 +929,12 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     {
       name: "a build of another version",
       extra: { FAKE_IA_VERSION: "9.9.9" },
-      says: "didn't install invincible-agent 0.8.0",
+      says: "didn't install invincible-agent 0.9.0",
       raw: "9.9.9",
     },
     {
       name: "a tarball other than the registry's",
-      extra: { FAKE_IA_INTEGRITY_0_8_0: "sha512-c29tZXRoaW5nIGVsc2U=" },
+      extra: { FAKE_IA_INTEGRITY_0_9_0: "sha512-c29tZXRoaW5nIGVsc2U=" },
       says: "a tarball other than the one expected",
       raw: "sha512-c29tZXRoaW5nIGVsc2U=",
     },
@@ -952,7 +952,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         expect(yield* catalog.inspect(settings())).toMatchObject({
           version: INVINCIBLE_AGENT_VERSION,
         });
-      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.8.0"))));
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.9.0"))));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -961,7 +961,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     () =>
       Effect.gen(function* () {
         const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
-        let latest = "0.8.0";
+        let latest = "0.9.0";
         yield* Effect.gen(function* () {
           const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
           const fileSystem = yield* FileSystem.FileSystem;
@@ -973,32 +973,32 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           yield* update;
           expect(yield* installed).toEqual([
             INVINCIBLE_AGENT_VERSION,
-            "0.8.0",
+            "0.9.0",
             "chosen.json",
             "previous.json",
           ]);
 
-          // A session started on 0.8.0 runs while 0.9.0, then 1.0.0, replace it.
+          // A session started on 0.9.0 runs while 1.0.0, then 1.1.0, replace it.
           const session = yield* Scope.make();
           yield* catalog.resolve(settings(), "/workspace").pipe(Scope.provide(session));
-          latest = "0.9.0";
-          yield* update;
           latest = "1.0.0";
           yield* update;
-          // 0.9.0 was chosen just before 1.0.0; the session alone keeps 0.8.0.
+          latest = "1.1.0";
+          yield* update;
+          // 1.0.0 was chosen just before 1.1.0; the session alone keeps 0.9.0.
           expect(yield* installed).toEqual([
             INVINCIBLE_AGENT_VERSION,
-            "0.8.0",
             "0.9.0",
             "1.0.0",
+            "1.1.0",
             "chosen.json",
             "previous.json",
           ]);
 
           yield* Scope.close(session, Exit.void);
           yield* back;
-          // The pin, for every agent to go back to, and 1.0.0, chosen just before it.
-          expect(yield* installed).toEqual([INVINCIBLE_AGENT_VERSION, "1.0.0", "previous.json"]);
+          // The pin, for every agent to go back to, and 1.1.0, chosen just before it.
+          expect(yield* installed).toEqual([INVINCIBLE_AGENT_VERSION, "1.1.0", "previous.json"]);
         }).pipe(
           Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
         );
@@ -1016,7 +1016,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const atPin = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
         expect(overTheWire(atPin).versionAdvisory).not.toHaveProperty("releaseVersion");
         yield* update;
-        const updated = yield* managed.withVersionAdvisory(readySnapshot("0.8.0"));
+        const updated = yield* managed.withVersionAdvisory(readySnapshot("0.9.0"));
         expect(overTheWire(updated).versionAdvisory).toMatchObject({
           status: "current",
           releaseVersion: INVINCIBLE_AGENT_VERSION,
@@ -1024,7 +1024,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
 
         const { managedUpdate } = yield* managed.maintenance();
         const refused = yield* Effect.flip(
-          managedUpdate!.installVersion!("0.8.0", () => Effect.void),
+          managedUpdate!.installVersion!("0.9.0", () => Effect.void),
         );
         expect(refused.message).toContain(INVINCIBLE_AGENT_VERSION);
         yield* managedUpdate!.installVersion!(INVINCIBLE_AGENT_VERSION, () => Effect.void);
@@ -1033,13 +1033,13 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         });
         const resolved = yield* catalog.resolve(settings(), "/workspace").pipe(Effect.scoped);
         expect(resolved.spawn.args).toEqual([yield* cliOf(INVINCIBLE_AGENT_VERSION), "acp"]);
-        // 0.8.0, chosen just before going back, stays.
+        // 0.9.0, chosen just before going back, stays.
         expect((yield* fileSystem.readDirectory(yield* agentDirectory)).toSorted()).toEqual([
           INVINCIBLE_AGENT_VERSION,
-          "0.8.0",
+          "0.9.0",
           "previous.json",
         ]);
-      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.8.0"))));
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.9.0"))));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -1050,20 +1050,20 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain({
         INVINCIBLE_AGENT_MODEL: "m",
-        FAKE_IA_ACP_0_9_0: acp,
+        FAKE_IA_ACP_1_0_0: acp,
       });
-      let latest = "0.8.0";
+      let latest = "0.9.0";
       yield* Effect.gen(function* () {
         const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
         const fileSystem = yield* FileSystem.FileSystem;
         yield* update;
-        latest = "0.9.0";
+        latest = "1.0.0";
         const failure = yield* Effect.flip(update);
         expect(failure.message).toContain("initialize");
         expect(failure.message).not.toContain(raw);
         expect(String(failure.cause)).toContain(raw);
-        expect(yield* catalog.inspect(settings())).toMatchObject({ version: "0.8.0" });
-        expect(yield* fileSystem.readDirectory(yield* agentDirectory)).not.toContain("0.9.0");
+        expect(yield* catalog.inspect(settings())).toMatchObject({ version: "0.9.0" });
+        expect(yield* fileSystem.readDirectory(yield* agentDirectory)).not.toContain("1.0.0");
       }).pipe(
         Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
       );
@@ -1076,7 +1076,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
   ])("refuses an update once npm's latest moves $name, and changes nothing", ({ latest: back }) =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
-      let latest = "0.8.0";
+      let latest = "0.9.0";
       yield* Effect.gen(function* () {
         const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
         const fileSystem = yield* FileSystem.FileSystem;
@@ -1093,7 +1093,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const failure = yield* Effect.flip(update);
         expect(failure.message).toContain("already on the newest version");
         expect(yield* state).toEqual(before);
-        expect(yield* catalog.inspect(settings())).toMatchObject({ version: "0.8.0" });
+        expect(yield* catalog.inspect(settings())).toMatchObject({ version: "0.9.0" });
       }).pipe(
         Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
       );
@@ -1108,7 +1108,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     ({ blocked }) =>
       Effect.gen(function* () {
         const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
-        let latest = "0.8.0";
+        let latest = "0.9.0";
         yield* Effect.gen(function* () {
           const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
           const fileSystem = yield* FileSystem.FileSystem;
@@ -1117,16 +1117,16 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           yield* update;
           // A folder where the record's temporary file goes: that write fails, as a stop would.
           yield* fileSystem.makeDirectory(path.join(directory, blocked));
-          latest = "0.9.0";
+          latest = "1.0.0";
           yield* Effect.flip(update);
           // A later clean-up (each install runs one) leaves the version that ran in place.
           yield* catalog.prepare({ agentId: INVINCIBLE_AGENT_ID });
-          expect(yield* fileSystem.exists(path.join(directory, "0.8.0"))).toBe(true);
+          expect(yield* fileSystem.exists(path.join(directory, "0.9.0"))).toBe(true);
 
           yield* fileSystem.remove(path.join(directory, blocked), { recursive: true });
           yield* update;
-          expect(yield* catalog.inspect(settings())).toMatchObject({ version: "0.9.0" });
-          expect(yield* fileSystem.exists(path.join(directory, "0.8.0"))).toBe(true);
+          expect(yield* catalog.inspect(settings())).toMatchObject({ version: "1.0.0" });
+          expect(yield* fileSystem.exists(path.join(directory, "0.9.0"))).toBe(true);
         }).pipe(
           Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
         );
