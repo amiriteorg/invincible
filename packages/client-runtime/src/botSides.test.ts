@@ -76,6 +76,11 @@ describe("the bots' side", () => {
     expect(botStanding({ ...quiet, activeRuns: [run("r1"), run("r2")] }, null).text).toBe(
       "Working on 2 tasks",
     );
+    const paused = { ...run("r3"), status: "paused" as const };
+    expect(botStanding({ ...quiet, activeRuns: [run("r1"), paused] }, null)).toEqual({
+      tone: "needs-you",
+      text: "A task is paused",
+    });
   });
 
   it("shows a name as words", () => {

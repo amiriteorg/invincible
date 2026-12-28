@@ -89,6 +89,9 @@ export function botStanding(
   if (bot.asks > 0 || CHAT_NEEDS_YOU.has(chatStatus)) {
     return { tone: "needs-you", text: "Needs you" };
   }
+  if (bot.activeRuns.some(({ status }) => status === "paused")) {
+    return { tone: "needs-you", text: "A task is paused" };
+  }
   if (CHAT_WORKING.has(chatStatus)) return { tone: "working", text: "Working" };
   if (bot.activeRuns.length > 0) {
     return {
