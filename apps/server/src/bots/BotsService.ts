@@ -88,6 +88,7 @@ import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
 import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
+import { botLabelKey, labelProblemOf } from "../fork/botLabels.ts";
 import * as BotMemory from "../fork/botMemory.ts";
 import { onlyMcpServers } from "../fork/botTools.ts";
 
@@ -151,6 +152,7 @@ function toContractBotRecord(bot: NonNullable<ReturnType<typeof readBot>["bot"]>
     ...(bot.machine === undefined ? {} : { machine: bot.machine }),
     ...(bot.runsOn === undefined ? {} : { runsOn: bot.runsOn }),
     ...(bot.pushFrom === undefined ? {} : { pushFrom: bot.pushFrom }),
+    ...(bot.label === undefined ? {} : { label: bot.label }),
   };
 }
 
@@ -176,6 +178,7 @@ function toStoredRecord(bot: BotRecord): Record<string, unknown> {
     ...(bot.machine === undefined ? {} : { machine: bot.machine }),
     ...(bot.runsOn === undefined ? {} : { runsOn: bot.runsOn }),
     ...(bot.pushFrom === undefined ? {} : { pushFrom: bot.pushFrom }),
+    ...(bot.label === undefined ? {} : { label: bot.label }),
   };
 }
 
@@ -351,7 +354,7 @@ const make = Effect.gen(function* () {
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation')`,
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation' OR key LIKE 'bots/%/label')`,
       ])}
       ORDER BY key
     `.pipe(Effect.orDie);
@@ -637,6 +640,7 @@ const make = Effect.gen(function* () {
       })
       .map((provider) => String(provider.instanceId));
 
+    const stored = new Map(entries.map((entry) => [entry.key, entry.value]));
     const spentByName = new Map<string, BotSpentDay>();
     const rawBots: Array<{
       readonly name: string;
@@ -672,6 +676,7 @@ const make = Effect.gen(function* () {
       const record = parsed.bot === null ? null : toContractBotRecord(parsed.bot);
       const spentToday = spentByName.get(name) ?? null;
       const reached = record === null ? null : dayReached(spentToday, record.budget.dayUsd);
+      const labelProblem = labelProblemOf(stored.get(botLabelKey(name)), record?.label);
       return {
         name,
         record,
@@ -680,6 +685,7 @@ const make = Effect.gen(function* () {
         dayReached: reached,
         activeRuns: activeByBot.get(name) ?? [],
         revision,
+        ...(labelProblem === null ? {} : { labelProblem }),
       };
     });
 
@@ -792,6 +798,7 @@ const make = Effect.gen(function* () {
           // A bot made again under the name starts a chat of its own.
           yield* kvDelete(botChatKey(input.name));
           yield* kvDelete(pushReportKey(input.name));
+          yield* kvDelete(botLabelKey(input.name));
           return { deleted: true, conflict: null as string | null };
         }),
       );

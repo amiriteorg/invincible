@@ -142,6 +142,11 @@ function BotCard({
                       Notify
                     </Badge>
                   ) : null}
+                  {record.label ? (
+                    <Badge size="sm" variant="outline">
+                      Label: {record.label}
+                    </Badge>
+                  ) : null}
                 </>
               )
             ) : (
@@ -232,6 +237,9 @@ function BotCard({
             <li key={problem}>{problem}</li>
           ))}
         </ul>
+      ) : null}
+      {item.labelProblem ? (
+        <p className="mt-2 text-xs text-warning-foreground">{item.labelProblem}</p>
       ) : null}
 
       {activeRuns.length > 0 ? (

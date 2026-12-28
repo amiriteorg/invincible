@@ -26,6 +26,7 @@ import {
   effectiveChain,
   handoffNote,
   handoffTargetProblem,
+  itemNote,
   keeperBrief,
   keeperDriverProblem,
   MAX_HOPS,
@@ -209,6 +210,16 @@ const HandoffRef = Schema.Struct({
   branch: Schema.optional(BranchName),
   pr: Schema.optional(WebAddress),
 });
+// The issue or pull request a label gave (apps/server/src/fork/botLabels.ts), as it was read then.
+const LabelledItem = Schema.Struct({
+  kind: Schema.Literals(["issue", "pullRequest"]),
+  name: Schema.String,
+  url: WebAddress,
+  label: Schema.String,
+  title: Schema.String,
+  author: Schema.NullOr(Schema.String),
+  body: Schema.String,
+});
 const HandoffResult = Schema.Struct({
   to: Schema.NullOr(Schema.String),
   runId: Schema.NullOr(Schema.String),
@@ -277,6 +288,7 @@ const BotPayload = Schema.Struct({
   hop: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   chain: Schema.optional(Schema.Array(BotName)),
   ref: Schema.optional(HandoffRef),
+  item: Schema.optional(LabelledItem),
 });
 const BotResult = Schema.Struct({
   status: Schema.Literals(["answered", "refused", "stopped", "failed"]),
@@ -357,7 +369,12 @@ const bot = workflow(
     const name = payload.name;
     const hop = payload.hop ?? 0;
     const chain = effectiveChain({ from: payload.from, chain: payload.chain ?? [] });
-    const fromNote = payload.from === undefined ? null : `Handed off from @${payload.from}.`;
+    const fromNote =
+      payload.from !== undefined
+        ? `Handed off from @${payload.from}.`
+        : payload.item !== undefined
+          ? itemNote(payload.item)
+          : null;
     yield* title(botTitle(name, payload.text, payload.from));
     // The record, peers, and canonical project tag are read once in a step so replay never touches the filesystem.
     const read = yield* step(
@@ -713,6 +730,7 @@ const bot = workflow(
         ceiling,
         from: payload.from ?? null,
         ref: payload.ref ?? null,
+        item: payload.item ?? null,
         peers: read.peers,
         canHandoff: hop < MAX_HOPS && read.peers.length > 0,
         hop,
@@ -868,7 +886,14 @@ const bot = workflow(
       const asked = yield* agent.try("open", {
         thread,
         ...capped,
-        brief: prBrief({ name, branch, base: own.base, head: null, answer: work.answer }),
+        brief: prBrief({
+          name,
+          branch,
+          base: own.base,
+          head: null,
+          answer: work.answer,
+          item: payload.item ?? null,
+        }),
         returns: Schema.Struct({ url: WebAddress }),
         timeout: "1 hour",
       });
@@ -935,7 +960,14 @@ const bot = workflow(
         const asked = yield* agent.try("open", {
           thread,
           ...capped,
-          brief: prBrief({ name, branch, base: own.base, head, answer: work.answer }),
+          brief: prBrief({
+            name,
+            branch,
+            base: own.base,
+            head,
+            answer: work.answer,
+            item: payload.item ?? null,
+          }),
           returns: Schema.Struct({ url: WebAddress }),
           timeout: "1 hour",
         });
@@ -1042,7 +1074,9 @@ const bot = workflow(
             name,
             project: own.project,
             run: run.id,
-            sources: own.tools === undefined ? [ANY_SERVER] : own.tools.mcp,
+            // An issue's words come from outside any wall, so no walled bot recalls what they led to.
+            sources:
+              own.tools === undefined || payload.item !== undefined ? [ANY_SERVER] : own.tools.mcp,
             text: payload.text,
             from: payload.from ?? null,
             answer: work.answer,

@@ -147,6 +147,7 @@ export function botCardSummary(record: BotRecordOf): string {
     DELIVER_LABELS[record.deliver],
     record.listen ? "Listening" : "@mention\u00a0only",
     ...(record.notify === true ? ["Notifies"] : []),
+    ...(record.label === undefined ? [] : [`Label: ${record.label}`]),
   ];
   return parts.join(" · ");
 }

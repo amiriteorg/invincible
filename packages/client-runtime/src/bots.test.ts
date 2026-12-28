@@ -237,6 +237,37 @@ describe("client-runtime bots helpers", () => {
     }
   });
 
+  it("saves the label that starts a bot, keeps it on Edit, and saves none for a blank one", () => {
+    const claude = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const draft = {
+      ...emptyBotDraft({
+        instanceId: "claudeAgent",
+        model: "claude-sonnet-4-5",
+        holdsCeiling: true,
+      }),
+      name: "docs",
+      instructions: "Keep the docs right.",
+    };
+    const saved = (label: string) =>
+      botDraftToRecordInput({ ...draft, label }, "/repos/web", claude);
+    const labelled = saved(" docs-bot ");
+    expect(labelled.ok && labelled.record.label).toBe("docs-bot");
+    expect(
+      labelled.ok &&
+        draftFromBotRecord({
+          ...labelled.record,
+          name: "docs",
+          base: "main",
+          deliver: "answer",
+          listen: true,
+          budget: { taskUsd: 1, dayUsd: 5 },
+        }).label,
+    ).toBe("docs-bot");
+    const blank = saved("  ");
+    expect(blank.ok && "label" in blank.record).toBe(false);
+    expect(saved("x".repeat(101)).ok).toBe(false);
+  });
+
   it("keeps a bot's tools on Edit, an empty list as empty, and adds none to a bot without them", () => {
     const saved = {
       name: "docs",

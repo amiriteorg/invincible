@@ -102,6 +102,8 @@ describe("Bots RPC contracts", () => {
       { machine: "  " },
       { runsOn: "windows" },
       { pushFrom: "" },
+      { label: " " },
+      { label: "docs\nbot" },
     ]) {
       expect(
         Exit.isFailure(decodeSet({ name: "docs", record: { ...record, ...placement } })),

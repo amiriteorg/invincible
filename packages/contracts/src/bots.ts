@@ -123,6 +123,12 @@ export const BotRunsOn = Schema.Literals(["macos", "linux"]);
 export type BotRunsOn = typeof BotRunsOn.Type;
 /** The linked machine whose accounts push a pinned bot's pull request: the one it's pinned to, named to say so. */
 export const BotPushFrom = TrimmedNonEmptyString;
+export const BOT_LABEL_MAX_CHARS = 100;
+/** The label that starts a bot on an open issue or pull request it is put on. Absent, only a message starts it. */
+export const BotLabel = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(BOT_LABEL_MAX_CHARS),
+  Schema.makeFilter((value) => !/\p{Cc}/u.test(value), { expected: "a label's name, on one line" }),
+);
 
 export const BotRecordInput = refusingUnknownFields(
   Schema.Struct({
@@ -139,6 +145,7 @@ export const BotRecordInput = refusingUnknownFields(
     machine: Schema.optional(BotMachine),
     runsOn: Schema.optional(BotRunsOn),
     pushFrom: Schema.optional(BotPushFrom),
+    label: Schema.optional(BotLabel),
   }),
 );
 export type BotRecordInput = typeof BotRecordInput.Type;
@@ -157,6 +164,7 @@ export const BotRecord = Schema.Struct({
   machine: Schema.optional(BotMachine),
   runsOn: Schema.optional(BotRunsOn),
   pushFrom: Schema.optional(BotPushFrom),
+  label: Schema.optional(BotLabel),
 });
 export type BotRecord = typeof BotRecord.Type;
 
@@ -193,6 +201,8 @@ export const BotListItem = Schema.Struct({
   activeRuns: Schema.Array(BotActiveRun),
   /** The stored record as listed: an editor hands it back to `bots.set` so a save made from an older one is refused. */
   revision: Schema.optional(Schema.String),
+  /** Why its label isn't starting it, or didn't on the last item it was put on. */
+  labelProblem: Schema.optional(Schema.String),
 });
 export type BotListItem = typeof BotListItem.Type;
 
