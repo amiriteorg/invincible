@@ -1707,6 +1707,11 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     workflowsLive,
     workflowsLiveAcross,
+    // Fork: how much waits on a person, for the Bots button's badge: a few numbers, not the list of runs.
+    workflowsCounts: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:workflows:counts",
+      tag: WS_METHODS.workflowsCounts,
+    }),
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,

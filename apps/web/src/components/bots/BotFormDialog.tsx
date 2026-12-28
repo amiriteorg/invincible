@@ -8,12 +8,13 @@ import {
   botProviderSupport,
   draftFromBotRecord,
   firstBotProvider,
-  morningBriefDraft,
+  botStarterDraft,
   emptyBotDraft,
   isStaleBotSave,
   type BotFormDraft,
   type BotPlacementForm,
   type BotProviderSupportOptions,
+  type BotStarter,
 } from "@t3tools/client-runtime/bots";
 import {
   isAtomCommandInterrupted,
@@ -132,7 +133,7 @@ export function BotFormDialog({
   onClose,
   onSaved,
   onReload,
-  brief,
+  starter,
 }: {
   readonly environmentId: EnvironmentId;
   readonly project: string;
@@ -142,11 +143,15 @@ export function BotFormDialog({
   /** The list's revision of `existing`: a save made after the bot changed is refused, and offers a reload. */
   readonly existingRevision?: string | undefined;
   readonly onClose: () => void;
-  readonly onSaved: () => void;
+  readonly onSaved: (name: string) => void;
   readonly onReload?: (() => void) | undefined;
-  /** The morning brief's template (fork/workflows/BOTS.md): the form starts filled in, walled to these servers. */
-  readonly brief?:
-    | { readonly servers: Readonly<Record<string, { readonly enabled: boolean }>> }
+  /** A ready-made bot: the form starts filled in. The morning brief is walled to those of these servers it reads. */
+  readonly starter?:
+    | {
+        readonly bot: BotStarter;
+        readonly servers: Readonly<Record<string, { readonly enabled: boolean }>>;
+        readonly hasRemote: boolean;
+      }
     | undefined;
 }) {
   const supportOptions: BotProviderSupportOptions | undefined =
@@ -161,10 +166,11 @@ export function BotFormDialog({
   };
   // Prefill only: nothing is saved until Save, and the brief's wall is what the project already has.
   const [template] = useState(() =>
-    brief === undefined || existing !== null
+    starter === undefined || existing !== null
       ? null
-      : morningBriefDraft({ ...initialAgent, servers: brief.servers }),
+      : botStarterDraft(starter.bot, { ...initialAgent, ...starter }),
   );
+  const isBrief = template !== null && starter?.bot.name === "brief";
   const [draft, setDraft] = useState<BotFormDraft>(() =>
     existing ? draftFromBotRecord(existing) : (template?.draft ?? emptyBotDraft(initialAgent)),
   );
@@ -242,7 +248,7 @@ export function BotFormDialog({
         setError(failure instanceof Error ? failure.message : String(failure));
         return;
       }
-      onSaved();
+      onSaved(built.name);
       onClose();
     });
   };
@@ -274,14 +280,16 @@ export function BotFormDialog({
           <DialogTitle>
             {existing
               ? `Edit @${existing.name}`
-              : template
+              : isBrief
                 ? "Set up the morning brief"
-                : "Add bot"}
+                : template
+                  ? `Add the ${starter?.bot.title.toLowerCase()}`
+                  : "Add bot"}
           </DialogTitle>
           <DialogDescription>
             {existing
               ? "Changes take effect on the next task this bot starts."
-              : template
+              : isBrief
                 ? "@brief reads what changed overnight and answers in the room. Nothing is saved until you press Save; then its 07:30 schedule opens for you to save too."
                 : "Give a bot a role, agent, delivery mode, and daily cap for this project."}
           </DialogDescription>
@@ -295,12 +303,12 @@ export function BotFormDialog({
               submit();
             }}
           >
-            {template?.wallNote ? (
+            {template?.note ? (
               <Alert variant="warning">
                 <InfoIcon />
-                <AlertDescription>{template.wallNote}</AlertDescription>
+                <AlertDescription>{template.note}</AlertDescription>
               </Alert>
-            ) : template ? (
+            ) : isBrief ? (
               <Alert>
                 <InfoIcon />
                 <AlertDescription>

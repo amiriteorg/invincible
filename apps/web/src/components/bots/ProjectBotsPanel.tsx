@@ -7,6 +7,7 @@ import {
   formatBotUsd,
   MORNING_BRIEF_PROMPT,
   stopBotCommand,
+  type BotStarter,
 } from "@t3tools/client-runtime/bots";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -32,7 +33,6 @@ import {
   RefreshCwIcon,
   SendIcon,
   SquareIcon,
-  SunriseIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -40,6 +40,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { randomUUID } from "~/lib/utils";
+import { BotAsks } from "./BotAsks";
+import { BotStarters } from "./BotStarters";
 import { defaultRoomPrompt, roomScheduleLinkSearch } from "./roomSchedule";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -299,7 +301,7 @@ export function ProjectBotsPanel({
 
   const [dialogTarget, setDialogTarget] = useState<
     | { readonly mode: "add" }
-    | { readonly mode: "brief" }
+    | { readonly mode: "starter"; readonly bot: BotStarter }
     | { readonly mode: "edit"; readonly record: BotRecord; readonly revision?: string | undefined }
     | null
   >(null);
@@ -438,21 +440,51 @@ export function ProjectBotsPanel({
     });
   };
 
-  const handleOpenRoom = () => {
-    if (openingRoom) return;
+  /** Opens the room and gives its thread, or null when it didn't open. */
+  const handleOpenRoom = async () => {
+    if (openingRoom) return null;
     setActionError(null);
     setOpeningRoom(true);
-    void openBotRoom({
-      environmentId,
-      input: { project: selectedProject },
-    }).then((result) => {
-      setOpeningRoom(false);
-      if (AsyncResult.isFailure(result)) {
-        if (isAtomCommandInterrupted(result)) return;
+    const result = await openBotRoom({ environmentId, input: { project: selectedProject } });
+    setOpeningRoom(false);
+    if (AsyncResult.isFailure(result)) {
+      if (!isAtomCommandInterrupted(result))
         setActionError(commandFailureText(squashAtomCommandFailure(result)));
-        return;
-      }
-      query.refresh();
+      return null;
+    }
+    query.refresh();
+    return result.value.room.threadId;
+  };
+
+  /** A new bot is written to in the room, so the first one opens it; opening costs no agent's turn. */
+  const handleAdded = async (name: string, starter: BotStarter | null) => {
+    const roomThreadId =
+      data?.room?.threadId ??
+      (data?.roomClaimedBy === null && data.roomWorkflowRegistered ? await handleOpenRoom() : null);
+    if (starter === null) return;
+    if (starter.name !== "brief") {
+      if (composerTextRef.current.trim() !== "") return;
+      const say = starter.say.replace(/^@[\w-]+/u, `@${name}`);
+      composerTextRef.current = say;
+      setComposerText(say);
+      return;
+    }
+    // The brief's 07:30 schedule, prefilled, for the owner to save in turn.
+    if (roomThreadId === null || selectedProjectEntry === undefined) {
+      setActionError(
+        "@brief is saved. Open the room, then use Schedule a message to send it its morning message at 07:30.",
+      );
+      return;
+    }
+    void navigate({
+      to: "/settings/scheduled-tasks",
+      search: roomScheduleLinkSearch({
+        environmentId,
+        threadId: ThreadId.make(roomThreadId),
+        projectId: selectedProjectEntry.id,
+        prompt: MORNING_BRIEF_PROMPT,
+        dailyAt: "07:30",
+      }),
     });
   };
 
@@ -567,20 +599,6 @@ export function ProjectBotsPanel({
             </Button>
             <Button
               size="sm"
-              variant="outline"
-              disabled={
-                !canOperate ||
-                data === null ||
-                !data.workflowsEnabled ||
-                data.bots.some((item) => item.name === "brief")
-              }
-              onClick={() => setDialogTarget({ mode: "brief" })}
-            >
-              <SunriseIcon />
-              Morning brief
-            </Button>
-            <Button
-              size="sm"
               disabled={!canOperate || data === null || !data.workflowsEnabled}
               onClick={() => setDialogTarget({ mode: "add" })}
             >
@@ -677,6 +695,7 @@ export function ProjectBotsPanel({
 
         {data?.workflowsEnabled ? (
           <>
+            <BotAsks environmentId={environmentId} bots={data.bots} />
             <section className="rounded-xl border bg-card p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
@@ -710,7 +729,7 @@ export function ProjectBotsPanel({
                         !data.workflowsEnabled ||
                         data.roomClaimedBy !== null
                       }
-                      onClick={handleOpenRoom}
+                      onClick={() => void handleOpenRoom()}
                     >
                       <MessageSquarePlusIcon />
                       {openingRoom ? "Opening…" : "Open room"}
@@ -876,7 +895,7 @@ export function ProjectBotsPanel({
                       </EmptyMedia>
                       <EmptyTitle>No bots in this project yet</EmptyTitle>
                       <EmptyDescription>
-                        Add a bot to run scoped tasks on branches, PRs, or answers from the room.
+                        Start with a ready-made one below, or add your own.
                       </EmptyDescription>
                     </EmptyHeader>
                   </Empty>
@@ -901,6 +920,11 @@ export function ProjectBotsPanel({
                 </div>
               )}
             </section>
+            <BotStarters
+              taken={new Set(data.bots.map((item) => item.name))}
+              disabled={!canOperate}
+              onPick={(bot) => setDialogTarget({ mode: "starter", bot })}
+            />
           </>
         ) : query.isPending ? (
           <p className="text-sm text-muted-foreground" role="status">
@@ -919,36 +943,24 @@ export function ProjectBotsPanel({
           providers={providers}
           ceilingInstanceIds={data?.ceilingInstanceIds}
           existing={editor.mode === "edit" ? editor.record : null}
-          brief={editor.mode === "brief" ? { servers: projectServers } : undefined}
+          starter={
+            editor.mode === "starter"
+              ? {
+                  bot: editor.bot,
+                  servers: projectServers,
+                  hasRemote: selectedProjectEntry?.repositoryIdentity !== null,
+                }
+              : undefined
+          }
           existingRevision={editor.mode === "edit" ? editor.revision : undefined}
           onClose={() => {
             setDialogTarget(null);
             setReopening(null);
           }}
-          onSaved={() => {
+          onSaved={(name) => {
             query.refresh();
-            if (editor.mode !== "brief") return;
-            // Then its 07:30 schedule, prefilled, for the owner to save in turn.
-            if (
-              data?.room === null ||
-              data?.room === undefined ||
-              selectedProjectEntry === undefined
-            ) {
-              setActionError(
-                "@brief is saved. Open the room, then use Schedule a message to send it its morning message at 07:30.",
-              );
-              return;
-            }
-            void navigate({
-              to: "/settings/scheduled-tasks",
-              search: roomScheduleLinkSearch({
-                environmentId,
-                threadId: ThreadId.make(data.room.threadId),
-                projectId: selectedProjectEntry.id,
-                prompt: MORNING_BRIEF_PROMPT,
-                dailyAt: "07:30",
-              }),
-            });
+            if (editor.mode !== "edit")
+              void handleAdded(name, editor.mode === "starter" ? editor.bot : null);
           }}
           onReload={
             editor.mode === "edit"

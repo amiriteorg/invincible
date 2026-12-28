@@ -8,6 +8,7 @@ import {
   ThreadId,
   type BotsListResult,
   type ServerProvider,
+  type WorkflowQuestion,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { RegistryContext } from "@effect/atom-react";
@@ -110,8 +111,10 @@ const state = vi.hoisted(() => ({
   configAtom: null as ReturnType<typeof Atom.make<unknown>> | null,
   archivedFirst: false,
   mcpServers: {} as Record<string, { readonly enabled: boolean }>,
+  questions: [] as ReadonlyArray<WorkflowQuestion>,
 }));
 
+const LIVE = vi.hoisted(() => ({ live: true }));
 const canOperateTrue = Atom.make(true);
 const canOperateFalse = Atom.make(false);
 const providersAtom = Atom.make<ReadonlyArray<ServerProvider>>(sampleProviders);
@@ -159,6 +162,11 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       configValueAtom: (() => state.configAtom) as never,
       botsList: ((target: unknown) => target) as never,
+      workflowsLive: (() => LIVE) as never,
+      answerWorkflowQuestion: {
+        __botCmd: "answerWorkflowQuestion",
+        permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
+      } as never,
       updateSettings: {
         __botCmd: "updateSettings",
         permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
@@ -200,6 +208,13 @@ vi.mock(import("../../state/query"), async (original) => ({
   useEnvironmentQuery: ((request: unknown) => {
     if (request === null)
       return { data: null, error: null, isPending: false, refresh: state.refresh };
+    if (request === LIVE)
+      return {
+        data: { workflows: [], runs: [], questions: state.questions },
+        error: null,
+        isPending: false,
+        refresh: state.refresh,
+      };
     return {
       data: state.list,
       error: state.queryError,
@@ -236,7 +251,9 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
       }
       if (kind === "openBotRoom") {
         return Promise.resolve(
-          AsyncResult.success({ threadId: ThreadId.make("room-thread-1"), keeper: false }),
+          AsyncResult.success({
+            room: { threadId: ThreadId.make("room-thread-1"), keeper: false },
+          }),
         );
       }
       return Promise.resolve(AsyncResult.success({ ok: true }));
@@ -266,6 +283,7 @@ function reset(list: BotsListResult | null) {
   state.refresh.mockReset();
   state.configAtom = Atom.make<unknown>(null);
   state.mcpServers = {};
+  state.questions = [];
 }
 
 const populatedList: BotsListResult = {
@@ -644,6 +662,81 @@ describe("ProjectBotsPanel", () => {
       kind: "setBot",
       input: { name: "brief", record: { tools: { mcp: [] } } },
     });
+  });
+
+  it("adds a ready-made bot to a project without any, opens its room, and has a first message ready", async () => {
+    reset({ ...populatedList, bots: [], room: null });
+    await using _ = await desktop();
+    await using screen = await render(
+      <ProjectBotsPanel
+        environmentId={environmentId}
+        project={projectPath}
+        onSelectProject={vi.fn()}
+        onOpenRun={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />,
+    );
+    await screen.getByRole("button", { name: "Code reviewer" }).click();
+    await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("review");
+    expect(state.calls).toEqual([]);
+
+    // As the server lists it once the room is open.
+    state.list = { ...populatedList, bots: [] };
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(state.calls.map(({ kind }) => kind)).toEqual(["setBot", "openBotRoom"]),
+    );
+    expect(state.calls[0]).toMatchObject({
+      input: {
+        name: "review",
+        record: { deliver: "answer", listen: false, budget: { dayUsd: 5 } },
+      },
+    });
+    await expect
+      .element(screen.getByRole("textbox", { name: "Room message" }))
+      .toHaveValue("@review the latest open pull request");
+  });
+
+  it("answers a bot where it asks, once, and shows no other workflow's question", async () => {
+    const question = (runId: string, name: string, request: object) =>
+      ({ runId, name, request, askedAt: "2026-12-09T00:05:00.000Z", thread: null }) as never;
+    reset(populatedList);
+    state.questions = [
+      question("run-of-another-workflow", "merge", { title: "Merge it?", choices: ["yes"] }),
+      question("run-active-1", "ask/1", {
+        title: "@docs asks: Which guide?",
+        data: { body: "Which guide is current?" },
+        choices: ["v2", "reply", "stop"],
+      }),
+    ];
+    await using _ = await desktop();
+    await using screen = await render(
+      <ProjectBotsPanel
+        environmentId={environmentId}
+        project={projectPath}
+        onSelectProject={vi.fn()}
+        onOpenRun={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />,
+    );
+    const card = screen.getByRole("region", { name: "@docs needs an answer" });
+    await expect.element(card.getByText("Which guide is current?")).toBeVisible();
+    await expect.element(screen.getByText("Merge it?")).not.toBeInTheDocument();
+    await expect.element(card.getByRole("button", { name: "Answer" })).toBeDisabled();
+    await card.getByRole("textbox", { name: "Answer @docs" }).fill("the old one is gone");
+    await card.getByRole("button", { name: "v2" }).click();
+    expect(state.calls).toEqual([
+      {
+        kind: "answerWorkflowQuestion",
+        input: {
+          runId: "run-active-1",
+          name: "ask/1",
+          choice: "v2",
+          reason: "the old one is gone",
+        },
+      },
+    ]);
+    await expect.element(card.getByRole("button", { name: "Stop the task" })).toBeDisabled();
   });
 
   it("offers the morning brief only while no bot is named brief", async () => {

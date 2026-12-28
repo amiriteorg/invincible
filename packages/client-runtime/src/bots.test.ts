@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 
 import {
+  BOT_STARTERS,
   botDraftToRecordInput,
   botMachineChoices,
   botPlacementForm,
@@ -10,6 +11,7 @@ import {
   botProviderSupport,
   botsCeilingSignature,
   botsListRefreshSignature,
+  botStarterDraft,
   botsUnsupportedByServer,
   briefServers,
   defaultRoomPrompt,
@@ -553,6 +555,29 @@ describe("the morning brief's template", () => {
     });
     expect(draft.tools).toEqual({ mcp: [] });
     expect(wallNote).toMatch(/no GitHub or mail server/);
+  });
+
+  it("fills a form that saves from every ready-made bot, one of which answers unnamed messages", () => {
+    const provider = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const saved = BOT_STARTERS.map((starter) => {
+      const input = { ...claude, servers: {}, hasRemote: true };
+      const built = botDraftToRecordInput(
+        botStarterDraft(starter, input).draft,
+        "/repos/web",
+        provider,
+      );
+      expect(starter.say.startsWith(`@${starter.name} `)).toBe(true);
+      return built.ok ? { ...built.record, name: built.name } : built.error;
+    });
+    expect(saved).toMatchObject(BOT_STARTERS.map(({ name, deliver }) => ({ name, deliver })));
+    expect(BOT_STARTERS.filter(({ listen }) => listen).map(({ name }) => name)).toEqual(["guide"]);
+  });
+
+  it("has a pull-request bot answer in the room where the project has no remote, and says so", () => {
+    const fix = BOT_STARTERS.find(({ name }) => name === "fix")!;
+    const { draft, note } = botStarterDraft(fix, { ...claude, servers: {}, hasRemote: false });
+    expect(draft.deliver).toBe("answer");
+    expect(note).toMatch(/no remote/);
   });
 
   it("round-trips notify through draftFromBotRecord and botDraftToRecordInput, omitting it when off", () => {

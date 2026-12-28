@@ -78,6 +78,10 @@ reaches the bot's next task, not one already under way. Deleting a bot via `bots
 `bots/<name>/memory` and `bots/<name>/generation` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset
 the daily cap.
 
+**Ready-made bots.** The Bots panel and the phone's Bots screen offer some (`packages/client-runtime/src/botStarters.ts`).
+Picking one fills in the form and saves nothing. Only `@guide` listens, so a message that names no bot doesn't start them
+all. A bot that would open a pull request answers in the room instead where the project has no remote.
+
 ## The room
 
 A project has one room, at `rooms/<project>` in the store. It can be opened in two ways:
@@ -448,7 +452,8 @@ never archive it: a scheduled run fails on an archived thread.
 
 ### The morning brief
 
-The Bots panel's **Morning brief** button fills in a bot and its schedule for you to check; it creates nothing itself.
+**Morning brief**, among the Bots panel's ready-made bots, fills in a bot and its schedule for you to check; it creates
+nothing itself.
 
 1. It opens the add-bot form as `@brief`: the project's Claude Code or Invincible-Agent instance with its ceiling, the
    default caps, deliver "answer", not listening, `notify: true` (pushing posted answers to the phone), and a brief that covers pull requests opened, merged or waiting on
@@ -459,7 +464,7 @@ The Bots panel's **Morning brief** button fills in a bot and its schedule for yo
    the brief up again.
 3. Nothing is saved until you press **Save**. Then the scheduled task form opens, bound to the room: "@brief your
    morning brief, please", every day at 07:30 in the server's time zone, continuing the room's thread. That too waits
-   for its own **Save**. With no room open yet, the panel says to open it and schedule the message from there.
+   for its own **Save**. With no room open yet, saving the bot opens it first.
 
 ## Trying it on inv2a
 

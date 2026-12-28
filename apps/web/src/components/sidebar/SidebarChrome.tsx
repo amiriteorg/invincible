@@ -51,7 +51,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { useBotsEnvironmentIds } from "../bots/botsEnvironments";
+import { useBotsEnvironmentIds, useBotsNeedYou } from "../bots/botsEnvironments";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -246,6 +246,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const botsReachable = useBotsEnvironmentIds().length > 0;
+  const needYou = useBotsNeedYou();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -270,7 +271,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 
   const handleBotsClick = () => {
     closeMobileSidebar();
-    void navigate({ to: "/workflows", search: { view: "bots" } });
+    // What waits is of any project, and the Bots page shows one: the queue has them all.
+    void navigate({
+      to: "/workflows",
+      search: needYou.first === null ? { view: "bots" } : { view: "queue", env: needYou.first },
+    });
   };
 
   const handleUsageClick = () => {
@@ -330,9 +335,19 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           ) : null}
           {botsReachable ? (
             <SidebarUtilityItem
-              icon={<BotIcon />}
+              icon={
+                <>
+                  <BotIcon />
+                  {needYou.count > 0 ? (
+                    <span
+                      aria-hidden
+                      className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
+                    />
+                  ) : null}
+                </>
+              }
               // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
-              label="Bots"
+              label={needYou.count > 0 ? `Bots: ${needYou.count} waiting for you` : "Bots"}
               onClick={handleBotsClick}
             />
           ) : null}

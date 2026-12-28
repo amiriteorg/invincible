@@ -1,13 +1,20 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI copy stays English until its words join the catalogs (FORK.md) */
 import type {
   BotDeliver,
+  BotListItem,
   BotRecord,
   BotRecordInput,
   BotSpentDay,
   ProviderDriverKind,
   ProviderInstanceId,
   ServerProvider,
+  WorkflowQuestion,
 } from "@t3tools/contracts";
+
+import { MORNING_BRIEF_INSTRUCTIONS, BRIEF_STARTER_NAME, type BotStarter } from "./botStarters.ts";
+import { readWorkflowQuestion, type WorkflowQuestionView } from "./workflows.ts";
+
+export { BOT_STARTERS, botStarter, MORNING_BRIEF_PROMPT, type BotStarter } from "./botStarters.ts";
 
 const BOT_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const BOT_BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
@@ -493,18 +500,6 @@ export function roomScheduleTitle(prompt: string): string {
     : title;
 }
 
-/** What the morning brief's bot is told (fork/workflows/BOTS.md, "The morning brief"). */
-const MORNING_BRIEF_INSTRUCTIONS = [
-  "You write the owner's morning brief: what changed overnight and what needs them, short enough to read on a phone.",
-  "Cover, from the servers you can read: pull requests opened, merged or waiting on the owner's review; CI and checks",
-  "that failed on main or on the owner's pull requests; benchmark results that moved; and mail starred or marked",
-  "important since yesterday morning. Lead with what needs the owner, then the rest in a line each. Say plainly when a",
-  "server couldn't be read. Never act: don't reply, merge, label or comment.",
-].join(" ");
-
-/** The schedule message that asks for the brief, every morning in its room. */
-export const MORNING_BRIEF_PROMPT = "@brief your morning brief, please";
-
 const BRIEF_SERVER = /github|mail/iu;
 
 /** The project's MCP servers the brief may read: those named for GitHub or mail, and on. */
@@ -530,7 +525,7 @@ export function morningBriefDraft(input: {
   return {
     draft: {
       ...emptyBotDraft(input),
-      name: "brief",
+      name: BRIEF_STARTER_NAME,
       instructions: MORNING_BRIEF_INSTRUCTIONS,
       listen: false,
       notify: true,
@@ -542,3 +537,84 @@ export function morningBriefDraft(input: {
         : null,
   };
 }
+
+/**
+ * The bot form filled in from a ready-made bot, nothing saved, and what its owner should know first. A project with no
+ * remote has nowhere to open a pull request, so a bot that would open one answers there instead.
+ */
+export function botStarterDraft(
+  starter: BotStarter,
+  input: Parameters<typeof morningBriefDraft>[0] & { readonly hasRemote: boolean },
+): { readonly draft: BotFormDraft; readonly note: string | null } {
+  if (starter.name === BRIEF_STARTER_NAME) {
+    const { draft, wallNote } = morningBriefDraft(input);
+    return { draft, note: wallNote };
+  }
+  const answersInstead = starter.deliver !== "answer" && !input.hasRemote;
+  return {
+    draft: {
+      ...emptyBotDraft(input),
+      name: starter.name,
+      instructions: starter.instructions,
+      deliver: answersInstead ? "answer" : starter.deliver,
+      listen: starter.listen,
+    },
+    note: answersInstead
+      ? `This project has no remote to push to, so @${starter.name} can't open pull requests. It tells you in the room what it would change.`
+      : null,
+  };
+}
+
+/** A question a project's bot waits on, for the room and the Bots page to answer where they show it. */
+export interface BotAsk {
+  readonly bot: string;
+  readonly question: WorkflowQuestion;
+  /** What it asks, without the "@name asks:" its title starts with. */
+  readonly text: string;
+  /** Answers the bot suggests, or "go on" at its day's cap. */
+  readonly choices: ReadonlyArray<string>;
+  /** Takes an answer in the owner's own words. */
+  readonly reply: boolean;
+  readonly stop: boolean;
+}
+
+const REPLY = "reply";
+const STOP = "stop";
+
+const askOf = (bot: string, question: WorkflowQuestion, view: WorkflowQuestionView): BotAsk => ({
+  bot,
+  question,
+  text: view.body ?? view.title,
+  choices: view.choices
+    .map(({ value }) => value)
+    .filter((value) => value !== REPLY && value !== STOP),
+  reply: view.choices.some(({ value }) => value === REPLY),
+  stop: view.choices.some(({ value }) => value === STOP),
+});
+
+/** The open questions among `questions` that this project's bots asked, oldest first, as the server lists them. */
+export function botAsks(
+  bots: ReadonlyArray<Pick<BotListItem, "name" | "activeRuns">>,
+  questions: ReadonlyArray<WorkflowQuestion>,
+): ReadonlyArray<BotAsk> {
+  const botOf = new Map(
+    bots.flatMap(({ name, activeRuns }) => activeRuns.map((run) => [run.runId, name])),
+  );
+  return questions.flatMap((question) => {
+    const bot = botOf.get(question.runId);
+    return bot === undefined ? [] : [askOf(bot, question, readWorkflowQuestion(question))];
+  });
+}
+
+/** What answering sends: the owner's words alone, or with the suggestion they picked. */
+export function botAnswer(ask: BotAsk, picked: string | null, words: string) {
+  const reason = words.trim();
+  return {
+    runId: ask.question.runId,
+    name: ask.question.name,
+    choice: picked ?? REPLY,
+    ...(reason === "" ? {} : { reason }),
+  };
+}
+
+export const BOT_STOP_ANSWER = STOP;

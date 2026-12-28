@@ -1,6 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
+  BOT_STARTERS,
   type BotMachineChoice,
+  type BotStarter,
   botsUnsupportedByServer,
   roomScheduleTitle,
 } from "@t3tools/client-runtime/bots";
@@ -244,14 +246,11 @@ export function roomScheduleEditorDraft(
   };
 }
 
-/** Whether the Morning brief button is enabled on the phone's Bots screen (matches web V6a). */
-export function canSetupMorningBrief(state: BotsScreenState): boolean {
-  return (
-    state.kind === "ready" &&
-    !state.readOnly &&
-    !state.offline &&
-    !state.list.bots.some((bot) => bot.name === "brief")
-  );
+/** The ready-made bots the phone's Bots screen offers: those the project doesn't have, while one can be added. */
+export function startersToAdd(state: BotsScreenState): ReadonlyArray<BotStarter> {
+  if (state.kind !== "ready" || state.readOnly || state.offline) return [];
+  const taken = new Set(state.list.bots.map((bot) => bot.name));
+  return BOT_STARTERS.filter((starter) => !taken.has(starter.name));
 }
 
 /** Describes the project MCP servers @brief is walled to, matching web's Morning brief banner; null when none. */
