@@ -439,7 +439,7 @@ export function BotFormDialog({
               <FormField
                 id="bot-base"
                 label="Base branch"
-                hint="Worktrees branch from origin/<base>."
+                hint="Tasks start from this branch on origin, or in the project itself if it has no remote."
               >
                 <Input
                   id="bot-base"

@@ -1505,6 +1505,49 @@ describe("bot owner's memory", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  it.live(
+    "in a project with no remote, a bot that answers works, and one that pushes says it needs one",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* setup(new Map());
+        harness.setWorkHandler(answered);
+        git(harness.project, ["remote", "remove", "origin"]);
+        const ends = yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const run = Effect.fnUntraced(function* (deliver: "answer" | "branch") {
+            yield* workflows.storeSet(`bots/${deliver}`, {
+              project: harness.project,
+              agent: { instanceId: "claudeAgent", model: "m1", ceiling: true },
+              instructions: "Keep the books.",
+              deliver,
+              budget: { taskUsd: 1, dayUsd: 50 },
+            });
+            const started = yield* workflows.start(
+              "bot",
+              { name: deliver, project: harness.project, text: "How did the quarter go?" },
+              { idempotencyKey: `no-remote-${deliver}` },
+            );
+            return yield* workflows.waitFor(started.runId, (one) => one.endedAt !== null);
+          });
+          return { answer: yield* run("answer"), branch: yield* run("branch") };
+        }).pipe(Effect.provide(harness.runtime));
+        assert.include(ends.answer.result, {
+          status: "answered",
+          answer: "The quarter went well.",
+        });
+        assert.include(ends.branch.result, {
+          status: "failed",
+          reason:
+            "the worktree couldn't be made: the project has no remote named origin, which this work is pushed to",
+        });
+        const branches = NodeChildProcess.spawnSync("git", ["branch", "--list", "bot/*"], {
+          cwd: harness.project,
+          encoding: "utf8",
+        });
+        assert.equal(branches.stdout, "", "the empty task branch went with its worktree");
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.live("a restart before work/0's start is journaled reads the memory again as it starts", () =>
     Effect.gen(function* () {
       const harness = yield* setup(new Map());
