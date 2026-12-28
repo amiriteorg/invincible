@@ -20,8 +20,8 @@ tests with `node --test`.
 whenever workflows are turned on, the server puts `bot.ts` and `lib/` into its workflows folder (the home's, or
 `T3CODE_WORKFLOWS`'s when that names a folder) and records what it put there in `.bundled-workflows.json`
 (`apps/server/src/fork/bundledWorkflows.ts`). A later release upgrades a file only while it is as the server left it: one
-someone edited stays theirs, and one they deleted stays gone. A copy put in by hand that matches the running release's is adopted, and upgraded from then on. The PR loop and team (`pr-loop.ts`, `team.ts`) share `lib/`: when they're in the folder they're upgraded with it, and they're never put in fresh. One someone edited holds back the set's upgrades, `lib/` and `bot.ts` included, so no file runs against a `lib/` it wasn't written for; the log names the file. The server's log says what happened to each file, one line apiece: installed, adopted, upgraded, kept as edited, or deleted and staying deleted. The Desk app's own server carries no `fork/workflows`, so
-it installs nothing.
+someone edited stays theirs, and one they deleted stays gone. A copy put in by hand that matches the running release's is adopted, and upgraded from then on. The PR loop and team (`pr-loop.ts`, `team.ts`) share `lib/`: when they're in the folder they're upgraded with it, and they're never put in fresh. One someone edited holds back the set's upgrades, `lib/` and `bot.ts` included, so no file runs against a `lib/` it wasn't written for; the log names the file. The server's log says what happened to each file, one line apiece: installed, adopted, upgraded, kept as edited, or deleted and staying deleted. The Desk app carries
+them too, so its own server installs them the same way.
 
 ## A bot
 
@@ -41,12 +41,14 @@ A bot is its record in the workflow store, `bots/<name>`:
 
 - **The name** is 1 to 32 lowercase letters, digits and dashes, from a letter to a letter or digit:
   `[a-z]([a-z0-9-]{0,30}[a-z0-9])?`. It never ends in a dash, which a mention drops. `all` is reserved.
-- `project`: the repository's root folder, a project of this server. Its remote is `origin`.
+- `project`: the repository's root folder, a project of this server. Its remote is `origin`; a bot that only answers
+  needs none.
 - `agent`: `{ instanceId, model, options?, ceiling? }`, as an agent step takes it. Bots are for Invincible-Agent, Claude
   Code and Antigravity. Codex is refused. `ceiling: true` says the agent holds a spend ceiling, as Claude Code and
   Invincible-Agent do (see "Agents and the task's cap"); it isn't passed to the agent.
 - `instructions`: the bot's brief.
-- `base`: the branch of origin a task starts from. `main` when left out.
+- `base`: the branch of origin a task starts from, or of the project itself where it has no `origin`. `main` when left
+  out.
 - `deliver`: `"answer"`, `"branch"` or `"pr"`. `"answer"` when left out (see "Deliver").
 - `budget`: `taskUsd` and `dayUsd`, $1 and $5 when left out, each $0.01 or more. `taskUsd` may be `"none"`: the bot's
   tasks then run with no cap of their own (see "Spend").
@@ -177,7 +179,9 @@ The `bot` workflow, version 4:
 2. A record refused, one of another project, or a hand-off payload past `MAX_HOPS` (2) or forming a cycle ends the run
    `refused`, and the room is told why.
 3. It checks the day's cap (see "Spend"), and sets the task's spend ceiling.
-4. It adds a worktree at `<home>/bots/<run>`, on `bot/<name>/<run12>`, from `origin/<base>` as just fetched. The step is
+4. It adds a worktree at `<home>/bots/<run>`, on `bot/<name>/<run12>`, from `origin/<base>` as just fetched. In a
+   project with no `origin`, a bot whose `deliver` is `"answer"` starts from the project's own `<base>`, and any other
+   bot's run ends `failed`, saying it needs the remote. The step is
    safe to repeat after a restart: the worktree lib reuses a worktree its step made, as the PR loop's does. `<home>` is
    the workflows folder's parent, the server's home unless `T3CODE_WORKFLOWS` puts the folder elsewhere. The branch
    tracks nothing, so making it writes nothing to the repository's config, and every workflow on a project (bots, the
@@ -212,7 +216,7 @@ The `bot` workflow, version 4:
     characters is cut, and says the whole one is in the run.
 11. However it ends, a cancel too, `onEnd` adds the listed thread's spend to its day if the body didn't, and takes it
     off the list. Then it removes the worktree, and deletes the branch when it holds no commit that origin's branches
-    don't: an answer's, an empty one, and one pushed whole. A branch with commits origin hasn't stays, for a person to
+    (with no `origin`, the project's other branches but for bots') don't: an answer's, an empty one, and one pushed whole. A branch with commits origin hasn't stays, for a person to
     look at. Cleanup never fails the run: what it can't remove, it names in the server's log.
 
 Its result is `{ status, answer, reason, cost, ceiling, memory, branch, pr, questions, handoff, reported }`. The status
@@ -406,10 +410,14 @@ date the task started.
   - A turn that fails on it ends the run `failed`, and the room is told it "stopped at its spend ceiling, or a turn
     failed", with its spend against the ceiling: Invincible-Agent stops short of its ceiling, and spend can't tell that
     from a crash. A `"pr"` task whose `open` turn fails so has its branch pushed and no pull request, and says so.
+  - A turn that ends without its result, but not failed, is reported with the end of the agent's reply: Invincible-Agent
+    ends one so when it can't hold the ceiling, on a model whose price it doesn't know.
   - A record with `"taskUsd": "none"` runs its tasks with no ceiling, and every report of its says so. The day's cap
     still holds between tasks.
 - **An unpriced model** makes a bot ask before every task after its first, since the rate table doesn't list the
-  model. Give a bot a model the table prices.
+  model. Give a bot a model the table prices, or the model a price: for every agent in Usage → Model prices, or for one
+  Invincible-Agent as it signs in, which counts that agent's spend and lets the agent hold the task's cap. Without a
+  price of its own or one it knows, that agent stops at the first task with a cap.
 
 ## Agents and the task's cap
 

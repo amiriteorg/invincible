@@ -909,6 +909,51 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a project with no origin: its own branch is the base, when the work stays",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const path = NodePath.join(root, "a");
+      const made = { project, path, branch: "bot/docs/aaaaaaaaaaaa", base: "main", track: false };
+      await NodeAssert.rejects(addWorktree(made), /no remote named origin/);
+      await addWorktree({ ...made, stays: true });
+      // Again, as its step after a restart.
+      await addWorktree({ ...made, stays: true });
+      NodeAssert.equal(git(path, "rev-parse", "HEAD"), git(project, "rev-parse", "main"));
+      await removeWorktree({ project, path });
+      NodeAssert.equal(await removeEmptyBranch({ project, branch: made.branch }), true);
+
+      // A commit no other branch has keeps the task's branch.
+      await addWorktree({ ...made, stays: true });
+      NodeFS.writeFileSync(NodePath.join(path, "work.ts"), "work\n");
+      git(path, "add", "work.ts");
+      git(path, "commit", "-qm", "a bot's commit");
+      await removeWorktree({ project, path });
+      // Nor does another bot's branch at that commit let it go: that one may be going too.
+      git(project, "branch", "bot/other/aaaaaaaaaaaa", made.branch);
+      NodeAssert.equal(await removeEmptyBranch({ project, branch: made.branch }), false);
+      git(project, "branch", "kept", made.branch);
+      NodeAssert.equal(await removeEmptyBranch({ project, branch: made.branch }), true);
+
+      await NodeAssert.rejects(
+        addWorktree({ ...made, branch: "bot/docs/bbbbbbbbbbbb", base: "trunk", stays: true }),
+        /no commit on trunk to start from/,
+      );
+
+      // With an origin, its branch is the base, wherever the work goes.
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "clone", "-q", "--bare", "--no-local", project, origin);
+      git(project, "remote", "add", "origin", origin);
+      git(project, "commit", "-q", "--allow-empty", "-m", "not pushed");
+      await addWorktree({ ...made, branch: "bot/docs/cccccccccccc", stays: true });
+      NodeAssert.equal(git(path, "rev-parse", "HEAD"), git(origin, "rev-parse", "main"));
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "a task's branch is pushed to origin when it holds a commit of its own, again safely, and never forced",
   async () => {
     const { root, project, git, cleanup } = repository();

@@ -69,7 +69,6 @@ const NAME = "Invincible-Agent";
 const AUTHORS = ["amiriteorg"];
 const DESCRIPTION =
   "Invincible's own coding agent: it plans, edits, runs and checks its work until the task is done. API keys only, on any OpenAI- or Anthropic-compatible endpoint.";
-const MODEL_VARIABLE = "INVINCIBLE_AGENT_MODEL";
 const INSTALL_TIMEOUT = "20 minutes";
 const VERSION_TIMEOUT = "30 seconds";
 const INITIALIZE_TIMEOUT = "30 seconds";
@@ -162,7 +161,7 @@ function matches(query: string): boolean {
     .every((term) => text.includes(term));
 }
 
-const isInvincibleAgent = (settings: AcpRegistrySettings) =>
+export const isInvincibleAgent = (settings: AcpRegistrySettings) =>
   settings.source !== "local" && settings.agentId.trim() === INVINCIBLE_AGENT_ID;
 
 /** What the driver takes from the catalog for an agent whose version the catalog manages. */
@@ -206,6 +205,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     { readonly at: number; readonly release: Option.Option<Release> } | undefined
   >(undefined);
   const { fail } = options;
+  const provideNode = (environment: NodeJS.ProcessEnv) =>
+    catalog.node ? catalog.node.provide(environment) : Effect.succeed(environment);
 
   const agentDirectory = path.join(options.toolsDir, INVINCIBLE_AGENT_ID);
   const choicePath = path.join(agentDirectory, CHOICE_FILE);
@@ -216,16 +217,6 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
 
   const resolveExecutable = (command: string, environment: NodeJS.ProcessEnv) =>
     Effect.promise(async () => executableResolver(command, platform, environment));
-
-  const requireModel = (environment: NodeJS.ProcessEnv) =>
-    environment[MODEL_VARIABLE]?.trim()
-      ? Effect.void
-      : Effect.fail(
-          fail(
-            "agent_not_configured",
-            `Invincible-Agent needs a model: set ${MODEL_VARIABLE} in this agent's environment variables. Add its endpoint's API key as a secret: DEEPSEEK_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY, or INVINCIBLE_AGENT_API_KEY with INVINCIBLE_AGENT_BASE_URL for any OpenAI-compatible endpoint.`,
-          ),
-        );
 
   // npm installs it: an agent whose settings choose another distribution never runs, nor installs.
   const requireNpx = (settings: AcpRegistrySettings) =>
@@ -391,9 +382,10 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
   // installed; the tarball must be the one expected, and its own --version must name its version.
   const install = Effect.fn("InvincibleAgent.install")(function* (
     release: Release,
-    environment: NodeJS.ProcessEnv,
+    ownEnvironment: NodeJS.ProcessEnv,
   ) {
     if (yield* isInstalled(release)) return;
+    const environment = yield* provideNode(ownEnvironment);
     const npm = yield* resolveExecutable("npm", environment);
     if (npm === undefined) {
       return yield* fail(
@@ -679,7 +671,10 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     // The pinned agent stands for the id, should the registry list one by it too.
     const others = (result: AcpRegistrySearchResult) =>
       result.agents.filter((agent) => agent.id !== INVINCIBLE_AGENT_ID);
-    if (!matches(input.query) || (yield* resolveExecutable("npm", hostEnvironment)) === undefined) {
+    const canInstall =
+      catalog.node !== undefined ||
+      (yield* resolveExecutable("npm", hostEnvironment)) !== undefined;
+    if (!matches(input.query) || !canInstall) {
       return { agents: others(yield* catalog.search(input)) };
     }
     // Offered even while the registry can't be reached: nothing of it comes from there.
@@ -697,6 +692,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     if (input.agentId.trim() !== INVINCIBLE_AGENT_ID) return yield* catalog.prepare(input);
     const release = yield* running;
     yield* ensureInstalled(release);
+    // Installed with a Node.js since removed, it needs one again.
+    yield* provideNode(hostEnvironment);
     return {
       agentId: INVINCIBLE_AGENT_ID,
       version: release.version,
@@ -711,7 +708,6 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     if (!isInvincibleAgent(settings)) return yield* catalog.inspect(settings, environment);
     yield* requireNpx(settings);
     const env = environment ?? hostEnvironment;
-    yield* requireModel(env);
     const override = settings.commandPath.trim();
     const release = yield* running;
     // The settings' executable override runs in place of the installed copy, as for any agent.
@@ -719,13 +715,15 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     // installs it), and runs on the agent's node.
     const runners: ReadonlyArray<readonly [string, NodeJS.ProcessEnv]> = override
       ? [[override, env]]
-      : (yield* isInstalled(release))
-        ? [["node", env]]
-        : [
-            ["npm", hostEnvironment],
-            ["node", hostEnvironment],
-            ["node", env],
-          ];
+      : catalog.node && (yield* catalog.node.isReady(env))
+        ? []
+        : (yield* isInstalled(release))
+          ? [["node", env]]
+          : [
+              ["npm", hostEnvironment],
+              ["node", hostEnvironment],
+              ["node", env],
+            ];
     for (const [runner, from] of runners) {
       if ((yield* resolveExecutable(runner, from)) === undefined) {
         return {
@@ -755,8 +753,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
   )(function* (settings, cwd, environment) {
     if (!isInvincibleAgent(settings)) return yield* catalog.resolve(settings, cwd, environment);
     yield* requireNpx(settings);
-    const env = environment ?? hostEnvironment;
-    yield* requireModel(env);
+    const ownEnv = environment ?? hostEnvironment;
     const override = settings.commandPath.trim();
     // The session holds the version it starts on, so no update's clean-up removes it under it. The
     // wait for the permit stays interruptible: only choosing and leasing are, beneath it.
@@ -773,6 +770,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           ),
         );
     if (release) yield* ensureInstalled(release);
+    const env = release ? yield* provideNode(ownEnv) : ownEnv;
     const command = yield* resolveExecutable(override || "node", env);
     if (command === undefined) {
       return yield* fail(

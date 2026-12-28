@@ -1327,6 +1327,27 @@ describe("UsageService", () => {
             4.1,
             1e-9,
           );
+          // A price one agent was given is its own: no other agent's use of the model is priced by it.
+          const instanceId = ProviderInstanceId.make("own_price");
+          yield* (yield* ServerSettings.ServerSettingsService).updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              environment: [{ name: "INVINCIBLE_AGENT_PRICE", value: "10,20,1", sensitive: false }],
+            },
+          });
+          for (const model of ["priced-model", "unlisted-model"])
+            assert.strictEqual(yield* service.priceTokens({ model, totals, instanceId }), 31);
+          assert.closeTo(
+            (yield* service.priceTokens({
+              model: "priced-model",
+              totals,
+              instanceId: ProviderInstanceId.make("codex"),
+            })) ?? NaN,
+            6.2,
+            1e-9,
+          );
         }).pipe(
           Effect.provide(
             layerService({

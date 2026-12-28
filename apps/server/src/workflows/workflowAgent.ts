@@ -40,6 +40,13 @@ export interface AgentThread {
 
 const CORRECTIONS = 2;
 
+/** Fork (fork/workflows/BOTS.md): how a reply without a result ends, where agents put what stopped them. */
+const lastWords = (reply: string) => {
+  const words = Array.from(reply.replace(/\s+/gu, " ").trim());
+  if (words.length === 0) return "";
+  return `, saying "${words.length > 300 ? `…${words.slice(-300).join("")}` : words.join("")}"`;
+};
+
 export interface AgentOptions<A, I> extends AgentLaunch {
   /** Fork (fork/workflows/BOTS.md, "The owner's memory"): or read as its turn starts, so no journal holds it. */
   readonly brief: string | Effect.Effect<string, never, InStep>;
@@ -424,7 +431,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       }
       problem =
         misfit === undefined
-          ? "the agent did not return a result: its turn ended with none accepted"
+          ? `the agent did not return a result: its turn ended with none accepted${lastWords(result.reply)}`
           : `the agent's result did not fit: ${misfit}`;
       if (correction >= CORRECTIONS) break;
       // Back to the same thread: it has the context and only owes the result.

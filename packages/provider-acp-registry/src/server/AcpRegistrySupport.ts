@@ -34,6 +34,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import { withInvincibleAgent, type ManagedAgentVersion } from "./invincibleAgent.ts";
+import { ManagedNode } from "./managedNode.ts";
 import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -569,6 +570,15 @@ export class AcpRegistryCatalog extends Context.Service<
     ) => Effect.Effect<AcpRegistryManagedBinaryUninstallResult, AcpRegistryError>;
     /** An agent whose version the catalog itself installs and updates (Invincible-Agent). */
     readonly managedVersion?: (settings: AcpRegistrySettings) => ManagedAgentVersion | undefined;
+    /** Node.js and npm for an agent: its own, else the server's, else fetched. Absent where they can't be (managedNode.ts). */
+    readonly node?: {
+      /** Whether it can start with nothing to fetch, or only a newer version of what was fetched before. */
+      readonly isReady: (environment: NodeJS.ProcessEnv) => Effect.Effect<boolean>;
+      /** Its environment with them on the PATH. */
+      readonly provide: (
+        environment: NodeJS.ProcessEnv,
+      ) => Effect.Effect<NodeJS.ProcessEnv, AcpRegistryError>;
+    };
   }
 >()("@t3tools/provider-acp-registry/server/AcpRegistrySupport/AcpRegistryCatalog") {}
 
@@ -2049,6 +2059,56 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     );
   });
 
+  const managedNode = yield* ManagedNode;
+  const managedNodeTarget = platformTarget && managedNode.distribution.binary?.[platformTarget];
+  const managedNodePaths = managedNodeTarget && binaryPaths(managedNode, managedNodeTarget);
+  // Read again at each start: the desktop's login-shell PATH, and a Node.js on it, can arrive after an agent was set up.
+  const findNode = Effect.fnUntraced(function* (environment: NodeJS.ProcessEnv) {
+    if (!managedNodePaths || (yield* resolveExecutable("npm", environment)) !== undefined)
+      return { environment, found: true };
+    const wider: NodeJS.ProcessEnv = {
+      ...environment,
+      PATH: [hostEnvironment.PATH, path.dirname(managedNodePaths.executablePath)].reduce(
+        (all, next) => mergePathEntries(all, next, platform),
+        environment.PATH,
+      ),
+    };
+    return {
+      environment: wider,
+      found: (yield* resolveExecutable("npm", wider)) !== undefined,
+    };
+  });
+  const isNodeReady = (environment: NodeJS.ProcessEnv) =>
+    findNode(environment).pipe(
+      Effect.flatMap(({ found }) =>
+        found ? Effect.succeed(true) : hasInstalledBinaryVersion(managedNode.id),
+      ),
+    );
+  const provideNode = Effect.fn("AcpRegistryCatalog.provideNode")(function* (
+    ownEnvironment: NodeJS.ProcessEnv,
+  ) {
+    const { environment, found } = yield* findNode(ownEnvironment);
+    if (found || !managedNodeTarget) return environment;
+    // One download for every agent that waits on it, however long it takes.
+    yield* withInstallPermit(managedNode.id)(installBinary(managedNode, managedNodeTarget)).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AcpRegistryError({
+            reason: cause.reason,
+            detail: `This agent runs on Node.js, which this computer doesn't have. ${
+              cause.reason === "download_failed"
+                ? "It could not be downloaded: check the network connection, or install Node.js from nodejs.org."
+                : cause.reason === "checksum_mismatch"
+                  ? "What was downloaded isn't the Node.js that was expected, so it wasn't used. Try again, or install Node.js from nodejs.org."
+                  : "It could not be set up. An earlier try may have been cut short: try again in five minutes, or install Node.js from nodejs.org."
+            }`,
+            cause,
+          }),
+      ),
+    );
+    return environment;
+  });
+
   const findAgent = Effect.fn("AcpRegistryCatalog.findAgent")(function* (
     registry: AcpRegistryIndex,
     agentId: string,
@@ -2100,7 +2160,9 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         if (packageManager !== undefined) {
           let available = managerAvailability.get(packageManager);
           if (available === undefined) {
-            available = (yield* resolveExecutable(packageManager, hostEnvironment)) !== undefined;
+            available =
+              (packageManager === "npm" && managedNodeTarget !== undefined) ||
+              (yield* resolveExecutable(packageManager, hostEnvironment)) !== undefined;
             managerAvailability.set(packageManager, available);
           }
           if (!available) continue;
@@ -2148,8 +2210,10 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
           ),
         );
       } else {
+        const environment =
+          distribution.kind === "npx" ? yield* provideNode(hostEnvironment) : hostEnvironment;
         yield* withInstallPermit(agent.id)(
-          ensureGlobalPackage(agent, distribution.kind, distribution.packageName!, hostEnvironment),
+          ensureGlobalPackage(agent, distribution.kind, distribution.packageName!, environment),
         );
       }
       return {
@@ -2276,8 +2340,11 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       }
 
       const runner = packageManagerFor(distribution.kind)!;
+      const own = environment ?? hostEnvironment;
       const available =
-        (yield* resolveExecutable(runner, environment ?? hostEnvironment)) !== undefined;
+        distribution.kind === "npx" && managedNodeTarget
+          ? yield* isNodeReady(own)
+          : (yield* resolveExecutable(runner, own)) !== undefined;
       return available
         ? ({
             status: "ready",
@@ -2320,8 +2387,12 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     let command: string;
     let args: ReadonlyArray<string>;
     let commandBinDirectory: string | undefined;
-    const effectiveEnvironment = environment ?? hostEnvironment;
     const commandOverride = settings.commandPath.trim();
+    const ownEnvironment = environment ?? hostEnvironment;
+    const effectiveEnvironment =
+      distribution.kind === "npx" && commandOverride.length === 0
+        ? yield* provideNode(ownEnvironment)
+        : ownEnvironment;
     if (commandOverride.length > 0) {
       const resolvedOverride = yield* resolveExecutable(commandOverride, effectiveEnvironment);
       if (resolvedOverride === undefined) {
@@ -2546,5 +2617,6 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     inspect,
     resolve,
     uninstallManagedBinary,
+    ...(managedNodeTarget ? { node: { isReady: isNodeReady, provide: provideNode } } : {}),
   });
 });

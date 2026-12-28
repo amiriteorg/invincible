@@ -22,6 +22,10 @@ node scripts/build-desktop-artifact.ts --platform mac --target dir --arch arm64 
 node fork/check-dist.mjs apps/server/dist apps/desktop/dist-electron
 APP=$(find release -maxdepth 3 -name '*.app' -type d -prune)
 [ "$(printf '%s\n' "$APP" | grep -c .)" = 1 ] || { echo "not one app in release/: $APP" >&2; exit 1; }
+# Put in by fork/mac/after-pack.cjs, which upstream's packaging can pass over without a word by setting a hook of its own.
+for file in fork/workflows/bot.ts en.lproj/InfoPlist.strings; do
+  [ -f "$APP/Contents/Resources/$file" ] || { echo "the app has no $file: fork/mac/after-pack.cjs didn't run" >&2; exit 1; }
+done
 mkdir -p "$OUT"
 # ditto keeps the frameworks' links and modes, which the artifact's own zip doesn't.
 ditto -c -k --keepParent "$APP" "$OUT/app.zip"

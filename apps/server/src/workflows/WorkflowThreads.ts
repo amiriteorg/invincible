@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   ThreadId,
   type ThreadUsage,
@@ -94,7 +95,11 @@ export class WorkflowThreads extends Context.Service<
   }
 >()("t3/workflows/WorkflowThreads") {}
 
-type Price = (model: string, totals: UsageTokenTotals) => Effect.Effect<number | null>;
+type Price = (
+  model: string,
+  totals: UsageTokenTotals,
+  turn: OrchestrationV2ProviderTurn,
+) => Effect.Effect<number | null>;
 
 // Ended without completing. A completed turn did its work, so zero counts there mean lost counts, not no work.
 const ENDED_UNFINISHED: ReadonlySet<OrchestrationV2ProviderTurn["status"]> = new Set([
@@ -179,7 +184,7 @@ export const sumUsage = Effect.fn("WorkflowThreads.sumUsage")(function* (
     usage.reasoningTokens += totals.reasoningTokens;
     const tokens = totals.uncachedInputTokens + cached + written + totals.outputTokens;
     const model = turn.model ?? (reported.models?.length === 1 ? reported.models[0] : undefined);
-    const cost = model === undefined ? null : yield* price(model, totals);
+    const cost = model === undefined ? null : yield* price(model, totals, turn);
     if (cost === null) usage.unpricedTokens += tokens;
     else usage.pricedUsd += cost;
     // Subagents' and compaction's tokens come with no model to price them by.
@@ -193,6 +198,22 @@ export const sumUsage = Effect.fn("WorkflowThreads.sumUsage")(function* (
   return { ...usage, costUsd: known ? usage.pricedUsd : null } satisfies ThreadUsage;
 });
 
+/** What `threadUsage` reads of a thread. */
+export const USAGE_RECORDS = ["providerTurns", "providerThreads"] as const;
+
+/** A thread's turns added up, each priced for the agent that ran it. */
+export const threadUsage = (
+  records: Pick<OrchestrationV2ThreadProjection, (typeof USAGE_RECORDS)[number]>,
+  usage: Pick<UsageService.UsageService["Service"], "priceTokens">,
+) => {
+  const instances = new Map(
+    records.providerThreads.map(({ id, providerInstanceId }) => [id, providerInstanceId]),
+  );
+  return sumUsage(records.providerTurns, (model, totals, turn) =>
+    usage.priceTokens({ model, totals, instanceId: instances.get(turn.providerThreadId) }),
+  );
+};
+
 export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const usage = yield* UsageService.UsageService;
@@ -205,17 +226,15 @@ export const make = Effect.gen(function* () {
 
   return WorkflowThreads.of({
     usage: Effect.fn("WorkflowThreads.usage")(function* (threadId) {
-      const { providerTurns } = yield* threads
-        .getThreadRecords(ThreadId.make(threadId), ["providerTurns"])
+      const records = yield* threads
+        .getThreadRecords(ThreadId.make(threadId), USAGE_RECORDS)
         .pipe(
           Effect.mapError(
             (error) =>
               new WorkflowThreadError({ reason: `The thread can't be read: ${error.message}` }),
           ),
         );
-      return yield* sumUsage(providerTurns, (model, totals) =>
-        usage.priceTokens({ model, totals }),
-      );
+      return yield* threadUsage(records, usage);
     }),
     post: Effect.fn("WorkflowThreads.post")(function* (input) {
       if (input.key.trim() === "") {

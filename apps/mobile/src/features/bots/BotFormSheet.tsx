@@ -9,6 +9,7 @@ import {
   botPlacementFromForm,
   botPlacementNote,
   botProviderSupport,
+  firstBotProvider,
   type BotProviderSupportOptions,
   botsCeilingSignature,
   draftFromBotRecord,
@@ -165,9 +166,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
   const supported = providers.filter(
     (provider) => provider.enabled && botProviderSupport(provider, supportOptions).supported,
   );
-  const firstProvider =
-    supported.find((provider) => botProviderSupport(provider, supportOptions).holdsCeiling) ??
-    supported[0];
+  const firstProvider = firstBotProvider(providers, supportOptions);
   const [draft, setDraftState] = useState<BotFormDraft | null>(null);
   // The list's revision of the bot when its edit began: a save after someone else's is refused, and offers a reload.
   const listedRevision = formState.kind === "form" ? formState.revision : undefined;

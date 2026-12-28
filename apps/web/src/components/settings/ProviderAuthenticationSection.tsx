@@ -56,7 +56,7 @@ export function ProviderAuthenticationSection({
   const complete = useAtomCommand(serverEnvironment.completeProviderAuth, commands);
   const cancel = useAtomCommand(serverEnvironment.cancelProviderAuth, commands);
   const logout = useAtomCommand(serverEnvironment.logoutProviderAuth, commands);
-  const [methodId, setMethodId] = useState("");
+  const [chosenMethodId, setMethodId] = useState("");
   const [draft, setDraft] = useState({ id: "", values: {} as Record<string, string> });
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -64,6 +64,12 @@ export function ProviderAuthenticationSection({
   const terminalQueue = useRef<ProviderAuthRespondInput[]>([]);
   const terminalSending = useRef(false);
   const auth = query.data;
+  // Fork: Invincible-Agent, whose key the server keeps, signs in to a service of the user's choice. The first is the one in use.
+  const firstService =
+    provider.driver === "acpRegistry" && auth?.credentialOwner === "t3"
+      ? auth.methods?.[0]?.id
+      : undefined;
+  const methodId = chosenMethodId || (firstService ?? "");
   const interaction = auth?.interaction;
   const active =
     auth?.phase === "starting" || auth?.phase === "waiting" || auth?.phase === "verifying";
@@ -221,9 +227,11 @@ export function ProviderAuthenticationSection({
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value="">
-                  <T>Provider default</T>
-                </SelectItem>
+                {firstService ? null : (
+                  <SelectItem value="">
+                    <T>Provider default</T>
+                  </SelectItem>
+                )}
                 {auth?.methods?.map((method) => (
                   <SelectItem key={method.id} value={method.id}>
                     {method.name}
