@@ -7,6 +7,7 @@ import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
+import { codeProjects } from "../components/bots/botsPath";
 import { NoProjectsHero } from "../components/NoProjectsHero";
 import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
@@ -70,7 +71,10 @@ function IndexDraftLanding() {
   const timedOut = useDeadlinePassed(waitingForPrimary ? deadline : null);
 
   const recentProjects = sortScopedProjectsForSidebar(
-    projects.filter((project) => project.archivedAt == null),
+    codeProjects(
+      projects.filter((project) => project.archivedAt == null),
+      threads,
+    ),
     threads,
     "updated_at",
   );

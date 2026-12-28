@@ -1,6 +1,6 @@
 // Run: node --test fork/mobile/brand.test.ts
 // The phone's brand is the fork's: upstream's brand components resolve to the stand-ins in fork/mobile/stubs, which keep
-// upstream's exports and props; every icon, splash and notification image is the I-beam (icons.mjs); and a built bundle
+// upstream's exports and props; every icon, splash and notification image is the monogram (icons.mjs); and a built bundle
 // that still carries T3's name, marks or images is refused (check-bundle.mjs).
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
@@ -20,9 +20,6 @@ import { DIR, ICONS, decode, draw } from "./icons.mjs";
 import { TRANSLATIONS, withoutT3 } from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
-/** The I-beam's silhouette every brand mark draws (fork/brand/brand.mjs), and its box. */
-const I_BEAM = MARK_PATH;
-const I_BEAM_BOX = MARK_VIEWBOX;
 const COMPONENTS = NodePath.join(ROOT, "apps/mobile/src/components");
 const STUBS = NodePath.join(import.meta.dirname, "stubs");
 const require = NodeModule.createRequire(import.meta.url);
@@ -111,62 +108,68 @@ NodeTest.test("each stand-in exports what upstream's does, with upstream's props
   }
 });
 
-NodeTest.test("the stand-ins say the fork's name and draw its I-beam, and nothing of T3's", () => {
-  const mobile = JSON.parse(read(NodePath.join(ROOT, "apps/mobile/package.json")));
-  const packages = { ...mobile.dependencies, ...mobile.devDependencies };
-  for (const stand of Object.values(BRAND) as Array<string>) {
-    const source = read(NodePath.join(STUBS, stand));
-    NodeAssert.deepEqual(findings(source), [], stand);
-    // What upstream's callers import keeps its name; nothing else of the stand-in says T3.
-    const said = withoutComments(source).replaceAll(
-      /\bT3Wordmark\b|\bT3_CODE_BRAND_MARK_SOURCE\b/g,
-      "",
-    );
-    NodeAssert.doesNotMatch(said, /T3/, stand);
-    for (const [, spec] of source.matchAll(/(?:from |require\()"([^"]+)"/g)) {
-      if (spec!.startsWith(".")) {
-        const at = NodePath.resolve(STUBS, spec!);
-        NodeAssert.ok(
-          ["", ".ts", ".tsx"].some((ext) => NodeFS.existsSync(at + ext)),
-          `${stand} imports ${spec}, which isn't there`,
-        );
-      } else {
-        const name = spec!
-          .split("/")
-          .slice(0, spec!.startsWith("@") ? 2 : 1)
-          .join("/");
-        NodeAssert.ok(
-          name in packages,
-          `${stand} imports ${name}, which the phone app doesn't have`,
-        );
+NodeTest.test(
+  "the stand-ins say the fork's name and draw its monogram, and nothing of T3's",
+  () => {
+    const mobile = JSON.parse(read(NodePath.join(ROOT, "apps/mobile/package.json")));
+    const packages = { ...mobile.dependencies, ...mobile.devDependencies };
+    for (const stand of Object.values(BRAND) as Array<string>) {
+      const source = read(NodePath.join(STUBS, stand));
+      NodeAssert.deepEqual(findings(source), [], stand);
+      // What upstream's callers import keeps its name; nothing else of the stand-in says T3.
+      const said = withoutComments(source).replaceAll(
+        /\bT3Wordmark\b|\bT3_CODE_BRAND_MARK_SOURCE\b/g,
+        "",
+      );
+      NodeAssert.doesNotMatch(said, /T3/, stand);
+      for (const [, spec] of source.matchAll(/(?:from |require\()"([^"]+)"/g)) {
+        if (spec!.startsWith(".")) {
+          const at = NodePath.resolve(STUBS, spec!);
+          NodeAssert.ok(
+            ["", ".ts", ".tsx"].some((ext) => NodeFS.existsSync(at + ext)),
+            `${stand} imports ${spec}, which isn't there`,
+          );
+        } else {
+          const name = spec!
+            .split("/")
+            .slice(0, spec!.startsWith("@") ? 2 : 1)
+            .join("/");
+          NodeAssert.ok(
+            name in packages,
+            `${stand} imports ${name}, which the phone app doesn't have`,
+          );
+        }
       }
     }
-  }
-  // Beside the I-beam, and as the I-beam is read out: the app's name as it is shown (fork/ids.ts).
-  const title = read(NodePath.join(STUBS, "CompactBrandTitle.tsx"));
-  NodeAssert.match(title, /\{DISPLAY_NAME\}/);
-  NodeAssert.match(title, /\{ product: DISPLAY_NAME \}/);
-  NodeAssert.match(title, /<T3Wordmark /);
-  NodeAssert.doesNotMatch(withoutComments(title), /"Code"|>Code<|\bPRODUCT\b/);
-  NodeAssert.match(read(NodePath.join(STUBS, "BrandMark.tsx")), /\{DISPLAY_NAME\}/);
-  // The wordmark draws the same I-beam as the icons, in its own box.
-  const wordmark = read(NodePath.join(STUBS, "T3Wordmark.tsx"));
-  NodeAssert.match(wordmark, /accessibilityLabel=\{DISPLAY_NAME\}/);
-  NodeAssert.ok(wordmark.includes(`"${I_BEAM}"`), "T3Wordmark.tsx doesn't draw the icons' I-beam");
-  NodeAssert.ok(
-    wordmark.includes(`viewBox="${I_BEAM_BOX}"`),
-    "T3Wordmark.tsx's box isn't the I-beam's",
-  );
-  // The brand mark is the icon the phone app has (fork/mobile/config.ts).
-  const icon = (withForkConfig({ ios: {} }) as any).ios.icon.light as string;
-  NodeAssert.match(
-    read(NodePath.join(STUBS, "brandAssets.ts")),
-    /require\("\.\.\/icon\/light\.png"\)/,
-  );
-  NodeAssert.equal(icon, "../../fork/mobile/icon/light.png");
-  NodeAssert.equal(PRODUCT, "Invincible");
-  NodeAssert.equal(DISPLAY_NAME, "Invincible Wrangler");
-});
+    // Beside the monogram, and as it is read out: the app's name as it is shown (fork/ids.ts).
+    const title = read(NodePath.join(STUBS, "CompactBrandTitle.tsx"));
+    NodeAssert.match(title, /\{DISPLAY_NAME\}/);
+    NodeAssert.match(title, /\{ product: DISPLAY_NAME \}/);
+    NodeAssert.match(title, /<T3Wordmark /);
+    NodeAssert.doesNotMatch(withoutComments(title), /"Code"|>Code<|\bPRODUCT\b/);
+    NodeAssert.match(read(NodePath.join(STUBS, "BrandMark.tsx")), /\{DISPLAY_NAME\}/);
+    // The wordmark draws the same monogram as the icons, in its own box.
+    const wordmark = read(NodePath.join(STUBS, "T3Wordmark.tsx"));
+    NodeAssert.match(wordmark, /accessibilityLabel=\{DISPLAY_NAME\}/);
+    NodeAssert.ok(
+      wordmark.includes(`"${MARK_PATH}"`),
+      "T3Wordmark.tsx doesn't draw the icons' monogram",
+    );
+    NodeAssert.ok(
+      wordmark.includes(`viewBox="${MARK_VIEWBOX}"`),
+      "T3Wordmark.tsx's box isn't the monogram's",
+    );
+    // The brand mark is the icon the phone app has (fork/mobile/config.ts).
+    const icon = (withForkConfig({ ios: {} }) as any).ios.icon.light as string;
+    NodeAssert.match(
+      read(NodePath.join(STUBS, "brandAssets.ts")),
+      /require\("\.\.\/icon\/light\.png"\)/,
+    );
+    NodeAssert.equal(icon, "../../fork/mobile/icon/light.png");
+    NodeAssert.equal(PRODUCT, "Invincible");
+    NodeAssert.equal(DISPLAY_NAME, "Invincible Wrangler");
+  },
+);
 
 NodeTest.test(
   "the bundle check refuses T3's name, wordmark and brand images, as upstream draws them",
@@ -283,7 +286,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the widgets' and Live Activity's mark is the I-beam, where upstream copies T3's in",
+  "the widgets' and Live Activity's mark is the monogram, where upstream copies T3's in",
   () => {
     const theirs = read(NodePath.join(ROOT, "apps/mobile/plugins/withWidgetLogoAsset.cjs"));
     const constant = (name: string) => new RegExp(`const ${name} = "([^"]+)"`).exec(theirs)![1];
@@ -302,15 +305,15 @@ NodeTest.test(
     );
     const svg = read(NodePath.join(import.meta.dirname, "icon/widget.svg"));
     NodeAssert.deepEqual(findings(svg), []);
-    NodeAssert.ok(svg.includes(`d="${I_BEAM}"`), "widget.svg doesn't draw the icons' I-beam");
-    // Both stretch it over a frame half again as wide as it is high: so is its box, around the I-beam's centre (50, 50).
+    NodeAssert.ok(svg.includes(`d="${MARK_PATH}"`), "widget.svg doesn't draw the icons' monogram");
+    // Both stretch it over a frame half again as wide as it is high: so is its box, around the monogram's centre (110, 50).
     for (const widget of ["AgentActivityWidget.tsx", "AgentActivity.tsx"])
       NodeAssert.match(
         read(NodePath.join(ROOT, "apps/mobile/src/widgets", widget)),
         /frame\(\{ width: height \* 1\.5, height \}\)[\s\S]{0,200}<Image assetName="T3Mark" modifiers=\{\[resizable\(\)\]\} \/>/,
       );
     const [x, y, width, height] = /viewBox="([^"]+)"/.exec(svg)![1]!.split(" ").map(Number);
-    NodeAssert.deepEqual([width! / height!, x! + width! / 2, y! + height! / 2], [1.5, 50, 50]);
+    NodeAssert.deepEqual([width! / height!, x! + width! / 2, y! + height! / 2], [1.5, 110, 50]);
   },
 );
 
@@ -384,7 +387,7 @@ for (const variant of ["production", "preview", "development"])
         foregroundImage: icon("android-foreground.png"),
         backgroundImage: icon("android-background.png"),
         monochromeImage: icon("android-monochrome.png"),
-        backgroundColor: "#18191C",
+        backgroundColor: "#FFFFFF",
       });
       NodeAssert.equal(config.web.favicon, icon("light.png"));
       const splash = optionsOf(config, "expo-splash-screen");
@@ -403,7 +406,7 @@ for (const variant of ["production", "preview", "development"])
       NodeAssert.deepEqual(optionsOf(config, "expo-quick-actions").androidIcons, {
         shortcut_icon: {
           foregroundImage: icon("android-foreground.png"),
-          backgroundColor: "#18191C",
+          backgroundColor: "#FFFFFF",
         },
       });
       // Each is there, as large as icons.mjs draws it (a PNG says its width and height at bytes 16 and 20).
@@ -421,7 +424,7 @@ for (const variant of ["production", "preview", "development"])
   );
 
 NodeTest.test(
-  "the phone's images are the I-beam as fork/mobile/icons.mjs draws it, where each system shows them",
+  "the phone's images are the monogram as fork/mobile/icons.mjs draws it, where each system shows them",
   () => {
     const open = (name: string) => decode(NodeFS.readFileSync(NodePath.join(DIR, name)));
     for (const [name, spec] of Object.entries(ICONS))
@@ -431,42 +434,40 @@ NodeTest.test(
       );
     // iOS refuses an app icon with alpha.
     NodeAssert.equal(open("light.png").alpha, false);
-    /** How tall what's drawn is, and its farthest point from the centre, as shares of the side (by alpha). */
+    /** How wide what's drawn is, and its farthest point from the centre, as shares of the side (by alpha). */
     const marks = (name: string) => {
       const { width, px } = open(name);
-      let [height, reach] = [0, 0];
-      for (let y = 0; y < width; y++) {
-        let row = 0;
-        for (let x = 0; x < width; x++) {
+      let [across, reach] = [0, 0];
+      for (let x = 0; x < width; x++) {
+        let column = 0;
+        for (let y = 0; y < width; y++) {
           const i = (y * width + x) * 4;
           const share = px[i + 3]! / 255;
           if (share === 0) continue;
-          row = Math.max(row, share);
+          column = Math.max(column, share);
           const [dx, dy] = [
             Math.abs(x + 0.5 - width / 2) + 0.5,
             Math.abs(y + 0.5 - width / 2) + 0.5,
           ];
           reach = Math.max(reach, Math.hypot(dx, dy));
         }
-        height += row;
+        across += column;
       }
-      return { height: height / width, reach: reach / width };
+      return { across: across / width, reach: reach / width };
     };
-    // The I stands 60% of the tile's side (MARK_SCALE), within the owner's 55-65%.
     NodeAssert.ok(
-      Math.abs(marks("tinted.png").height - MARK_SCALE) < 0.005,
-      "the I isn't 60% of the tile",
+      Math.abs(marks("tinted.png").across - MARK_SCALE) < 0.005,
+      "the monogram isn't MARK_SCALE of the tile",
     );
     // A launcher shows the middle 72 dp of the adaptive icon's 108, cut to its shape, and keeps a 66 dp circle whatever it is.
-    // The I is as tall a share of what shows as of the iPhone's tile: the glass as the dark icon's, the silhouette as the
-    // tinted one's, to within one of the layer's 432 pixels.
+    // The monogram is as wide a share of what shows as of the iPhone's tile, to within one of the layer's 432 pixels.
     for (const [name, iphone] of [
       ["android-foreground.png", "dark.png"],
       ["android-monochrome.png", "tinted.png"],
     ] as const) {
       const layer = marks(name);
       NodeAssert.ok(
-        Math.abs(layer.height / (72 / 108) - marks(iphone).height) < 1 / 432 / (72 / 108),
+        Math.abs(layer.across / (72 / 108) - marks(iphone).across) < 1 / 432 / (72 / 108),
         `${name} isn't the iPhone's`,
       );
       NodeAssert.ok(layer.reach <= 33 / 108, `${name} goes past the 66 dp circle`);

@@ -4,6 +4,7 @@ import {
   KEEPERLESS_ROOM_GUARD_MESSAGE,
   isBotReportText,
   type BotsListResult,
+  type EnvironmentId,
 } from "@t3tools/contracts";
 
 export type KeeperlessRoomRoute = { readonly kind: "regular" } | { readonly kind: "keeperless" };
@@ -50,6 +51,30 @@ function collectErrorStrings(error: unknown, seen = new Set<unknown>()): Readonl
   if ("error" in record) out.push(...collectErrorStrings(record.error, seen));
   return out;
 }
+
+const RUN_LINK = /\s*·\s\/workflows\?run=([\w-]+)\s*$/u;
+const REPORT_TAG = /^\s*\[bot report\]\s+/iu;
+
+/**
+ * What a room's message says, for a reader. The server and `fork/workflows/lib/bot.mjs` end each with the bare address of
+ * its run, which becomes a link clients can open, and mark a bot's own for other bots. Any other text is unchanged.
+ */
+export function readableRoomMessage(text: string, environmentId: EnvironmentId): string {
+  const link = RUN_LINK.exec(text);
+  if (link === null) return text;
+  const search = new URLSearchParams({ env: environmentId, run: link[1]! });
+  return `${text.slice(0, link.index).replace(REPORT_TAG, "")}\n\n[View run](/workflows?${search})`;
+}
+
+/** A room the server opened: no agent answers in it. An older one, made by its keeper, has an ordinary thread's id. */
+export const isBotRoomThreadId = (threadId: string) => threadId.startsWith("bot-room:");
+
+/** A bot's own chat, which `bots.openChat` alone makes. */
+export const isBotChatThreadId = (threadId: string) => threadId.startsWith("bot-chat:");
+
+/** A thread the bots' side of the app lists, so the code side's lists leave it out. */
+export const isBotThreadId = (threadId: string) =>
+  isBotChatThreadId(threadId) || isBotRoomThreadId(threadId);
 
 export function isKeeperlessRoomRejectionError(error: unknown): boolean {
   return collectErrorStrings(error).some((message) =>

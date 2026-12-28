@@ -731,10 +731,17 @@ export function stopNotice({
   return `${parts.join("; ")}.`;
 }
 
-/** The run's name in lists: the bot (and hand-off sender if any), and the task's first line, cut short. */
+/**
+ * The run's name in lists: the bot (and hand-off sender if any), and the task's first line, cut short. The line often starts
+ * by naming the bot, which the title has already done.
+ */
 export function botTitle(name, text, from = null) {
   const head = nonBlank(from) ? `@${name} (from @${from})` : `@${name}`;
-  return `${head}: ${cut(firstLine(text), 60)}`;
+  const line = firstLine(text);
+  const mention = `@${name}`;
+  const rest = line.startsWith(mention) ? line.slice(mention.length) : "";
+  const task = /^[\s,:]/.test(rest) ? rest.replace(/^[\s,:]+/, "") : "";
+  return `${head}: ${cut(task === "" ? line : task, 60)}`;
 }
 
 /** The task's branch: the bot's, and the run's short id. */
@@ -850,10 +857,12 @@ export function normalizeQuestion(raw) {
   return { text, choices };
 }
 
-/** Builds the `T3.ask` payload for a bot's clarifying question (push-friendly title, full body in `data`, `reply` + `stop`). */
+/** Builds the `T3.ask` payload for a bot's clarifying question (push-friendly title, the rest in `data`, `reply` + `stop`). */
 export function questionAsk({ name, task, question }) {
+  const whole = `@${name} asks: ${question.text}`;
   const title = cut(`@${name} asks: ${firstLine(question.text)}`, QUESTION_TITLE_CHARS);
-  const body = `${question.text}\n\nTask: ${cut(firstLine(task), QUESTION_TITLE_CHARS)}`;
+  const from = `Task: ${cut(firstLine(task), QUESTION_TITLE_CHARS)}`;
+  const body = title === whole ? from : `${question.text}\n\n${from}`;
   const choices = [
     ...question.choices,
     { value: "reply", description: "Answer in your own words", requireReason: true },

@@ -7,13 +7,14 @@ import {
   botsProjectLinkItems,
   botsRouteProject,
   botsScreenState,
-  canSetupMorningBrief,
+  type BotsScreenState,
   machineRowDescription,
   morningBriefWallSummary,
   morningBriefWallWarning,
   roomScheduleEditorDraft,
   roomSentSummary,
   selectWorkflowsControlEnvironments,
+  startersToAdd,
 } from "./botsScreenModel";
 import { filterSettingsSections } from "../settings/settings-search";
 import { createDraft } from "../settings/scheduledTaskDraft";
@@ -460,6 +461,9 @@ describe("the morning brief on the phone", () => {
     expect(invalid.schedule).toEqual(base.schedule);
   });
 
+  const offersBrief = (state: BotsScreenState) =>
+    startersToAdd(state).some((starter) => starter.name === "brief");
+
   it("offers Morning brief only when ready, writable, connected, and @brief does not exist yet", () => {
     const ready = botsScreenState({
       data: list,
@@ -468,9 +472,9 @@ describe("the morning brief on the phone", () => {
       canOperate: true,
       connected: true,
     });
-    expect(canSetupMorningBrief(ready)).toBe(true);
+    expect(offersBrief(ready)).toBe(true);
     expect(
-      canSetupMorningBrief(
+      offersBrief(
         botsScreenState({
           data: list,
           error: null,
@@ -481,7 +485,7 @@ describe("the morning brief on the phone", () => {
       ),
     ).toBe(false);
     expect(
-      canSetupMorningBrief(
+      offersBrief(
         botsScreenState({
           data: list,
           error: null,
@@ -492,7 +496,7 @@ describe("the morning brief on the phone", () => {
       ),
     ).toBe(false);
     expect(
-      canSetupMorningBrief(
+      offersBrief(
         botsScreenState({
           data: {
             ...list,

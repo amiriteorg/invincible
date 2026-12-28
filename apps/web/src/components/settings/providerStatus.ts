@@ -83,6 +83,10 @@ export function getProviderSummary(
       detail: provider.message ?? null,
     };
   }
+  // Invincible-Agent before its Install: listed, not missing (FORK.md, 11.).
+  if (!provider.installed && provider.driver === "acpRegistry" && provider.setup?.canInstall) {
+    return { headline: resolve(msg("Not installed")), detail: provider.message ?? null };
+  }
   if (!provider.installed) {
     return {
       headline: resolve(msg({ context: "provider status, CLI is missing" })`Not found`),

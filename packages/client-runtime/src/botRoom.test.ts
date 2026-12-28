@@ -1,9 +1,16 @@
-import { KEEPERLESS_ROOM_GUARD_MESSAGE, ThreadId, type BotsListResult } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  KEEPERLESS_ROOM_GUARD_MESSAGE,
+  ThreadId,
+  type BotsListResult,
+} from "@t3tools/contracts";
+import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   isKeeperlessRoomRejectionError,
   keeperlessSendBlocked,
+  readableRoomMessage,
   rerouteRejectedKeeperlessSend,
   resolveKeeperlessRoomRoute,
   resolvePendingRoomSendKey,
@@ -184,6 +191,21 @@ describe("botRoomComposer", () => {
     });
     expect(ok).toBe(true);
     expect(cleared).toBe(1);
+  });
+
+  it("shows a room message's run as a link clients can open, and leaves other text alone", () => {
+    const environmentId = EnvironmentId.make("mac 1&2");
+    const read = (text: string) => readableRoomMessage(text, environmentId);
+    const [said, link] = read("[bot report] @docs: Two\n\nlines. · /workflows?run=bot-run_1").split(
+      /\n\n(?=\[View run\])/u,
+    );
+    expect(said).toBe("@docs: Two\n\nlines.");
+    expect(parseWorkflowRunHref(/\((.*)\)$/u.exec(link!)![1]!)).toEqual({
+      environmentId,
+      runId: "bot-run_1",
+    });
+    for (const text of ["see /workflows?run=1 for more", "[bot report] is a tag", ""])
+      expect(read(text)).toBe(text);
   });
 
   it("counts every structured part of a send as content bots.send can't deliver", () => {

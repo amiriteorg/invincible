@@ -480,8 +480,14 @@ import {
   BotsMemoryUpdateResult,
   BotsListInput,
   BotsListResult,
+  BotsOpenChatInput,
+  BotsOpenChatResult,
+  BotsOpenHomeInput,
+  BotsOpenHomeResult,
   BotsOpenRoomInput,
   BotsOpenRoomResult,
+  BotsOverviewInput,
+  BotsOverviewResult,
   BotsRequestError,
   BotsSendInput,
   BotsSendResult,
@@ -788,6 +794,9 @@ export const WS_METHODS = {
   botsSet: "bots.set",
   botsDelete: "bots.delete",
   botsOpenRoom: "bots.openRoom",
+  botsOpenChat: "bots.openChat",
+  botsOpenHome: "bots.openHome",
+  botsOverview: "bots.overview",
   botsSend: "bots.send",
   botsMemoryList: "bots.memory.list",
   botsMemoryUpdate: "bots.memory.update",
@@ -2897,6 +2906,24 @@ const WsBotsOpenRoomRpc = Rpc.make(WS_METHODS.botsOpenRoom, {
   error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsBotsOpenChatRpc = Rpc.make(WS_METHODS.botsOpenChat, {
+  payload: BotsOpenChatInput,
+  success: BotsOpenChatResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsOpenHomeRpc = Rpc.make(WS_METHODS.botsOpenHome, {
+  payload: BotsOpenHomeInput,
+  success: BotsOpenHomeResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsOverviewRpc = Rpc.make(WS_METHODS.botsOverview, {
+  payload: BotsOverviewInput,
+  success: BotsOverviewResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsBotsSendRpc = Rpc.make(WS_METHODS.botsSend, {
   payload: BotsSendInput,
   success: BotsSendResult,
@@ -3130,6 +3157,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotsSetRpc,
   WsBotsDeleteRpc,
   WsBotsOpenRoomRpc,
+  WsBotsOpenChatRpc,
+  WsBotsOpenHomeRpc,
+  WsBotsOverviewRpc,
   WsBotsSendRpc,
   WsBotsMemoryListRpc,
   WsBotsMemoryUpdateRpc,

@@ -18,6 +18,7 @@ import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2Pe
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { isBotThreadId } from "../botRoom.ts";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
 import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 
@@ -1307,6 +1308,7 @@ export function createEnvironmentThreadShellAtoms(input: {
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         if (
           thread.archivedAt !== null ||
+          isBotThreadId(thread.id) ||
           isShownUnderParent({ environmentId, threadId: thread.id }, thread.lineage, underParent) ||
           (hidden.size > 0 && hidden.has(threadKey({ environmentId, threadId: thread.id }))) ||
           (liveDestinationCopies.size > 0 &&

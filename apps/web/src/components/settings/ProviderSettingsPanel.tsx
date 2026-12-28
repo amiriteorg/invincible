@@ -18,9 +18,11 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { invincibleAgentFirst, isInvincibleAgent } from "@t3tools/client-runtime/invincible-agent";
 import {
   defaultInstanceIdForDriver,
   type EnvironmentId,
+  isManagedDriverAllowed,
   type AcpRegistryUrlAuthAction,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
@@ -41,7 +43,7 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useRef, useState, type ReactNode } from "react";
 import { getMessages, msg, plural, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../../i18n/messages";
 
@@ -85,6 +87,7 @@ import {
   isProviderUpdateActive,
   type ProviderSettingsUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
+import { WelcomeInvincibleAgent } from "../onboarding/WelcomeInvincibleAgent";
 import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
 import { Button } from "../ui/button";
 import {
@@ -108,6 +111,7 @@ import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
+import { AgentModelsSection } from "./AgentModelsSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
@@ -560,6 +564,7 @@ function AccessGatedProviderSettings({
   );
 }
 
+const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
 const NO_PROJECT_IDS: readonly ProjectId[] = [];
 const NO_FAVORITES: UnifiedSettings["favorites"] = [];
 
@@ -768,7 +773,7 @@ export function EnvironmentProviderSettings({
     instancesByDriver.set(driver, list);
   }
 
-  const rows: InstanceRow[] = [];
+  const driverRows: InstanceRow[] = [];
   const visibleDriverKinds = new Set<ProviderDriverKind>(
     visibleProviderSettings.map((providerSettings) => providerSettings.provider),
   );
@@ -791,7 +796,7 @@ export function EnvironmentProviderSettings({
         resolveProviderInstanceEnabled(explicitInstance ?? { driver }) ||
         defaultInstanceId === targetInstanceId)
     ) {
-      rows.push({
+      driverRows.push({
         instanceId: defaultInstanceId,
         explicitInstance,
         driver,
@@ -801,7 +806,7 @@ export function EnvironmentProviderSettings({
     }
     for (const [id, instance] of instancesByDriver.get(providerSettings.provider) ?? []) {
       if (id === defaultInstanceId) continue;
-      rows.push({
+      driverRows.push({
         instanceId: id,
         explicitInstance: instance,
         driver: instance.driver,
@@ -812,7 +817,7 @@ export function EnvironmentProviderSettings({
   for (const [driver, list] of instancesByDriver) {
     if (visibleDriverKinds.has(driver)) continue;
     for (const [id, instance] of list) {
-      rows.push({
+      driverRows.push({
         instanceId: id,
         explicitInstance: instance,
         driver: instance.driver,
@@ -820,6 +825,7 @@ export function EnvironmentProviderSettings({
       });
     }
   }
+  const rows = invincibleAgentFirst(driverRows, (row) => isInvincibleAgent(row.explicitInstance));
 
   const targetInstanceMissing =
     targetInstanceId !== undefined &&
@@ -1128,6 +1134,23 @@ export function EnvironmentProviderSettings({
               className="@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1"
             >
               <div className="divide-y divide-border/50">
+                {canAddProvider && isManagedDriverAllowed(managedPolicy, ACP_REGISTRY_DRIVER) ? (
+                  <div className="px-3 py-1.5 empty:hidden sm:px-4">
+                    <WelcomeInvincibleAgent
+                      environmentId={environmentId}
+                      environmentLabel={environmentLabel}
+                      instanceId={undefined}
+                      needsSetUp={
+                        !Object.values(settings.providerInstances).some(isInvincibleAgent)
+                      }
+                      canSetUp={canManageProviders}
+                      onSetUp={(instanceId) => {
+                        setSelectedInstanceId(instanceId);
+                        refreshProviders();
+                      }}
+                    />
+                  </div>
+                ) : null}
                 {rows.map((row) => renderProviderInstance(row, "list"))}
                 {canAddProvider ? (
                   <button
@@ -1476,21 +1499,31 @@ function ProviderInstanceRow({
             enabled={resolveProviderInstanceEnabled(instance)}
             readOnly={readOnly}
             onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
-            displayName={driverOption?.label ?? liveProvider.displayName ?? String(driver)}
+            displayName={
+              // Registry agents share one driver, whose label is the registry's.
+              (driver === "acpRegistry" ? liveProvider.displayName : driverOption?.label) ??
+              String(driver)
+            }
           />
         ) : mode === "editor" &&
           !readOnly &&
           liveProvider &&
           (liveProvider.setup?.canAuthenticate ||
             (liveProvider.driver === "acpRegistry" && liveProvider.installed)) ? (
-          <ProviderAuthenticationSection
-            key={`${environmentId}:${instanceId}`}
-            environmentId={environmentId}
-            environmentLabel={environmentLabel}
-            instanceId={instanceId}
-            provider={liveProvider}
-            readOnly={readOnly}
-          />
+          <Fragment key={`${environmentId}:${instanceId}`}>
+            <ProviderAuthenticationSection
+              environmentId={environmentId}
+              environmentLabel={environmentLabel}
+              instanceId={instanceId}
+              provider={liveProvider}
+              readOnly={readOnly}
+            />
+            <AgentModelsSection
+              instance={instance}
+              readOnly={readOnly}
+              onUpdate={(next) => actions.updateInstance(instanceId, instance, next)}
+            />
+          </Fragment>
         ) : mode === "editor" &&
           !readOnly &&
           driver === "cursor" &&

@@ -207,3 +207,8 @@ export function redactSecrets(text: string): {
   readonly text: string;
   readonly redactedChars: number;
 };
+
+export declare function memoryOf(raw: unknown): {
+  readonly lines: ReadonlyArray<string>;
+  readonly applied: ReadonlyArray<string>;
+};

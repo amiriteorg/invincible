@@ -28,6 +28,8 @@ export const ProviderAuthMethod = Schema.Struct({
   name: TrimmedNonEmptyString,
   description: Schema.NullOr(Schema.String),
   type: Schema.Literals(["agent", "terminal", "credentials"]),
+  // Fork: signing in with it adds to what the provider has, not take its place (Invincible-Agent's models).
+  adds: Schema.optionalKey(Schema.Boolean),
 });
 export type ProviderAuthMethod = typeof ProviderAuthMethod.Type;
 

@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English, outside upstream's catalogs (fork/AGENTS.md) */
-// Invincible-Agent on the first-run page: one button installs it and asks for its API key. Otherwise it is one of forty
-// names in the ACP Registry's list, where nobody new to the app would look for the app's own agent.
+// Invincible-Agent's set-up, first on the first-run page, and first in Settings -> Agents for a server it was removed
+// from: one button installs it and asks for its API key. Set up, it is the row the page gives it.
+import { INVINCIBLE_AGENT_ID } from "@t3tools/client-runtime/invincible-agent";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -8,40 +9,59 @@ import {
 import {
   type EnvironmentId,
   ProviderDriverKind,
-  type ProviderInstanceConfig,
   ProviderInstanceId,
+  type ServerProvider,
 } from "@t3tools/contracts";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
+import type { welcomeAgentState } from "../../onboarding/welcomePage.logic";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import { isConfiguredAcpRegistryAgent } from "../settings/AddProviderInstanceDialog.logic";
 import { ProviderWizardAuthenticationStep } from "../settings/ProviderWizardAuthenticationStep";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { WizardHeader, WizardPopup } from "../ui/wizard";
 import { RowIcon } from "./WelcomeAgentSetup";
 
-const AGENT_ID = "invincible-agent";
 const NAME = "Invincible-Agent";
 const DRIVER = ProviderDriverKind.make("acpRegistry");
 // The one Add agent gives it.
-const INSTANCE_ID = ProviderInstanceId.make("acpRegistry_invincible_agent");
+const NEW_INSTANCE_ID = ProviderInstanceId.make("acpRegistry_invincible_agent");
+
+/** Its state on the first-run page: an ACP agent not installed yet reports the fields of one still being checked. */
+export function invincibleAgentState(
+  provider: ServerProvider,
+  state: ReturnType<typeof welcomeAgentState>,
+) {
+  if (state === "disabled") return state;
+  if (state === "signIn" || (!provider.installed && provider.setup?.canInstall)) return "setUp";
+  if (provider.installed) return state;
+  return provider.status === "error" ? "attention" : "checking";
+}
 
 export function WelcomeInvincibleAgent({
   environmentId,
   environmentLabel,
-  instances,
+  instanceId,
+  needsSetUp,
+  primary = false,
   canSetUp,
-  onCreated,
+  onSetUp,
+  children = null,
 }: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
-  readonly instances: Readonly<Record<string, ProviderInstanceConfig>>;
+  /** The server's own, which it adds at its first start; absent once its owner removes it. */
+  readonly instanceId: ProviderInstanceId | undefined;
+  readonly needsSetUp: boolean;
+  readonly primary?: boolean;
   readonly canSetUp: boolean;
-  readonly onCreated: () => void;
+  /** Has the agent checked again. The sign-in waits for it: it offers Install until the server lists it as installed. */
+  readonly onSetUp: (instanceId: ProviderInstanceId) => unknown;
+  /** Its row once it needs no set-up. */
+  readonly children?: ReactNode;
 }) {
   const prepare = useAtomCommand(serverEnvironment.prepareAcpRegistryAgent, {
     reportFailure: false,
@@ -49,62 +69,43 @@ export function WelcomeInvincibleAgent({
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
+  const [signingIn, setSigningIn] = useState<ProviderInstanceId | null>(null);
 
   const setUp = async () => {
     setError(null);
     setInstalling(true);
-    const prepared = await prepare({ environmentId, input: { agentId: AGENT_ID } });
+    const prepared = await prepare({ environmentId, input: { agentId: INVINCIBLE_AGENT_ID } });
     const result =
-      prepared._tag === "Failure"
+      prepared._tag === "Failure" || instanceId !== undefined
         ? prepared
         : await persistProviderInstance({
             operation: "create",
-            instanceId: INSTANCE_ID,
+            instanceId: NEW_INSTANCE_ID,
             instance: {
               driver: DRIVER,
               enabled: true,
               displayName: NAME,
-              config: { agentId: AGENT_ID, distribution: "auto" },
+              config: { agentId: INVINCIBLE_AGENT_ID, distribution: "auto" },
             },
           });
-    setInstalling(false);
     if (result._tag === "Success") {
-      setSigningIn(true);
-      onCreated();
+      const added = instanceId ?? NEW_INSTANCE_ID;
+      await onSetUp(added);
+      setSigningIn(added);
     } else if (!isAtomCommandInterrupted(result)) {
       const cause = squashAtomCommandFailure(result);
       setError(cause instanceof Error ? cause.message : `${NAME} could not be installed.`);
     }
+    setInstalling(false);
   };
 
-  if (signingIn) {
-    return (
-      <Dialog open onOpenChange={setSigningIn}>
-        <WizardPopup size="wide">
-          <WizardHeader
-            title={`Sign in to ${NAME}`}
-            description="Choose the service whose models it uses, and enter your API key for it."
-          />
-          <ProviderWizardAuthenticationStep
-            environmentId={environmentId}
-            environmentLabel={environmentLabel}
-            instanceId={INSTANCE_ID}
-            onFinish={() => setSigningIn(false)}
-          />
-        </WizardPopup>
-      </Dialog>
-    );
-  }
-  // Added, it is one of the page's own rows.
-  if (isConfiguredAcpRegistryAgent(instances, AGENT_ID)) return null;
-  return (
+  const offer = (
     <div className="flex min-h-10 items-center gap-3 py-1">
       <RowIcon>
         <ProviderInstanceIcon
           driverKind={DRIVER}
           displayName={NAME}
-          acpRegistryAgentId={AGENT_ID}
+          acpRegistryAgentId={INVINCIBLE_AGENT_ID}
           iconClassName="size-[18px]"
         />
       </RowIcon>
@@ -123,7 +124,7 @@ export function WelcomeInvincibleAgent({
       </div>
       <Button
         size="xs"
-        variant="outline"
+        variant={primary ? "default" : "outline"}
         aria-label={`Set up: ${NAME}`}
         disabled={!canSetUp || installing}
         onClick={() => void setUp()}
@@ -131,5 +132,26 @@ export function WelcomeInvincibleAgent({
         {installing ? "Installing…" : "Set up"}
       </Button>
     </div>
+  );
+  return (
+    <>
+      {needsSetUp ? offer : children}
+      {signingIn === null ? null : (
+        <Dialog open onOpenChange={() => setSigningIn(null)}>
+          <WizardPopup size="wide">
+            <WizardHeader
+              title={`Sign in to ${NAME}`}
+              description="Choose the service whose models it uses, and enter your API key for it."
+            />
+            <ProviderWizardAuthenticationStep
+              environmentId={environmentId}
+              environmentLabel={environmentLabel}
+              instanceId={signingIn}
+              onFinish={() => setSigningIn(null)}
+            />
+          </WizardPopup>
+        </Dialog>
+      )}
+    </>
   );
 }

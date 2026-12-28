@@ -24,6 +24,7 @@ import { AppBar } from "../../components/ui/AppBar";
 import { ComposerEditor } from "../../components/ComposerEditor";
 import { useComposerTextStyle } from "../../components/ComposerSurface";
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
+import type { AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -43,11 +44,25 @@ import {
   botCardSummary,
   botsRouteProject,
   botsScreenState,
-  canSetupMorningBrief,
   roomScheduleEditorDraft,
   roomSentSummary,
+  startersToAdd,
 } from "./botsScreenModel";
+import { BotAsks } from "./BotAsks";
 import { sendToKeeperlessRoom, warnIfRoomPostFailed } from "./roomSend";
+
+const STARTER_ICONS: Readonly<Record<string, AppSymbolName>> = {
+  guide: "questionmark.bubble",
+  fix: "wrench.and.screwdriver",
+  review: "magnifyingglass",
+  tests: "flask",
+  docs: "doc.text",
+  deps: "cube",
+  security: "exclamationmark.shield",
+  triage: "list.number",
+  release: "tag",
+  brief: "sun.max",
+};
 
 export type BotsParams = {
   readonly environmentId: string;
@@ -354,13 +369,13 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
     navigation.dispatch(StackActions.push("SettingsScheduledTaskNew"));
   };
 
-  const editBot = (name: string | null, brief = false) =>
+  const editBot = (name: string | null, starter?: string) =>
     navigation.dispatch(
       StackActions.push("BotForm", {
         environmentId,
         project,
         ...(name === null ? {} : { name }),
-        ...(brief ? { brief: true } : {}),
+        ...(starter === undefined ? {} : { starter }),
       }),
     );
 
@@ -428,6 +443,7 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
       case "ready": {
         const { list } = state;
         const running = list.bots.reduce((total, bot) => total + bot.activeRuns.length, 0);
+        const starters = startersToAdd(state);
         return (
           <>
             {state.offline ? (
@@ -445,14 +461,15 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                 then Definitions, on its computer.
               </Text>
             )}
+            <BotAsks environmentId={environmentId} bots={list.bots} />
             <ListSection
               title="Room"
               footer={
                 list.room === null
                   ? "Messages to the room reach its bots. Opening it adds a pinned Room thread."
                   : list.room.keeper
-                    ? "This room has a keeper agent."
-                    : "No keeper: messages go straight to the room's bots."
+                    ? "An agent reads each message and passes it to the right bot."
+                    : "Your messages go straight to the bots, and they answer in the room."
               }
             >
               {list.room === null ? (
@@ -507,12 +524,6 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                 disabled={state.readOnly || state.offline}
                 onPress={() => editBot(null)}
               />
-              <ListActionRow
-                label="Morning brief"
-                icon="sun.max"
-                disabled={!canSetupMorningBrief(state)}
-                onPress={() => editBot(null, true)}
-              />
               {running > 0 ? (
                 <ListActionRow
                   label="Stop all"
@@ -524,6 +535,22 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                 />
               ) : null}
             </ListSection>
+            {starters.length === 0 ? null : (
+              <ListSection
+                title="Ready-made bots"
+                footer="Pick one, check what it's told and what it may spend, and save."
+              >
+                {starters.map((starter) => (
+                  <ListActionRow
+                    key={starter.name}
+                    label={starter.title}
+                    description={starter.blurb}
+                    icon={STARTER_ICONS[starter.name] ?? "robot"}
+                    onPress={() => editBot(null, starter.name)}
+                  />
+                ))}
+              </ListSection>
+            )}
             {list.room === null ? null : (
               <View className="gap-2">
                 <Text

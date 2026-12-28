@@ -1,4 +1,5 @@
 import {
+  agentRouteId,
   officialAcpRegistryIconUrlForAgentId,
   ProviderDriverKind,
   ProviderSetupError,
@@ -64,6 +65,7 @@ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistryAuthenticationState from "./authenticationState.ts";
 import {
+  endpointRoutes,
   endpointSignInMessage,
   signsInToEndpoint,
   withVariableChanges,
@@ -309,6 +311,9 @@ function acpRegistrySnapshotReadiness(
   }
 }
 
+const INVINCIBLE_AGENT_NOT_INSTALLED =
+  "Installs here in about a minute, then asks for your own API key.";
+
 interface SnapshotIdentity {
   readonly instanceId: ProviderInstance["instanceId"];
   readonly displayName: string | undefined;
@@ -325,6 +330,7 @@ function baseSnapshot(
     readonly status: ServerProvider["status"];
     readonly auth: ServerProvider["auth"];
     readonly documentationUrl?: string;
+    readonly canInstall?: boolean;
     readonly message?: string;
     readonly probe?: AcpRegistryConfigurationProbeResult;
     readonly probeError?: AcpRegistryOperationError;
@@ -352,7 +358,7 @@ function baseSnapshot(
     },
     checkedAt: input.checkedAt,
     setup: {
-      canInstall: false,
+      canInstall: input.canInstall ?? false,
       ...(input.documentationUrl ? { documentationUrl: input.documentationUrl } : {}),
       canAuthenticate:
         input.installed &&
@@ -525,8 +531,11 @@ export function buildCheckedAcpRegistrySnapshot(
     input.probeError?.reason === "authentication_failed"
       ? endpointSignInMessage(input.settings)
       : undefined;
+  // Fork: Invincible-Agent has an Install button of its own (apps/server/src/fork/invincibleAgentInstall.ts).
+  const canInstall = input.inspection.status === "unprepared" && signsInToEndpoint(input.settings);
   return baseSnapshot({
     ...input,
+    canInstall,
     ...(input.inspection.status === "ready" && input.inspection.documentationUrl
       ? { documentationUrl: input.inspection.documentationUrl }
       : {}),
@@ -557,7 +566,7 @@ export function buildCheckedAcpRegistrySnapshot(
     ...(input.probeError
       ? { message: endpointMessage ?? authenticationMessage ?? input.probeError.message }
       : readiness.message
-        ? { message: readiness.message }
+        ? { message: canInstall ? INVINCIBLE_AGENT_NOT_INSTALLED : readiness.message }
         : {}),
   });
 }
@@ -755,6 +764,23 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         processEnvironment,
       });
     const confirmedAuthentication = yield* authenticationStateFor(environment);
+    // Fork: the models Invincible-Agent has keys for. A check that starts a session with them finds it signed in, also
+    // after its owner reorders or removes them in its settings; the picker names each one's endpoint.
+    const agentRoutes = endpointRoutes(effectiveConfig, processEnvironment);
+    const withLearnedOptions = (
+      ...input: Parameters<typeof withAcpRegistryLearnedModelOptions>
+    ): ServerProvider => {
+      const provider = withAcpRegistryLearnedModelOptions(...input);
+      if (agentRoutes.length === 0) return provider;
+      const endpoints = new Map(agentRoutes.map((route) => [agentRouteId(route), route.name]));
+      return {
+        ...provider,
+        models: provider.models.map((model) => {
+          const subProvider = endpoints.get(model.slug)?.trim();
+          return subProvider ? { ...model, subProvider } : model;
+        }),
+      };
+    };
     // Refreshes rebuild the snapshot from the probe, so per-model options
     // reported by sessions and probe discovery are kept here and on disk.
     const learnedModelOptions = yield* makeAcpRegistryLearnedModelOptionsStore({
@@ -770,7 +796,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       if (reported !== undefined) {
         yield* learnedModelOptions.learn(reported.modelId, reported.options, "live");
       }
-      return withAcpRegistryLearnedModelOptions(
+      return withLearnedOptions(
         applyAcpRegistryLiveConfiguration(provider, configuration, effectiveConfig.customModels),
         yield* learnedModelOptions.get,
       );
@@ -803,7 +829,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         input.enabled &&
         input.installed &&
         input.auth.status === "unknown" &&
-        (yield* confirmedAuthentication.get)
+        ((yield* confirmedAuthentication.get) || agentRoutes.length > 0)
           ? { ...input, auth: { ...input.auth, status: "authenticated" as const } }
           : input;
       const withAcceptedFallback = Effect.fnUntraced(function* (candidate: ServerProvider) {
@@ -821,9 +847,9 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             [...accepted, ...custom],
             (cached?.provider.models ?? accepted)[0]?.supportsAudioInput === true,
           );
-          return withAcpRegistryLearnedModelOptions({ ...candidate, models }, learned);
+          return withLearnedOptions({ ...candidate, models }, learned);
         }
-        return withAcpRegistryLearnedModelOptions(candidate, learned);
+        return withLearnedOptions(candidate, learned);
       });
       if (Option.isNone(runtimeCoordinator)) {
         return yield* withAcceptedFallback(provider);
@@ -932,6 +958,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       effectiveConfig.enabled &&
       effectiveConfig.source !== "local" &&
       effectiveConfig.agentId.trim().length > 0;
+    // Fork: one the catalog installs and updates itself isn't in the registry's list, so nothing of it is read there.
+    const listedInRegistry = hasRegistryAgent && managedVersion === undefined;
     const clearLiveState = (
       Option.isSome(runtimeCoordinator)
         ? runtimeCoordinator.value
@@ -955,7 +983,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         readonly runtimeChanged: boolean;
       }) => Effect.Effect<void>,
     ) {
-      if (hasRegistryAgent) {
+      if (listedInRegistry) {
         yield* catalog
           .refreshIndex({
             maxAgeMs: PROBE_SUCCESS_TTL_MS,
@@ -1087,7 +1115,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             : managedVersion.withVersionAdvisory(provider).pipe(Effect.flatMap(publish));
         let targetSnapshot = snapshot;
         if (!targetSnapshot.installed) {
-          if (!hasRegistryAgent) return;
+          if (!listedInRegistry) return;
           const refresh = catalog
             .refreshIndex({
               maxAgeMs: PROBE_SUCCESS_TTL_MS,
@@ -1390,7 +1418,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             Effect.andThen(invalidateEnrichmentCache),
           ),
         )
-        .pipe(Effect.andThen(hasRegistryAgent ? catalog.invalidateIndex() : Effect.void)),
+        .pipe(Effect.andThen(listedInRegistry ? catalog.invalidateIndex() : Effect.void)),
       orchestrationAdapter,
       textGeneration: yield* makeLazyProviderTextGeneration({
         driver: DRIVER_KIND,

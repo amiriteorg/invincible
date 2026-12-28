@@ -1,4 +1,8 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  invincibleAgentFirst,
+  isInvincibleAgentIcon,
+} from "@t3tools/client-runtime/invincible-agent";
 import { useMessages, T, useGT, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import {
@@ -41,9 +45,13 @@ import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
 import { CLAUDE_DRIVER } from "./claude-accounts";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { KeysEntryRow } from "./keys/KeysEntryRow";
+import { ADD_MODEL } from "../../fork/AgentModelsSection";
 import { CopyDeviceCodeRow } from "../../fork/CopyDeviceCodeRow";
 import { needsInlineProviderInstall } from "../../fork/providerInstall";
 import { ProviderInstallRow } from "../../fork/ProviderInstallRow";
+
+/** Names older servers gave these agents, which are not an owner's own: the row needs no second name beside one. */
+const FORMER_PROVIDER_NAMES: Readonly<Record<string, string>> = { cursor: "Cursor", grok: "Grok" };
 
 export function SettingsProviderAccountsRouteScreen() {
   const gt = useGT();
@@ -151,8 +159,11 @@ function managedProviders(
   environment: SettingsTarget,
   providersByEnvironment: ReadonlyMap<string, ReadonlyArray<ServerProvider>>,
 ) {
-  return (providersByEnvironment.get(environment.environmentId) ?? []).filter((provider) =>
-    isManagedDriverAllowed(environment.serverConfig.managedPolicy, provider.driver),
+  return invincibleAgentFirst(
+    (providersByEnvironment.get(environment.environmentId) ?? []).filter((provider) =>
+      isManagedDriverAllowed(environment.serverConfig.managedPolicy, provider.driver),
+    ),
+    (provider) => isInvincibleAgentIcon(provider.iconUrl),
   );
 }
 
@@ -302,7 +313,10 @@ function ProviderAccount({
                 ? gt`Not installed`
                 : usesCredentials
                   ? gt`Connect to load models`
-                  : gt`Not signed in`;
+                  : provider.auth.status === "unknown" && provider.status === "ready"
+                    ? // An agent on an API key answers without a sign-in, and doesn't report one.
+                      gt`Ready`
+                    : gt`Not signed in`;
   // A provider with several sign-in methods picks one from a menu on the same control.
   const methodActions: MenuAction[] = methods.map((method) => ({
     id: `method:${method.id}`,
@@ -365,7 +379,7 @@ function ProviderAccount({
       ? [
           {
             id: "change",
-            title: gt`Change account`,
+            title: methods.some((method) => method.adds) ? ADD_MODEL : gt`Change account`,
             image: "person.crop.circle",
             attributes: { disabled: signInDisabled },
             ...(methodActions.length > 1
@@ -468,7 +482,9 @@ function ProviderAccount({
             key={email}
             name={name}
             status={
-              name === providerName || provider.driver === "acpRegistry"
+              name === providerName ||
+              provider.driver === "acpRegistry" ||
+              FORMER_PROVIDER_NAMES[provider.driver] === name
                 ? status
                 : [providerName, status].filter(Boolean).join(" · ")
             }

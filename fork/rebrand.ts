@@ -196,7 +196,7 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   rewritten(/\bProvider retry stopped \(/g, "Stopped trying ("),
   rewritten(/(["`])Provider error\1/g, "$1Something went wrong$1"),
 
-  // The brand where upstream draws it, its mark and then "Code": the I-beam (STAND_INS) and the name as it is shown, which
+  // The brand where upstream draws it, its mark and then "Code": the monogram (STAND_INS) and the name as it is shown, which
   // the home link it makes is called by. The mark says nothing beside the name. GT's compiler turns the link's label into a
   // lookup by the hash of upstream's English ("T3 Code home") before the wording runs: its words are each language's
   // catalog's, and English's the text GT compiles into the call, both after that hash.
@@ -852,9 +852,9 @@ export function rekeyCatalog(
 
 const STOCK_PALETTE = /[\\/]apps[\\/]web[\\/]src[\\/]index\.css$/;
 /**
- * The stock palette's accent (no theme picked), in what is built: the glass I's ice, not upstream's violet. Light, a steel
- * ice (white text on it, 5.9:1); dark, a pale ice (dark text on it, 9.8:1). With no theme picked, the brand mark
- * (fork/web/T3Wordmark.tsx) takes it and selected text the focus colour; a theme a user picks is drawn as upstream's is.
+ * The stock palette's accent (no theme picked), in what is built: ice, not upstream's violet. Light, a steel
+ * ice (white text on it, 5.9:1); dark, a pale ice (dark text on it, 9.8:1). With no theme picked,
+ * selected text takes the focus colour; a theme a user picks is drawn as upstream's is.
  */
 const ACCENT: ReadonlyArray<readonly [string, string]> = [
   ["  --primary: oklch(0.488 0.217 264);", "  --primary: oklch(0.5 0.07 240);"],
@@ -864,12 +864,8 @@ const ACCENT: ReadonlyArray<readonly [string, string]> = [
   ],
 ];
 // The stock palette alone: no theme picked (data-theme-id absent or empty, as the theme layer reads it). A picked theme's
-// brand mark keeps the text colour and its selection the browser's, as upstream draws them.
-const STOCK_ONLY = `:root:not([data-theme-id]),
-:root[data-theme-id=""] {
-  --brand-mark: var(--primary);
-}
-:root:not([data-theme-id]) ::selection,
+// selection keeps the browser's colour, as upstream draws it.
+const STOCK_ONLY = `:root:not([data-theme-id]) ::selection,
 :root[data-theme-id=""] ::selection {
   background-color: color-mix(in oklab, var(--ring) 30%, transparent);
 }

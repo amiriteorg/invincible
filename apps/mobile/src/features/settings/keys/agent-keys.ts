@@ -34,6 +34,8 @@ export interface KeyAgent {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly name: string;
+  /** Its own logo, which an agent from the ACP registry brings. */
+  readonly iconUrl: string | undefined;
   /** What settings hold for it; a default slot nobody configured has none until its first write. */
   readonly instance: ProviderInstanceConfig | undefined;
   readonly variableCount: number;
@@ -59,6 +61,7 @@ function toAgent(
       provider?.displayName?.trim() ||
       providerClients.get(driver)?.label ||
       String(driver),
+    iconUrl: provider?.iconUrl,
     instance,
     variableCount: instance?.environment?.length ?? 0,
   };

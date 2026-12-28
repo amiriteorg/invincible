@@ -261,7 +261,8 @@ import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
-import { keeperlessRoomCopy } from "../bots/KeeperlessRoomNote";
+import { ChatBotAsks, RoomBotAsks } from "../bots/BotAsks";
+import { botThreadCopy } from "../bots/KeeperlessRoomNote";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { threadOpens } from "../../state/threadOpens";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
@@ -2074,6 +2075,11 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
                     />
+                    {props.keeperlessRoom === true ? (
+                      <RoomBotAsks thread={props.selectedThread} />
+                    ) : (
+                      <ChatBotAsks thread={props.selectedThread} />
+                    )}
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}
                       canOperateThread={props.canOperateThread}
@@ -2288,8 +2294,11 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
-                            : (keeperlessRoomCopy(props.keeperlessRoom)?.placeholder ??
-                              gt`Ask anything`)
+                            : (botThreadCopy({
+                                keeperlessRoom: props.keeperlessRoom,
+                                threadId: props.selectedThread.id,
+                                title: props.selectedThread.title,
+                              })?.placeholder ?? gt`Ask anything`)
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

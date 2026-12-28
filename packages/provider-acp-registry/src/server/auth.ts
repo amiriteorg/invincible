@@ -25,10 +25,11 @@ import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlo
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import {
-  ENDPOINT_SIGN_OUT,
   endpointSignInMethods,
+  endpointSignOut,
   signsInToEndpoint,
   signInToEndpoint,
+  takesSeveralModels,
   type VariableChange,
 } from "./invincibleAgentSignIn.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -133,6 +134,8 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
     options.saveVariables && signsInToEndpoint(options.settings)
       ? endpointSignInMethods(options.settings, options.environment)
       : undefined;
+  // Read with the methods, which every sign-in asks for first.
+  let addsModels = false;
   const failure = (operation: string, detail: string, cause?: unknown) =>
     new ProviderSetupError({
       instanceId: options.instanceId,
@@ -206,7 +209,18 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         );
       if (inspected.status !== "ready")
         return yield* failure("methods", "Prepare this ACP agent before signing in.");
-      if (endpoints) return endpoints;
+      if (endpoints) {
+        // A copy of the user's own says its version only when asked.
+        const version =
+          inspected.version ??
+          (yield* (yield* makeRuntime((yield* resolve).spawn))
+            .initialize()
+            .pipe(Effect.orElseSucceed(() => undefined)))?.agentInfo?.version;
+        addsModels = takesSeveralModels(version);
+        return addsModels
+          ? endpointSignInMethods(options.settings, options.environment, true)
+          : endpoints;
+      }
       // Path overrides can change in place; cache discovery only for registry versions.
       if (inspected.version !== null && knownMethods?.version === inspected.version)
         return knownMethods.methods;
@@ -361,8 +375,10 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         settings: options.settings,
         methodId,
         environment: options.environment,
+        adds: addsModels,
         context,
         refuse: (detail) => failure("respond", detail),
+        refusesKey: catalog.endpointRefusesKey ?? (() => Effect.succeed(false)),
         start: (environment) =>
           inForeground(
             Effect.scoped(
@@ -500,7 +516,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   const signOut =
     endpoints && options.saveVariables
       ? options
-          .saveVariables(ENDPOINT_SIGN_OUT, false)
+          .saveVariables(endpointSignOut(options.environment), false)
           .pipe(Effect.flatMap((saved) => (saved ? Effect.void : options.onChanged(false))))
       : inForeground(logout).pipe(Effect.andThen(options.onChanged(false)));
   const { authMethodId } = options.settings;

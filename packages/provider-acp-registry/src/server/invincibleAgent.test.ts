@@ -328,8 +328,9 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           INVINCIBLE_AGENT_ID,
           "example-agent",
         ]);
-        // Looking at the list, or at an agent, fetches nothing, and says what it lacks.
-        expect(yield* catalog.inspect(settings())).toMatchObject({ status: "missing_runner" });
+        // Looking at the list, or at an agent, fetches nothing, and says what it lacks: its Install
+        // gets this one the Node.js it needs.
+        expect(yield* catalog.inspect(settings())).toMatchObject({ status: "unprepared" });
         expect(yield* catalog.inspect(settings({ agentId: "example-agent" }))).toMatchObject({
           status: "missing_runner",
         });
@@ -611,7 +612,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("is installed before its model is chosen, but asks for npm to build it with", () =>
+  it.effect("waits for its Install button on a server that never had it, and asks for npm", () =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain();
       const inspect = (environment: NodeJS.ProcessEnv) =>
@@ -619,7 +620,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
           return yield* catalog.inspect(settings());
         }).pipe(Effect.provide(catalogLayer(environment)));
-      expect(yield* inspect(toolchain.environment)).toMatchObject({ status: "ready" });
+      expect(yield* inspect(toolchain.environment)).toMatchObject({ status: "unprepared" });
       expect(yield* inspect({ ...toolchain.environment, PATH: toolchain.nodeOnly })).toMatchObject({
         status: "missing_runner",
         agentId: INVINCIBLE_AGENT_ID,
@@ -647,7 +648,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           expect(yield* toolchain.npmCalls).toHaveLength(0);
           // npm's own distribution, named or left to the catalog, is the one it runs.
           expect(yield* catalog.inspect(settings({ distribution: "npx" }))).toMatchObject({
-            status: "ready",
+            status: "unprepared",
           });
         }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -687,6 +688,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
       yield* Effect.gen(function* () {
         const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
         const path = yield* Path.Path;
+        yield* catalog.prepare({ agentId: INVINCIBLE_AGENT_ID });
         expect(yield* catalog.inspect(settings(), agentEnvironment)).toMatchObject({
           status: "ready",
           version: INVINCIBLE_AGENT_VERSION,

@@ -34,6 +34,9 @@ export interface UsageAccessPrompt extends UsageAccessRequest {
   readonly environmentLabel: string;
 }
 
+// The fork's: this phone changes it itself (FORK.md). Upstream's words stay behind the switch for its catalogs.
+const FORK_CHANGED_ON_PHONE: boolean = true;
+
 const promptKey = (prompt: UsageAccessPrompt) => `${prompt.environmentId}\0${prompt.instanceId}`;
 
 /** Asks before T3 reads an agent's usage files or sign-in. It stays until every agent is answered. */
@@ -106,7 +109,11 @@ export function UsageAccessCard({ prompts }: { readonly prompts: readonly UsageA
       />
       <View className="gap-5">
         <SettingsSection
-          footer={gt`You can change this for each agent in web or desktop Settings → Providers.`}
+          footer={
+            FORK_CHANGED_ON_PHONE
+              ? "You can change this later for each agent, in Settings → Agents."
+              : gt`You can change this for each agent in web or desktop Settings → Providers.`
+          }
         >
           {prompts.map((prompt) => {
             const key = promptKey(prompt);

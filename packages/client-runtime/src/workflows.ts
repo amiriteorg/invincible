@@ -22,6 +22,7 @@ import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { parseUrl } from "@t3tools/shared/url";
+import { botOutcome, botRunEnd } from "./botRunEnd.ts";
 
 export interface WorkflowQuestionChoice {
   readonly value: string;
@@ -495,7 +496,12 @@ export function workflowRunState(
       return { word: resolve(msg({ context: "workflow run status" })`Waiting`), tone: "quiet" };
     }
     case "completed":
-      return { word: resolve(msg({ context: "workflow run status" })`Done`), tone: "done" };
+      return (
+        botRunEnd(run) ?? {
+          word: resolve(msg({ context: "workflow run status" })`Done`),
+          tone: "done",
+        }
+      );
     case "stopped":
       return { word: resolve(msg({ context: "workflow run status" })`Stopped`), tone: "quiet" };
     case "skipped":
@@ -562,6 +568,8 @@ export function workflowRunNow(node: WorkflowRunNode, resolve: M = mSource): str
         ? resolve(msg({ context: "what a workflow run is doing now" })`Waiting`)
         : resolve(msg`Waiting for ${{ step: detail }}`);
     case "completed": {
+      const said = botOutcome(run)?.said;
+      if (said != null) return firstLine(said);
       const line = workflowResultLines(run.result)[0];
       if (line === undefined) {
         return resolve(msg({ context: "what a workflow run is doing now" })`Finished`);
@@ -582,10 +590,20 @@ export function workflowResultLines(
   if (result === null) return [];
   if (typeof result !== "object") return [{ label: null, value: String(result) }];
   if (Array.isArray(result)) return [{ label: null, value: JSON.stringify(result) }];
-  return Object.entries(result).map(([label, value]) => ({
-    label,
-    value: typeof value === "string" ? value : JSON.stringify(value),
-  }));
+  // A field left empty says nothing, and what a run spent is money.
+  return Object.entries(result)
+    .filter(([, value]) => value !== null && value !== "")
+    .map(([label, value]) => ({
+      label,
+      value: typeof value === "string" ? value : (spentLine(value) ?? JSON.stringify(value)),
+    }));
+}
+
+function spentLine(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || !("pricedUsd" in value)) return null;
+  if (typeof value.pricedUsd !== "number") return null;
+  const priced = `$${value.pricedUsd.toFixed(2)}`;
+  return "unpriced" in value && value.unpriced === true ? `${priced} + unpriced use` : priced;
 }
 
 // A step this short is bookkeeping between the parts of a run that take time.

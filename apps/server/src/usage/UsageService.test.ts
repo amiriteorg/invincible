@@ -1339,6 +1339,34 @@ describe("UsageService", () => {
           });
           for (const model of ["priced-model", "unlisted-model"])
             assert.strictEqual(yield* service.priceTokens({ model, totals, instanceId }), 31);
+          // With several models, each choice is priced as its own: by the price given for it, else by its model.
+          yield* (yield* ServerSettings.ServerSettingsService).updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              environment: [
+                {
+                  name: "INVINCIBLE_AGENT_ROUTES",
+                  value: JSON.stringify([
+                    { model: "priced-model", baseUrl: "https://a.example", price: "10,20,1" },
+                    { model: "priced-model", baseUrl: "https://b.example", id: "second" },
+                  ]),
+                  sensitive: false,
+                },
+              ],
+            },
+          });
+          for (const [model, cost] of [
+            ["priced-model", 31],
+            ["second", 6.2],
+          ] as const)
+            assert.closeTo(
+              (yield* service.priceTokens({ model, totals, instanceId })) ?? NaN,
+              cost,
+              1e-9,
+            );
+          assert.isNull(yield* service.priceTokens({ model: "auto", totals, instanceId }));
           assert.closeTo(
             (yield* service.priceTokens({
               model: "priced-model",

@@ -21,6 +21,7 @@ import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceCont
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as VmScope from "../fork/vmScope.ts";
+import * as BotChat from "../bots/botChat.ts";
 import * as AgentProfiles from "../fork/agentProfiles.ts";
 import * as GuardRules from "../fork/guardRules.ts";
 import * as ProjectMemory from "../fork/projectMemory.ts";
@@ -153,6 +154,8 @@ export const layerFromProjectStore: Layer.Layer<
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     // Fork: optional, so policies built without it (tests) give no memory.
     const projectMemory = yield* Effect.serviceOption(ProjectMemory.ProjectMemory);
+    // Fork: likewise for what a bot's own chat is told (bots/botChat.ts).
+    const botChatBrief = yield* Effect.serviceOption(BotChat.BotChatBrief);
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
@@ -206,8 +209,24 @@ export const layerFromProjectStore: Layer.Layer<
           : yield* projectMemory.value
               .recall(input.thread.projectId)
               .pipe(Effect.orElseSucceed(() => undefined));
+        const botChat = Option.isNone(botChatBrief)
+          ? undefined
+          : yield* botChatBrief.value.instructions(input.thread.id).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new RuntimePolicyResolveError({
+                    projectId: input.thread.projectId,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    cause,
+                  }),
+              ),
+            );
         const instructions =
-          [AgentProfiles.threadProfileInstructions(settings, input.thread.toolOverrides), memory]
+          [
+            AgentProfiles.threadProfileInstructions(settings, input.thread.toolOverrides),
+            botChat,
+            memory,
+          ]
             .filter((part) => part !== undefined)
             .join("\n\n") || undefined;
         const policy = {

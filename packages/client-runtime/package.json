@@ -100,6 +100,22 @@
       "types": "./src/threadCompare.ts",
       "default": "./src/threadCompare.ts"
     },
+    "./bot-sides": {
+      "types": "./src/botSides.ts",
+      "default": "./src/botSides.ts"
+    },
+    "./invincible-agent": {
+      "types": "./src/invincibleAgent.ts",
+      "default": "./src/invincibleAgent.ts"
+    },
+    "./bot-run-end": {
+      "types": "./src/botRunEnd.ts",
+      "default": "./src/botRunEnd.ts"
+    },
+    "./bot-mark": {
+      "types": "./src/botMark.ts",
+      "default": "./src/botMark.ts"
+    },
     "./bot-room": {
       "types": "./src/botRoom.ts",
       "default": "./src/botRoom.ts"

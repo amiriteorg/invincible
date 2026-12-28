@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { botRunFoldsSteps } from "@t3tools/client-runtime/bot-run-end";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -20,6 +21,7 @@ import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RelativeTime } from "../../components/RelativeTime";
+import { BotRunOutcome, RunMark, runOwner } from "../../fork/BotRunOutcome";
 import { WorkflowRunSpendLine } from "../../fork/WorkflowRunSpendLine";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -199,6 +201,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
     reportFailure: false,
   });
   const [busy, setBusy] = useState(false);
+  const [stepsShown, setStepsShown] = useState(false);
   const [reasons, setReasons] = useState<Readonly<Record<string, QuestionReason>>>({});
   // Steps already there when the run opens are simply shown; later ones arrive with a fade.
   const [openedAtMs] = useState(() => Date.now());
@@ -299,6 +302,8 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
       />
     </Card>
   );
+  const foldsSteps = botRunFoldsSteps(run);
+  const work = beats.findLast((beat) => beat.thread !== null)?.thread ?? null;
   const ended = run.endedAt !== null;
   // A list sends a large result cut short; the run itself has all of it.
   const resultLines = workflowResultLines(detail.data?.run.result ?? run.result);
@@ -325,10 +330,12 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Text>
         </View>
         <View className="flex-row items-center gap-2">
-          <WorkflowChip name={run.workflow} />
+          <RunMark run={run}>
+            <WorkflowChip name={run.workflow} />
+          </RunMark>
           <Text className="text-xs text-foreground-muted">
             <T>
-              <Var>{run.workflow}</Var> · started{" "}
+              <Var>{runOwner(run)}</Var> · started{" "}
               <Var>
                 <RelativeTime timestamp={run.startedAt} />
               </Var>
@@ -355,7 +362,17 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
         )}
         <WorkflowRunSpendLine environmentId={environmentId} runId={run.runId} />
       </View>
-      {feed === null ? (
+      {foldsSteps && !stepsShown ? node.questions.map((asked) => question(asked)) : null}
+      {foldsSteps ? (
+        <BotRunOutcome
+          run={detail.data?.run ?? run}
+          asking={node.questions.length > 0}
+          onOpenWork={work === null ? null : threadOpener(work)}
+          stepsShown={stepsShown}
+          onStepsShown={setStepsShown}
+        />
+      ) : null}
+      {foldsSteps && !stepsShown ? null : feed === null ? (
         <>
           <Text className="px-1 text-sm text-foreground-muted">
             {detail.error ?? gt`Loading the run's steps…`}
@@ -438,7 +455,11 @@ export function WorkflowRunRouteScreen({ route }: StaticScreenProps<WorkflowRunP
   return (
     <View className="flex-1 bg-screen">
       <AppBar
-        title={node?.run.workflow ?? gt({ context: "noun, page title for one workflow run" })`Run`}
+        title={
+          node === undefined
+            ? gt({ context: "noun, page title for one workflow run" })`Run`
+            : runOwner(node.run)
+        }
         onBack={() => {
           if (navigation.canGoBack()) navigation.goBack();
         }}

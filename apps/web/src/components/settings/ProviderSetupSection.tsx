@@ -166,7 +166,10 @@ function ProviderSetupActions({
       ? gt`Checking ${{ name }}.`
       : installation?.phase === "downloading"
         ? installation.totalBytes === null
-          ? gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB.`
+          ? // Fork: an installer that counts no bytes (npm's, a vendor's script) says what it does.
+            installation.downloadedBytes === 0 && installation.message
+            ? installation.message
+            : gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB.`
           : gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB of ${{ total: megabytes.format(installation.totalBytes / 1_000_000) }} MB.`
         : installation?.phase === "extracting"
           ? gt`Extracting ${{ name }}.`
@@ -350,13 +353,16 @@ function ProviderSetupActions({
         }
       />
 
-      <ProviderAuthenticationSection
-        environmentId={environmentId}
-        environmentLabel={environmentLabel}
-        instanceId={instanceId}
-        provider={provider}
-        readOnly={false}
-      />
+      {/* A registry agent says how to sign in once it runs; before that there is nothing to follow. */}
+      {provider.driver === "acpRegistry" && !provider.installed ? null : (
+        <ProviderAuthenticationSection
+          environmentId={environmentId}
+          environmentLabel={environmentLabel}
+          instanceId={instanceId}
+          provider={provider}
+          readOnly={false}
+        />
+      )}
 
       {error || queryError ? (
         <div className="grid gap-2 px-3 py-3 sm:px-4">

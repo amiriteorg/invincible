@@ -110,6 +110,7 @@ import {
 } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
+import { readableRoomMessage } from "@t3tools/client-runtime/bot-room";
 import {
   parseComposerContextHref,
   collectComposerContextReferences,
@@ -416,7 +417,8 @@ import {
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
-import { keeperlessRoomCopy } from "../bots/KeeperlessRoomNote";
+import { BotChatMark } from "../bots/BotChatMark";
+import { botThreadCopy } from "../bots/KeeperlessRoomNote";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
 // composer, so a drag toward older messages dismisses it explicitly.
@@ -2176,7 +2178,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       {renderedText.trim().length > 0 ? (
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
-            markdown={renderedText}
+            markdown={readableRoomMessage(renderedText, props.environmentId)}
             environmentId={props.environmentId}
             citationSource={{ threadId: props.threadId, messageId: message.id }}
             onCiteAssistantText={props.onCiteAssistantText}
@@ -2963,7 +2965,7 @@ function renderFeedEntry(
                         bubbleColor={userBubbleColor}
                       >
                         <UserMessageContent
-                          text={renderedText}
+                          text={readableRoomMessage(renderedText, props.environmentId)}
                           environmentId={props.environmentId}
                           context={message.context}
                           markdownStyles={styles}
@@ -3391,6 +3393,7 @@ function ThreadFeedPlaceholder(props: {
   readonly bottomInset: number;
   readonly detail: string;
   readonly horizontalPadding: number;
+  readonly mark?: ReactNode;
   readonly title: string;
   readonly topInset: number;
 }) {
@@ -3407,6 +3410,7 @@ function ThreadFeedPlaceholder(props: {
       }}
     >
       <View className="max-w-[320px] items-center gap-2">
+        {props.mark}
         <Text className="text-center font-t3-bold text-lg text-foreground">{props.title}</Text>
         <Text className="text-center text-sm leading-normal text-foreground-secondary">
           {props.detail}
@@ -3561,6 +3565,11 @@ function PerfContentMark(props: { readonly probe: PerfProbe; readonly thread: st
 }
 
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
+  const botCopy = botThreadCopy({
+    keeperlessRoom: props.keeperlessRoom,
+    threadId: props.threadId,
+    title: props.threadTitle,
+  });
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
@@ -5495,11 +5504,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
           >
             <ThreadFeedPlaceholder
-              title={
-                keeperlessRoomCopy(props.keeperlessRoom)?.emptyTitle ?? gt`No conversation yet`
-              }
+              mark={<BotChatMark environmentId={props.environmentId} id={props.threadId} />}
+              title={botCopy?.emptyTitle ?? gt`No conversation yet`}
               detail={
-                keeperlessRoomCopy(props.keeperlessRoom)?.emptyDetail ??
+                botCopy?.emptyDetail ??
                 gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`
               }
               topInset={topContentInset}

@@ -10,6 +10,8 @@ import {
 import { useId, useState } from "react";
 
 export { providerInstanceNameLabel } from "@t3tools/client-runtime/state/thread-provider-instance";
+import { I_BEAM_PATH, I_BEAM_VIEW_BOX } from "@t3tools/client-runtime/bot-mark";
+import { isInvincibleAgentIcon } from "@t3tools/client-runtime/invincible-agent";
 import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { AppText as Text } from "./ui/AppText";
@@ -89,6 +91,13 @@ export function ProviderIcon(props: ProviderIconProps) {
         style={{ width: size, height: size }}
         contentFit="contain"
       />
+    );
+  }
+  if (props.provider === "acpRegistry" && isInvincibleAgentIcon(props.iconUrl)) {
+    return (
+      <Svg width={size} height={size} viewBox={I_BEAM_VIEW_BOX}>
+        <Path fill={mono} d={I_BEAM_PATH} />
+      </Svg>
     );
   }
   if (props.provider === "acpRegistry") {
