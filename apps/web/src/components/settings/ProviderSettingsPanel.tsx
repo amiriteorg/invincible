@@ -1138,9 +1138,12 @@ export function EnvironmentProviderSettings({
                     <WelcomeInvincibleAgent
                       environmentId={environmentId}
                       environmentLabel={environmentLabel}
-                      instances={settings.providerInstances}
+                      instanceId={undefined}
+                      needsSetUp={
+                        !Object.values(settings.providerInstances).some(isInvincibleAgent)
+                      }
                       canSetUp={canManageProviders}
-                      onCreated={(instanceId) => {
+                      onSetUp={(instanceId) => {
                         setSelectedInstanceId(instanceId);
                         refreshProviders();
                       }}

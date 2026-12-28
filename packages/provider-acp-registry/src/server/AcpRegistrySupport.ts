@@ -531,7 +531,7 @@ export type AcpRegistryInspection =
       readonly status: "unprepared";
       readonly agentId: string;
       readonly version: string;
-      readonly distribution: "binary";
+      readonly distribution: "binary" | "npx";
     }
   | {
       readonly status: "ready";

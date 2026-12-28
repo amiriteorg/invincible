@@ -319,6 +319,13 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       .pipe(Effect.orElseSucceed(() => false));
   });
 
+  /** Whether this server ever installed it: a copy of any release, or a version its page chose. */
+  const wasInstalled = fileSystem.readDirectory(agentDirectory).pipe(
+    // A dot entry is an install still in its staging folder.
+    Effect.map((entries) => entries.some((entry) => !entry.startsWith("."))),
+    Effect.orElseSucceed(() => false),
+  );
+
   /** The version this server runs: one its agent's page chose over this release's pin, or the pin. */
   const running = Effect.gen(function* () {
     const choice = yield* fileSystem.readFileString(choicePath).pipe(
@@ -724,6 +731,17 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               ["node", hostEnvironment],
               ["node", env],
             ];
+    // Each server lists it from its first start, so one that never had it waits for its Install button:
+    // nothing is fetched for an agent nobody asked for. An update's new version still follows by itself.
+    const unprepared = !override && !(yield* wasInstalled);
+    const toInstall = {
+      status: "unprepared",
+      agentId: INVINCIBLE_AGENT_ID,
+      version: release.version,
+      distribution: "npx",
+    } as const;
+    // Installing it gets the Node.js this computer lacks.
+    if (unprepared && catalog.node) return toInstall;
     for (const [runner, from] of runners) {
       if ((yield* resolveExecutable(runner, from)) === undefined) {
         return {
@@ -735,6 +753,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
         } as const;
       }
     }
+    if (unprepared) return toInstall;
     return {
       status: "ready",
       agentId: INVINCIBLE_AGENT_ID,

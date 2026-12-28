@@ -603,7 +603,10 @@ function ManagedInstallSection({
       ? gt`Checking the runtime…`
       : installation.phase === "downloading"
         ? installation.totalBytes === null
-          ? gt`Downloading ${{ downloaded: megabytes(installation.downloadedBytes) }} MB…`
+          ? // Fork: an installer that counts no bytes (npm's, a vendor's script) says what it does.
+            installation.downloadedBytes === 0 && installation.message
+            ? installation.message
+            : gt`Downloading ${{ downloaded: megabytes(installation.downloadedBytes) }} MB…`
           : gt`Downloading ${{ downloaded: megabytes(installation.downloadedBytes) }} MB of ${{ total: megabytes(installation.totalBytes) }} MB…`
         : installation.phase === "extracting"
           ? gt`Extracting…`

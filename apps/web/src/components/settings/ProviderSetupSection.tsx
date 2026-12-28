@@ -166,7 +166,10 @@ function ProviderSetupActions({
       ? gt`Checking ${{ name }}.`
       : installation?.phase === "downloading"
         ? installation.totalBytes === null
-          ? gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB.`
+          ? // Fork: an installer that counts no bytes (npm's, a vendor's script) says what it does.
+            installation.downloadedBytes === 0 && installation.message
+            ? installation.message
+            : gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB.`
           : gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB of ${{ total: megabytes.format(installation.totalBytes / 1_000_000) }} MB.`
         : installation?.phase === "extracting"
           ? gt`Extracting ${{ name }}.`

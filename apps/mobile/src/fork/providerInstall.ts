@@ -35,7 +35,10 @@ export function providerInstallSummary(
   if (installation.phase === "downloading") {
     const status =
       installation.totalBytes === null
-        ? `Downloading ${megabytes(installation.downloadedBytes)} MB…`
+        ? // An installer that counts no bytes (npm's, a vendor's script) says what it does.
+          installation.downloadedBytes === 0 && installation.message
+          ? installation.message
+          : `Downloading ${megabytes(installation.downloadedBytes)} MB…`
         : `Downloading ${megabytes(installation.downloadedBytes)} MB of ${megabytes(installation.totalBytes)} MB…`;
     return { active: true, status, action: installation.operationId ? "cancel" : null };
   }

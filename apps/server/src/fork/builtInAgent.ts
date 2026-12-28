@@ -1,6 +1,6 @@
 /**
  * Invincible-Agent is there from the start, as Codex and Claude are (FORK.md, 11.): each server adds it to its agents
- * once, before its first list of them. Its install follows by itself when it is first checked, and it asks for a key.
+ * once, before its first list of them. Nothing of it is fetched until someone presses Install (invincibleAgentInstall.ts).
  */
 import {
   isManagedDriverAllowed,
@@ -15,14 +15,16 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import * as Settings from "../serverSettings.ts";
 
-const DRIVER = ProviderDriverKind.make("acpRegistry");
-const AGENT_ID = "invincible-agent";
+export const DRIVER = ProviderDriverKind.make("acpRegistry");
+export const AGENT_ID = "invincible-agent";
 /** The id Add agent and the first-run page give it. */
 const INSTANCE_ID = ProviderInstanceId.make("acpRegistry_invincible_agent");
 /** Says it was added once: an owner who removes it keeps it removed. */
 const MARKER = "invincible-agent-added";
 
-const isInvincibleAgent = (instance: ServerSettings["providerInstances"][ProviderInstanceId]) => {
+export const isInvincibleAgent = (
+  instance: ServerSettings["providerInstances"][ProviderInstanceId] | undefined,
+) => {
   const config = instance?.config as Record<string, unknown> | undefined;
   return instance?.driver === DRIVER && config?.source !== "local" && config?.agentId === AGENT_ID;
 };

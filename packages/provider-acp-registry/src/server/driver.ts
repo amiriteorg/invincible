@@ -309,6 +309,9 @@ function acpRegistrySnapshotReadiness(
   }
 }
 
+const INVINCIBLE_AGENT_NOT_INSTALLED =
+  "Installs here in about a minute, then asks for your own API key.";
+
 interface SnapshotIdentity {
   readonly instanceId: ProviderInstance["instanceId"];
   readonly displayName: string | undefined;
@@ -325,6 +328,7 @@ function baseSnapshot(
     readonly status: ServerProvider["status"];
     readonly auth: ServerProvider["auth"];
     readonly documentationUrl?: string;
+    readonly canInstall?: boolean;
     readonly message?: string;
     readonly probe?: AcpRegistryConfigurationProbeResult;
     readonly probeError?: AcpRegistryOperationError;
@@ -352,7 +356,7 @@ function baseSnapshot(
     },
     checkedAt: input.checkedAt,
     setup: {
-      canInstall: false,
+      canInstall: input.canInstall ?? false,
       ...(input.documentationUrl ? { documentationUrl: input.documentationUrl } : {}),
       canAuthenticate:
         input.installed &&
@@ -525,8 +529,11 @@ export function buildCheckedAcpRegistrySnapshot(
     input.probeError?.reason === "authentication_failed"
       ? endpointSignInMessage(input.settings)
       : undefined;
+  // Fork: Invincible-Agent has an Install button of its own (apps/server/src/fork/invincibleAgentInstall.ts).
+  const canInstall = input.inspection.status === "unprepared" && signsInToEndpoint(input.settings);
   return baseSnapshot({
     ...input,
+    canInstall,
     ...(input.inspection.status === "ready" && input.inspection.documentationUrl
       ? { documentationUrl: input.inspection.documentationUrl }
       : {}),
@@ -557,7 +564,7 @@ export function buildCheckedAcpRegistrySnapshot(
     ...(input.probeError
       ? { message: endpointMessage ?? authenticationMessage ?? input.probeError.message }
       : readiness.message
-        ? { message: readiness.message }
+        ? { message: canInstall ? INVINCIBLE_AGENT_NOT_INSTALLED : readiness.message }
         : {}),
   });
 }
@@ -932,6 +939,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       effectiveConfig.enabled &&
       effectiveConfig.source !== "local" &&
       effectiveConfig.agentId.trim().length > 0;
+    // Fork: one the catalog installs and updates itself isn't in the registry's list, so nothing of it is read there.
+    const listedInRegistry = hasRegistryAgent && managedVersion === undefined;
     const clearLiveState = (
       Option.isSome(runtimeCoordinator)
         ? runtimeCoordinator.value
@@ -955,7 +964,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         readonly runtimeChanged: boolean;
       }) => Effect.Effect<void>,
     ) {
-      if (hasRegistryAgent) {
+      if (listedInRegistry) {
         yield* catalog
           .refreshIndex({
             maxAgeMs: PROBE_SUCCESS_TTL_MS,
@@ -1087,7 +1096,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             : managedVersion.withVersionAdvisory(provider).pipe(Effect.flatMap(publish));
         let targetSnapshot = snapshot;
         if (!targetSnapshot.installed) {
-          if (!hasRegistryAgent) return;
+          if (!listedInRegistry) return;
           const refresh = catalog
             .refreshIndex({
               maxAgeMs: PROBE_SUCCESS_TTL_MS,
@@ -1390,7 +1399,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             Effect.andThen(invalidateEnrichmentCache),
           ),
         )
-        .pipe(Effect.andThen(hasRegistryAgent ? catalog.invalidateIndex() : Effect.void)),
+        .pipe(Effect.andThen(listedInRegistry ? catalog.invalidateIndex() : Effect.void)),
       orchestrationAdapter,
       textGeneration: yield* makeLazyProviderTextGeneration({
         driver: DRIVER_KIND,
