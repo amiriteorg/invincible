@@ -222,6 +222,7 @@ export const NAMES: Readonly<Record<string, ReadonlyArray<keyof typeof GROUPS>>>
   "apps/server/src/cloud/relayTracing.test.ts": ["RELAY_TRACING"],
   "apps/server/src/cloud/selfUpdate.test.ts": ["UNIT"],
   "apps/server/src/device/sshDeviceScript.test.ts": ["HOME"],
+  "apps/server/src/entrypoint.test.ts": ["UNIT"],
   "apps/server/src/mcp/McpHttpServer.test.ts": ["AGENT_FEEDBACK"],
   "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts": ["BRANCHES"],
   "apps/server/src/policy/policyTemplates.test.ts": ["POLICY"],
