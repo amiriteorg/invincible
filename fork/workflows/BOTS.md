@@ -1,6 +1,12 @@
-# Bots: a room per project, and the bots that answer in it
+# Bots: a chat with each, and a room per project
 
-A bot is a standing agent of a project, with instructions of its own, a short memory, a task's cap and a day's cap.
+A bot is a standing agent with instructions of its own, a short memory, a task's cap and a day's cap. The owner writes to
+it in its own chat (see "A bot's chat"), and to a project's bots together in their room.
+
+The app has two sides, and a switch at the top of the sidebar: Code, with its threads, and Bots, with the bots, what
+they need, their schedule, runs and memory. On the phone the bots' side is the Bots tab. Code's lists leave out the
+bots' chats and rooms.
+
 The owner writes to a project's bots in its room, an ordinary pinned thread. Each bot a message reaches takes it in a
 worktree of its own, delivers an answer, a branch or a pull request, and reports back to the room. A bot never merges,
 and writes nothing on the forge but its own branch and its pull request.
@@ -81,6 +87,20 @@ the daily cap.
 **Ready-made bots.** The Bots panel and the phone's Bots screen offer some (`packages/client-runtime/src/botStarters.ts`).
 Picking one fills in the form and saves nothing. Only `@guide` listens, so a message that names no bot doesn't start them
 all. A bot that would open a pull request answers in the room instead where the project has no remote.
+
+## A bot's chat
+
+Each bot has one chat, an ordinary thread at `bots/<name>/chat` in the store, made the first time it is opened
+(`bots.openChat`). Every turn in it is given what the bot is told and what it noted (`BotChatBrief`), so an edit to the
+bot reaches its next message. As a thread it streams, takes files, asks and schedules itself; it runs in the project's own
+checkout, not in a worktree.
+
+- **The owner's own bots** belong to no repository. They live in Personal, a project the server makes for them
+  (`bots//home`), whose folder is theirs for notes. Such a bot has a chat, but no room, tasks, caps or placement.
+- **A chat isn't a task.** Its turns aren't counted in the day's cap, and `taskUsd` doesn't bound them.
+- **A task's question shows in the chat too,** above the composer, so a bot marked "Needs you" can be answered there.
+- **Deleting a bot archives its chat,** which then goes on as an ordinary thread. A new bot of that name starts another.
+- A chat moves to the bot's agent when the bot's is changed. An agent picked in the chat stays until then.
 
 ## The room
 
@@ -488,6 +508,7 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
 
 ## Limits
 
+- **A bot's chat has no spend cap.** The caps are a task's and a day's tasks'.
 - **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots enforce `taskUsd` with
   `ceiling: true`. Antigravity bots are allowed with `"taskUsd": "none"` (their adapter ignores the cap field and runs
   on Google sign-in), bounded by two hours per work turn and the day's cap between tasks.
