@@ -55,6 +55,15 @@ export const layer = Layer.effect(
         withSnapshot: serverSettings.withSettingsSnapshot,
         changes: serverSettings.streamChanges,
         subscribe: serverSettings.subscribeChanges,
+        updateInstance: Effect.fn("ProviderHost.updateInstance")(function* (instanceId, update) {
+          const instance = (yield* serverSettings.getSettings).providerInstances[instanceId];
+          if (instance === undefined) return;
+          yield* serverSettings.updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: update(instance),
+          });
+        }),
       },
       shouldRunBackgroundWork: backgroundPolicy.shouldRunScopeWork,
       isBaseDirShared: Effect.sync(() => isOtherServerOnBaseDir(config.baseDir, config.stateDir)),

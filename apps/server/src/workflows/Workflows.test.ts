@@ -4074,14 +4074,14 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
         );
         for (const key of ["first/0", "first/0/correct/0", "first/0/correct/1"]) {
           yield* agents.started(silent.runId, key);
-          yield* agents.end(silent.runId, key, {});
+          yield* agents.end(silent.runId, key, { reply: "[Stopped by an error:\n  no price]" });
         }
         yield* agents.end(silent.runId, "first/1", { output: { head: "twice" } });
         yield* agents.end(silent.runId, "second/0", { output: { head: "vwx" } });
         const once = yield* workflows.waitFor(silent.runId, status("completed", "paused"));
         assert.match(
           once.result as string,
-          /^vwx after: the agent did not return a result: .* in thread-\d+$/,
+          /^vwx after: the agent did not return a result: its turn ended with none accepted, saying "\[Stopped by an error: no price\]" in thread-\d+$/,
         );
 
         // A correction that cannot be sent leaves the failure with the thread the work is in.

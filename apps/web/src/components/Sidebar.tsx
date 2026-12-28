@@ -12,7 +12,7 @@ import {
   endThreadContextDrag,
   moveThreadContextDrag as moveThreadContextDragGhost,
 } from "./chat/threadContextDrag";
-import { readWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
+import { botsMemberOf, readBotsEnvironmentIds } from "./bots/botsEnvironments";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
@@ -1438,12 +1438,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
-      const workflowEnvIds = readWorkflowEnvironmentIds();
-      const botsMember =
-        group.memberProjects.find((member) => workflowEnvIds.includes(member.environmentId)) ??
-        (workflowEnvIds.includes(group.environmentId)
-          ? { environmentId: group.environmentId, workspaceRoot: group.workspaceRoot }
-          : null);
+      const botsMember = botsMemberOf([...group.memberProjects, group], readBotsEnvironmentIds());
       void (async () => {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(

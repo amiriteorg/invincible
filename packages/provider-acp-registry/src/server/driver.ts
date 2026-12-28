@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/acpRegistry";
 import type { CustomModelSetting } from "@t3tools/contracts/model";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import { AcpRegistrySettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -61,6 +62,12 @@ import { makeAcpRegistrySessionPages } from "./sessionPages.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistryAuthenticationState from "./authenticationState.ts";
+import {
+  endpointSignInMessage,
+  signsInToEndpoint,
+  withVariableChanges,
+  type VariableChange,
+} from "./invincibleAgentSignIn.ts";
 import {
   acpRegistryCurrentModelOptions,
   acpRegistryModelsToDiscover,
@@ -338,7 +345,10 @@ function baseSnapshot(
     installed: input.installed,
     version: input.version,
     status: input.settings.enabled ? input.status : "disabled",
-    auth: { ...input.auth, canLogout: input.auth.canLogout ?? false },
+    auth: {
+      ...input.auth,
+      canLogout: (input.auth.canLogout ?? false) || signsInToEndpoint(input.settings),
+    },
     checkedAt: input.checkedAt,
     setup: {
       canInstall: false,
@@ -510,6 +520,10 @@ export function buildCheckedAcpRegistrySnapshot(
         ? `Set ${advertisedAuthMethod.envVarNames!.join(", ")} under this instance's environment variables in provider settings. T3 Code will detect it on the next provider refresh.`
         : `Sign in in provider settings using "${advertisedAuthMethod.name}".`
     : undefined;
+  const endpointMessage =
+    input.probeError?.reason === "authentication_failed"
+      ? endpointSignInMessage(input.settings)
+      : undefined;
   return baseSnapshot({
     ...input,
     ...(input.inspection.status === "ready" && input.inspection.documentationUrl
@@ -531,7 +545,7 @@ export function buildCheckedAcpRegistrySnapshot(
       : input.probeError?.reason === "authentication_failed"
         ? {
             status: "unauthenticated",
-            ...(advertisedAuthMethod
+            ...(advertisedAuthMethod && endpointMessage === undefined
               ? { type: advertisedAuthMethod.type, label: advertisedAuthMethod.name }
               : {}),
             ...(input.probeError.authAction === undefined
@@ -540,7 +554,7 @@ export function buildCheckedAcpRegistrySnapshot(
           }
         : { status: "unknown" },
     ...(input.probeError
-      ? { message: authenticationMessage ?? input.probeError.message }
+      ? { message: endpointMessage ?? authenticationMessage ?? input.probeError.message }
       : readiness.message
         ? { message: readiness.message }
         : {}),
@@ -691,6 +705,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const digest = yield* Digest.Digest;
     const hostEnvironment = yield* HostProcess.Environment;
     const host = yield* ProviderHost.ProviderHost;
     const continuationIdentity = defaultProviderContinuationIdentity({
@@ -730,14 +745,15 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       settings: effectiveConfig,
       environment: processEnvironment,
     };
-    const confirmedAuthentication =
-      yield* AcpRegistryAuthenticationState.makeAcpRegistryAuthenticationState({
+    const authenticationStateFor = (variables: typeof environment) =>
+      AcpRegistryAuthenticationState.makeAcpRegistryAuthenticationState({
         cacheDir: host.paths.providerStatusCacheDir,
         instanceId,
         settings: effectiveConfig,
-        environment,
+        environment: variables,
         processEnvironment,
       });
+    const confirmedAuthentication = yield* authenticationStateFor(environment);
     // Refreshes rebuild the snapshot from the probe, so per-model options
     // reported by sessions and probe discovery are kept here and on disk.
     const learnedModelOptions = yield* makeAcpRegistryLearnedModelOptionsStore({
@@ -1294,6 +1310,44 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
           cause,
         }),
     });
+    const updateInstance = host.settings.updateInstance;
+    const saveVariables = Effect.fn("AcpRegistryDriver.saveVariables")(
+      function* (
+        save: NonNullable<typeof updateInstance>,
+        changes: ReadonlyArray<VariableChange>,
+        signedIn: boolean,
+      ) {
+        const changed = new Set(changes.map(({ name }) => name));
+        // A saved secret reaches the next instance marked as one the server withholds from clients,
+        // and the sign-in is kept for exactly what that instance is given.
+        const next = withVariableChanges(environment, changes, hostEnvironment).map((variable) =>
+          variable.sensitive && changed.has(variable.name)
+            ? { ...variable, valueRedacted: true }
+            : variable,
+        );
+        if (Equal.equals(next, environment)) return false;
+        // Before the settings: saving them replaces this instance, which reads its sign-in first.
+        yield* (yield* authenticationStateFor(next)).set(signedIn);
+        yield* save(instanceId, (instance) => ({
+          ...instance,
+          environment: withVariableChanges(instance.environment ?? [], changes, hostEnvironment),
+        }));
+        return true;
+      },
+      Effect.mapError(
+        (cause) =>
+          new ProviderSetupError({
+            instanceId,
+            operation: "save",
+            detail: "Could not save this agent's settings. Try again.",
+            cause,
+          }),
+      ),
+      Effect.uninterruptible,
+      Effect.provideService(Digest.Digest, digest),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     const controller = yield* makeAcpRegistryAuth({
       instanceId,
       settings: effectiveConfig,
@@ -1308,6 +1362,11 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             Effect.andThen(snapshot.refresh),
             Effect.asVoid,
           ),
+      ...(updateInstance === undefined
+        ? {}
+        : {
+            saveVariables: (changes, signedIn) => saveVariables(updateInstance, changes, signedIn),
+          }),
     }).pipe(
       Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

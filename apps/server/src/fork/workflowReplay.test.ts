@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
@@ -160,6 +161,48 @@ describe("workflow replay", () => {
       const numbers = yield* replay(greet("numbers", failures), trace);
       assert.equal(numbers.end.kind, "unfit");
       assert.isFalse(numbers.same);
+
+      // As a server from before lines had a time wrote it: read, and replayed, as the timed one is.
+      const fs = yield* FileSystem.FileSystem;
+      const timed = yield* fs.readFileString(`${dir}/${runId}.jsonl`);
+      const untimed = timed.replaceAll(/,"at":\d+\}$/gmu, "}");
+      assert.isAbove(timed.length, untimed.length);
+      const before = yield* fs.makeTempDirectoryScoped({ prefix: "t3-replay-" });
+      yield* fs.writeFileString(`${before}/${runId}.jsonl`, untimed);
+      const old = yield* readTrace(before, runId);
+      assert.deepStrictEqual(old, trace);
+      assert.deepStrictEqual(yield* replay(greet("base", failures), old), same);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect("writes when a step and the run ended, once, however often the body runs", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-replay-" });
+      const step = {
+        kind: "activity",
+        name: "step/hello",
+        attempt: 1,
+        exit: { _tag: "Success", value: "hello ada" },
+      } as const;
+      const end = { kind: "end", outcome: "done" } as const;
+      const traces = yield* makeTraces(dir);
+      yield* TestClock.adjust("5 seconds");
+      yield* traces.record("timed", step);
+      yield* TestClock.adjust("1 minute");
+      yield* traces.record("timed", step);
+      // The server stops in the middle of a line, and starts again: the body asks for every result again.
+      const file = `${dir}/timed.jsonl`;
+      const cut = '{"kind":"activity","na';
+      yield* fs.writeFileString(file, cut, { flag: "a" });
+      const restarted = yield* makeTraces(dir);
+      yield* restarted.record("timed", step);
+      yield* restarted.record("timed", end);
+      assert.deepStrictEqual((yield* fs.readFileString(file)).trim().split("\n"), [
+        JSON.stringify({ ...step, at: 5000 }),
+        cut,
+        JSON.stringify({ ...end, at: 65_000 }),
+      ]);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 

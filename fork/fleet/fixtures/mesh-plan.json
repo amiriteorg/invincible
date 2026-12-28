@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "id": "mesh-brush-04",
+  "mode": "preview",
+  "source": {
+    "repository": "amiriteorg/openclone",
+    "revision": "d06f8c4f8753c083ae757ef0c037743563143b6b",
+    "build": "ai-mesh-cleanup",
+    "job": 4
+  },
+  "limits": { "maxWriters": 1, "maxGuests": 2, "maxMinutes": 45, "maxPaidCents": 0 },
+  "nodes": [
+    { "id": "brief", "kind": "brief", "needs": [] },
+    { "id": "change", "kind": "patch", "needs": ["brief"], "pool": "linux-guest" },
+    { "id": "check", "kind": "verify", "needs": ["change"], "pool": "linux-guest" },
+    {
+      "id": "demo",
+      "kind": "preview",
+      "needs": ["change"],
+      "pool": "linux-guest",
+      "ttlMinutes": 20
+    },
+    { "id": "review", "kind": "review", "needs": ["check", "demo"] }
+  ]
+}

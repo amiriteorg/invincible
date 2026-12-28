@@ -4140,13 +4140,9 @@ const layerWsRpc = (
                 WorkflowRunSpend.sum(steps, (threadId, environmentId) =>
                   environmentId === null
                     ? threadRecords
-                        .getThreadRecords(ThreadId.make(threadId), ["providerTurns"])
+                        .getThreadRecords(ThreadId.make(threadId), WorkflowThreads.USAGE_RECORDS)
                         .pipe(
-                          Effect.flatMap(({ providerTurns }) =>
-                            WorkflowThreads.sumUsage(providerTurns, (model, totals) =>
-                              usage.priceTokens({ model, totals }),
-                            ),
-                          ),
+                          Effect.flatMap((records) => WorkflowThreads.threadUsage(records, usage)),
                           Effect.option,
                         )
                     : // A peer's tool call has no deadline of its own; one that hangs counts as unread.
@@ -4662,12 +4658,8 @@ const layerWsRpc = (
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           // Fork: one thread's spend, priced as a workflow step reads it (FORK.md).
           [WS_METHODS.threadsGetUsage]: (input) =>
-            threadRecords.getThreadRecords(input.threadId, ["providerTurns"]).pipe(
-              Effect.flatMap(({ providerTurns }) =>
-                WorkflowThreads.sumUsage(providerTurns, (model, totals) =>
-                  usage.priceTokens({ model, totals }),
-                ),
-              ),
+            threadRecords.getThreadRecords(input.threadId, WorkflowThreads.USAGE_RECORDS).pipe(
+              Effect.flatMap((records) => WorkflowThreads.threadUsage(records, usage)),
               Effect.mapError(
                 (error) =>
                   new ThreadUsageReadError({

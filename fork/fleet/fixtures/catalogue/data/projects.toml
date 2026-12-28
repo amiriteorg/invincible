@@ -1,0 +1,2 @@
+[projects]
+lampwright = ["Lampwright Studio", "https://github.com/example/lampwright", "MIT"]

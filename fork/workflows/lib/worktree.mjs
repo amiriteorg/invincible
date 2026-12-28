@@ -141,10 +141,25 @@ async function madeBefore({ project, path, branch, commit }) {
   return true;
 }
 
+const hasOrigin = (project) => yes(project, ["config", "--get", "remote.origin.url"]);
+
+// The ref a new worktree starts from: origin's `base`, or the repository's own where it has no origin and the work stays.
+async function startOf({ project, base, stays }) {
+  if (await hasOrigin(project)) return `origin/${base}`;
+  if (!stays) {
+    throw new Error("the project has no remote named origin, which this work is pushed to");
+  }
+  const own = `refs/heads/${base}`;
+  if (await yes(project, ["rev-parse", "--verify", "--quiet", own])) return own;
+  throw new Error(
+    `the project has no commit on ${base} to start from: make its first one, or name another base`,
+  );
+}
+
 /**
  * A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. Safe to run again, as below. With
- * `track: false` the branch has no upstream, which git would write to the repository's config (a bot's, BOTS.md). A
- * repository's worktrees are made one at a time in `worktreePool(project)`: git's `worktree add` fills a new worktree's
+ * `track: false` the branch has no upstream, which git would write to the repository's config (a bot's, BOTS.md). With
+ * `stays: true` nothing of it is pushed, so a project with no origin starts from its own `base`. A repository's worktrees are made one at a time in `worktreePool(project)`: git's `worktree add` fills a new worktree's
  * admin files after making them, and another git process reading them meanwhile fails ("failed to read .../commondir").
  */
 export async function addWorktree({
@@ -153,10 +168,12 @@ export async function addWorktree({
   branch,
   base,
   track = true,
+  stays = false,
   deadlineMs = undefined,
 }) {
-  if (await madeBefore({ project, path, branch, commit: `origin/${base}` })) return;
-  await git(project, ["fetch", "--quiet", "origin", base]);
+  const from = await startOf({ project, base, stays });
+  if (await madeBefore({ project, path, branch, commit: from })) return;
+  if (from === `origin/${base}`) await git(project, ["fetch", "--quiet", "origin", base]);
   await addOrUndo({
     project,
     path,
@@ -170,7 +187,7 @@ export async function addWorktree({
       "-b",
       branch,
       path,
-      `origin/${base}`,
+      from,
     ],
   });
 }
@@ -361,7 +378,11 @@ export async function removeWorktree({ project, path }) {
   await git(project, ["worktree", "remove", "--force", path]);
 }
 
-/** Whether `branch` is there and holds no commit of its own: none that origin's branches, as last fetched, don't hold. */
+/**
+ * Whether `branch` is there and holds no commit of its own: none that origin's branches, as last fetched, don't hold, or,
+ * in a repository with no origin, its other branches. A bot's branch doesn't count there: two bots that end
+ * together would each find the commit in the other's branch, and delete both.
+ */
 export async function isEmptyBranch({ project, branch }) {
   const ref = `refs/heads/${branch}`;
   if (!(await yes(project, ["rev-parse", "--verify", "--quiet", ref]))) return false;
@@ -370,9 +391,11 @@ export async function isEmptyBranch({ project, branch }) {
     "--contains",
     ref,
     "--format=%(refname)",
-    "refs/remotes/origin/",
+    (await hasOrigin(project)) ? "refs/remotes/origin/" : "refs/heads/",
   ]);
-  return holders !== "";
+  return holders
+    .split("\n")
+    .some((one) => one !== "" && one !== ref && !one.startsWith("refs/heads/bot/"));
 }
 
 /** Whether origin has a branch of the same name, as last fetched or pushed. */

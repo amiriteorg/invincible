@@ -366,7 +366,9 @@ export function WorkflowsScreen() {
         showServerNames={environments.length > 1}
       />
       <WorkflowsLabsSection onlyWhenOff />
-      <BotsProjectLinks projects={projects} />
+      <View className="px-5 pt-4">
+        <BotsProjectLinks projects={projects} />
+      </View>
     </ScreenScrollView>
   );
 }

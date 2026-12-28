@@ -19,8 +19,12 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { AcpRegistrySettings } from "../settings.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
@@ -29,6 +33,7 @@ import {
   INVINCIBLE_AGENT_INTEGRITY,
   INVINCIBLE_AGENT_VERSION,
 } from "./invincibleAgent.ts";
+import { ManagedNode } from "./managedNode.ts";
 
 // Invincible-Agent as a server's catalog offers it beside the ACP Registry's agents: built through
 // layerFromHost, as the server builds it, with a stand-in npm that "installs" the version it is
@@ -157,6 +162,8 @@ function catalogLayer(
   environment: NodeJS.ProcessEnv,
   registry: () => Response = () => new Response(REGISTRY),
   npm: () => Response = npmLatest(INVINCIBLE_AGENT_VERSION),
+  /** A Mac, and the Node.js nodejs.org gives it; else a Linux server. */
+  mac?: { readonly node: AcpRegistrySupport.AcpRegistryAgent; readonly archive: () => Response },
 ) {
   const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
   return AcpRegistrySupport.layerFromHost.pipe(
@@ -164,8 +171,9 @@ function catalogLayer(
       Layer.mergeAll(
         platform,
         TestProviderHost.layer().pipe(Layer.provide(platform)),
-        Layer.succeed(HostProcess.Platform, "linux"),
-        Layer.succeed(HostProcess.Architecture, "x64"),
+        Layer.succeed(HostProcess.Platform, mac ? "darwin" : "linux"),
+        Layer.succeed(HostProcess.Architecture, mac ? "arm64" : "x64"),
+        mac ? Layer.succeed(ManagedNode, mac.node) : Layer.empty,
         Layer.succeed(HostProcess.LinuxLibc, "gnu"),
         Layer.succeed(HostProcess.Environment, environment),
         Layer.succeed(
@@ -176,7 +184,9 @@ function catalogLayer(
                 request,
                 request.url === "https://registry.npmjs.org/invincible-agent/latest"
                   ? npm()
-                  : registry(),
+                  : request.url.startsWith("https://nodejs.org/")
+                    ? mac!.archive()
+                    : registry(),
               ),
             ),
           ),
@@ -242,7 +252,166 @@ const update = Effect.gen(function* () {
   return progress;
 });
 
+/** A computer with no Node.js: only the tools an archive and the stand-in npm need. */
+const withoutNode = Effect.fn("invincibleAgent.test.withoutNode")(function* (
+  environment: NodeJS.ProcessEnv,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-without-node-" });
+  const tools = path.join(root, "bin");
+  yield* fileSystem.makeDirectory(tools);
+  for (const tool of ["env", "gzip", "mkdir", "sed", "sh", "sleep", "tar", "tr"]) {
+    const inBin = yield* fileSystem.exists(`/bin/${tool}`);
+    yield* fileSystem.symlink(`${inBin ? "/bin" : "/usr/bin"}/${tool}`, path.join(tools, tool));
+  }
+  // nodejs.org's archive: node and npm in one folder.
+  const node = (yield* ManagedNode).distribution.binary!["darwin-aarch64"]!;
+  const bin = path.dirname(path.join(root, "archive", node.cmd));
+  yield* fileSystem.makeDirectory(bin, { recursive: true });
+  yield* fileSystem.writeFileString(
+    path.join(bin, "node"),
+    `#!/bin/sh\nexec "${process.execPath}" "$@"\n`,
+  );
+  yield* fileSystem.writeFileString(path.join(bin, "npm"), FAKE_NPM);
+  yield* fileSystem.chmod(path.join(bin, "node"), 0o755);
+  yield* fileSystem.chmod(path.join(bin, "npm"), 0o755);
+  const packed = path.join(root, "node.tar.gz");
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const tar = yield* spawner.spawn(
+    ChildProcess.make("tar", ["-czf", packed, "-C", path.join(root, "archive"), "."]),
+  );
+  expect(yield* tar.exitCode).toBe(0);
+  const archive = yield* fileSystem.readFile(packed);
+  const digester = yield* Digest.Digest;
+  const sha256 = Hex.encode(yield* digester.digest(Digest.sha256, archive));
+  return {
+    environment: { ...environment, PATH: tools } satisfies NodeJS.ProcessEnv as NodeJS.ProcessEnv,
+    archive,
+    node: (pin: string = sha256): AcpRegistrySupport.AcpRegistryAgent => ({
+      ...ManagedNode.defaultValue(),
+      distribution: { binary: { "darwin-aarch64": { ...node, sha256: pin } } },
+    }),
+  };
+});
+
 describe("Invincible-Agent in a server's agent catalog", () => {
+  const onMacWithoutNode = Effect.gen(function* () {
+    const toolchain = yield* makeToolchain();
+    const bare = yield* withoutNode(toolchain.environment);
+    let downloads = 0;
+    const layer = (pin?: string) =>
+      catalogLayer(bare.environment, undefined, undefined, {
+        node: bare.node(pin),
+        archive: () => {
+          downloads += 1;
+          return new Response(bare.archive);
+        },
+      });
+    return { toolchain, environment: bare.environment, layer, downloads: () => downloads };
+  });
+  const nodeFolder = Effect.gen(function* () {
+    const path = yield* Path.Path;
+    return path.join(path.dirname(yield* agentDirectory), ManagedNode.defaultValue().id);
+  });
+
+  it.effect("on a Mac without Node.js, lists npm's agents and gets one Node.js for them all", () =>
+    Effect.gen(function* () {
+      const mac = yield* onMacWithoutNode;
+
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        expect((yield* catalog.search({ query: "" })).agents.map((agent) => agent.id)).toEqual([
+          INVINCIBLE_AGENT_ID,
+          "example-agent",
+        ]);
+        // Looking at the list, or at an agent, fetches nothing, and says what it lacks.
+        expect(yield* catalog.inspect(settings())).toMatchObject({ status: "missing_runner" });
+        expect(yield* catalog.inspect(settings({ agentId: "example-agent" }))).toMatchObject({
+          status: "missing_runner",
+        });
+        expect(mac.downloads()).toBe(0);
+        const refused = yield* Effect.flip(catalog.prepare({ agentId: INVINCIBLE_AGENT_ID }));
+        expect(refused.reason).toBe("checksum_mismatch");
+        expect(refused.detail).toContain("isn't the Node.js that was expected");
+        expect(yield* mac.toolchain.npmCalls).toHaveLength(0);
+      }).pipe(Effect.provide(mac.layer("0".repeat(64))));
+
+      const before = mac.downloads();
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        // The registry's own agent gets as far as npm, which the stand-in doesn't play for it.
+        const [other] = yield* Effect.all(
+          [
+            Effect.flip(catalog.prepare({ agentId: "example-agent" })),
+            catalog.prepare({ agentId: INVINCIBLE_AGENT_ID }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(other.reason).not.toBe("runner_unavailable");
+        expect(mac.downloads()).toBe(before + 1);
+        expect(yield* catalog.inspect(settings())).toMatchObject({ status: "ready" });
+      }).pipe(Effect.provide(mac.layer()));
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "keeps that Node.js when the login shell's PATH arrives, and the user's before it",
+    () =>
+      Effect.gen(function* () {
+        const mac = yield* onMacWithoutNode;
+        yield* Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+          const start = (environment?: NodeJS.ProcessEnv) =>
+            catalog.resolve(settings(), "/workspace", environment).pipe(Effect.scoped);
+          yield* catalog.prepare({ agentId: INVINCIBLE_AGENT_ID });
+
+          // An agent holds the environment it was set up with; the desktop then replaces the server's.
+          const early = { ...mac.environment };
+          mac.environment.PATH = `/usr/local/some-tool:${early.PATH}`;
+          for (const environment of [undefined, early]) {
+            const { spawn } = yield* start(environment);
+            expect(spawn.command).toMatch(/\.nodejs\/.*\/bin\/node$/u);
+            expect(spawn.env?.PATH?.split(":")).toContain("/usr/local/some-tool");
+            expect(spawn.env?.PATH).toMatch(/\.nodejs\/[^:]*\/bin$/u);
+          }
+
+          // So does a registry agent's start: as far as npm, which the stand-in doesn't play for it.
+          const other = yield* Effect.flip(
+            catalog.resolve(settings({ agentId: "example-agent" }), "/workspace", early),
+          ).pipe(Effect.scoped);
+          expect(other.reason).not.toBe("runner_unavailable");
+
+          // Another version of it, as an update leaves, keeps agents ready; the next start gets the current one.
+          const { version } = ManagedNode.defaultValue();
+          const versions = yield* nodeFolder;
+          yield* fileSystem.rename(path.join(versions, version), path.join(versions, "1.0.0"));
+          for (const agentId of [INVINCIBLE_AGENT_ID, "example-agent"])
+            expect(yield* catalog.inspect(settings({ agentId }))).toMatchObject({
+              status: "ready",
+            });
+          expect((yield* start()).spawn.command).toContain(version);
+          expect(mac.downloads()).toBe(2);
+
+          // Its Node.js gone, the next start gets it again.
+          yield* fileSystem.remove(yield* nodeFolder, { recursive: true });
+          expect(yield* catalog.inspect(settings())).toMatchObject({ status: "missing_runner" });
+          expect((yield* start()).spawn.command).toMatch(/\.nodejs\//u);
+          expect(mac.downloads()).toBe(3);
+
+          // The user's own, on the PATH that arrives, is used by an agent set up before it.
+          mac.environment.PATH = mac.toolchain.environment.PATH;
+          expect((yield* start(early)).spawn.command).not.toMatch(/\.nodejs\//u);
+          yield* fileSystem.remove(yield* nodeFolder, { recursive: true });
+          expect(yield* catalog.inspect(settings(), early)).toMatchObject({ status: "ready" });
+          yield* start(early);
+          expect(mac.downloads()).toBe(3);
+        }).pipe(Effect.provide(mac.layer()));
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("is listed first at its pinned version, also while the registry is down", () =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain();
@@ -439,38 +608,21 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("asks for a model, and for npm while the server has none to build it with", () =>
+  it.effect("is installed before its model is chosen, but asks for npm to build it with", () =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain();
-      const serverWithoutNpm = { ...toolchain.environment, PATH: toolchain.nodeOnly };
-      yield* Effect.gen(function* () {
-        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
-        const unconfigured = yield* Effect.flip(catalog.inspect(settings()));
-        expect(unconfigured.reason).toBe("agent_not_configured");
-        // The variables Invincible-Agent reads (0.2.0 to 0.7.0): its model, and one key per kind of endpoint.
-        for (const variable of [
-          "INVINCIBLE_AGENT_MODEL",
-          "DEEPSEEK_API_KEY",
-          "ANTHROPIC_API_KEY",
-          "GEMINI_API_KEY",
-          "INVINCIBLE_AGENT_API_KEY",
-          "INVINCIBLE_AGENT_BASE_URL",
-        ]) {
-          expect(unconfigured.detail).toContain(variable);
-        }
-        const unstarted = yield* Effect.flip(
-          catalog.resolve(settings(), "/workspace").pipe(Effect.scoped),
-        );
-        expect(unstarted.reason).toBe("agent_not_configured");
-
-        const configured = { ...serverWithoutNpm, INVINCIBLE_AGENT_MODEL: "m" };
-        expect(yield* catalog.inspect(settings(), configured)).toMatchObject({
-          status: "missing_runner",
-          agentId: INVINCIBLE_AGENT_ID,
-          runner: "npm",
-        });
-        expect(yield* toolchain.npmCalls).toHaveLength(0);
-      }).pipe(Effect.provide(catalogLayer(serverWithoutNpm)));
+      const inspect = (environment: NodeJS.ProcessEnv) =>
+        Effect.gen(function* () {
+          const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+          return yield* catalog.inspect(settings());
+        }).pipe(Effect.provide(catalogLayer(environment)));
+      expect(yield* inspect(toolchain.environment)).toMatchObject({ status: "ready" });
+      expect(yield* inspect({ ...toolchain.environment, PATH: toolchain.nodeOnly })).toMatchObject({
+        status: "missing_runner",
+        agentId: INVINCIBLE_AGENT_ID,
+        runner: "npm",
+      });
+      expect(yield* toolchain.npmCalls).toHaveLength(0);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

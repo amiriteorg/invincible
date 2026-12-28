@@ -233,12 +233,16 @@ it.effect("reads a thread's turns through the server, and says so when it can't"
             threadId === "thread-1"
               ? Effect.succeed({
                   providerTurns: [turn({ model: "priced", turnTokenUsage: used(2, 1) })],
+                  providerThreads: [{ id: "provider-thread", providerInstanceId: "an-agent" }],
                 } as never)
               : Effect.fail(new Error("no such thread") as never),
         }),
         Layer.mock(UsageService.UsageService)({
-          priceTokens: ({ model, totals }) =>
-            Effect.succeed(model === "priced" ? totals.uncachedInputTokens : null),
+          // Asked for the agent that ran the turn, whose price may be its own.
+          priceTokens: ({ model, totals, instanceId }) =>
+            Effect.succeed(
+              model === "priced" && instanceId === "an-agent" ? totals.uncachedInputTokens : null,
+            ),
         }),
         Layer.mock(EventSink.EventSinkV2)({}),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({}),

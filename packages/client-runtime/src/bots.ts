@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI copy stays English until its words join the catalogs (FORK.md) */
 import type { BotDeliver, BotRecord, BotRecordInput, BotSpentDay } from "@t3tools/contracts/bots";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 const BOT_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const BOT_BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
@@ -89,6 +90,23 @@ export function botProviderSupport(
     reason: null,
     note: 'This agent does not enforce a per-task dollar cap, so tasks run with "taskUsd": "none" under the 2-hour timeout and the daily cap.',
   };
+}
+
+/** The agent a new bot starts on: one that can work now, then one that holds a task's cap. */
+export function firstBotProvider<
+  Provider extends Pick<
+    ServerProvider,
+    "driver" | "instanceId" | "displayName" | "enabled" | "installed" | "auth"
+  >,
+>(providers: ReadonlyArray<Provider>, options?: BotProviderSupportOptions): Provider | undefined {
+  const supported = providers.filter(
+    (provider) => provider.enabled && botProviderSupport(provider, options).supported,
+  );
+  const ready = supported.filter(
+    ({ installed, auth }) => installed && auth.status !== "unauthenticated",
+  );
+  const from = ready.length > 0 ? ready : supported;
+  return from.find((provider) => botProviderSupport(provider, options).holdsCeiling) ?? from[0];
 }
 
 export interface BotFormDraft {

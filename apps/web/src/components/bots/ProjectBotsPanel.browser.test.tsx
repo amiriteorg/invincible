@@ -155,6 +155,10 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       configValueAtom: (() => state.configAtom) as never,
       botsList: ((target: unknown) => target) as never,
+      updateSettings: {
+        __botCmd: "updateSettings",
+        permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
+      } as never,
       setBot: {
         __botCmd: "setBot",
         permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
@@ -442,6 +446,55 @@ describe("ProjectBotsPanel", () => {
     registry.set(configAtom, config("invincible-agent", "2.0.0"));
     await screen.getByRole("button", { name: "Add bot" }).hover();
     expect(state.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns on the workflows bots run on, only where the server has bots and this session may", async () => {
+    const off = { ...populatedList, workflowsEnabled: false, room: null, bots: [] };
+    const show = () =>
+      render(
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={vi.fn()}
+        />,
+      );
+    await using _ = await desktop();
+    {
+      reset(off);
+      state.fail = "The server is busy.";
+      await using screen = await show();
+      const button = screen.getByRole("button", { name: "Turn on bots" });
+      await button.click();
+      await expect.element(screen.getByText("The server is busy.")).toBeVisible();
+      expect(state.refresh).not.toHaveBeenCalled();
+      state.fail = null;
+      await button.click();
+      await expect.poll(() => state.refresh.mock.calls.length).toBe(1);
+      expect(state.calls.at(-1)).toEqual({
+        kind: "updateSettings",
+        input: { patch: { workflowsEnabled: true } },
+      });
+    }
+    {
+      reset(off);
+      state.configAtom = Atom.make<unknown>({
+        providers: [],
+        settings: { providerInstances: {} },
+        managedPolicy: { organization: "Acme", lockedSettings: ["workflowsEnabled"] },
+      });
+      await using screen = await show();
+      await expect.element(screen.getByText(/which Acme manages/u)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Turn on bots" }).query()).toBeNull();
+    }
+    {
+      reset(null);
+      state.queryError = "Unknown request tag: bots.list";
+      await using screen = await show();
+      await expect.element(screen.getByText("This server doesn't support bots yet")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Turn on bots" }).query()).toBeNull();
+    }
   });
 
   it("refuses Codex and auto-uncaps Antigravity in Add bot, and preserves agent.options on Edit", async () => {

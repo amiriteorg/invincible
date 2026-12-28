@@ -40,7 +40,7 @@ import {
   canPickExternalProjectFavicon,
   ProjectFaviconPickerDialog,
 } from "./ProjectFaviconPickerDialog";
-import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
+import { botsMemberOf, useBotsEnvironmentIds } from "../bots/botsEnvironments";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
@@ -278,9 +278,7 @@ function ProjectDetail({
     group.memberProjects.find(
       (member) => environmentById.get(member.environmentId)?.serverConfig != null,
     ) ?? group.memberProjects[0]!;
-  const workflowEnvIds = useWorkflowEnvironmentIds();
-  const botsMember =
-    group.memberProjects.find((member) => workflowEnvIds.includes(member.environmentId)) ?? null;
+  const botsMember = botsMemberOf(group.memberProjects, useBotsEnvironmentIds());
   const removeProjectMembers = useRemoveProjectMembers();
   const projectNameEditedRef = useRef(false);
 

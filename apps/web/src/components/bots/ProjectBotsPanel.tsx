@@ -57,6 +57,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "..
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { BotFormDialog } from "./BotFormDialog";
+import { BotsOff } from "./BotsOff";
 import { roomPostWarningCopy, validateBotRoomMessage } from "@t3tools/client-runtime/bot-room";
 
 const DELIVER_LABELS: Readonly<Record<BotRecord["deliver"], string>> = {
@@ -647,18 +648,7 @@ export function ProjectBotsPanel({
         ) : null}
 
         {data !== null && !data.workflowsEnabled ? (
-          <Alert variant="warning">
-            <AlertTitle>Workflows are turned off on this server</AlertTitle>
-            <AlertDescription>
-              <p>
-                Turn on Workflows in{" "}
-                <Link to="/settings/labs" className="underline underline-offset-2">
-                  Settings → Labs
-                </Link>{" "}
-                to configure and run bots.
-              </p>
-            </AlertDescription>
-          </Alert>
+          <BotsOff environmentId={environmentId} onTurnedOn={() => query.refresh()} />
         ) : null}
 
         {data !== null &&
@@ -668,9 +658,9 @@ export function ProjectBotsPanel({
             <AlertTitle>Bot workflows are not loaded yet</AlertTitle>
             <AlertDescription>
               <p>
-                Copy <code className="font-mono">bot.ts</code> and{" "}
-                <code className="font-mono">lib/</code> into this server&apos;s workflows directory
-                so room messages can run bots.
+                The server adds them by itself, which can take a moment after bots are turned on. If
+                this stays, copy <code className="font-mono">bot.ts</code> and{" "}
+                <code className="font-mono">lib/</code> into its workflows directory.
               </p>
             </AlertDescription>
             <AlertAction>
@@ -681,7 +671,7 @@ export function ProjectBotsPanel({
           </Alert>
         ) : null}
 
-        {data !== null ? (
+        {data?.workflowsEnabled ? (
           <>
             <section className="rounded-xl border bg-card p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">

@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure usage summary builder.
 import * as NodeCrypto from "node:crypto";
+import { agentPriceOf } from "@t3tools/contracts/agentPrice";
 import {
   defaultInstanceIdForDriver,
   ProviderInstanceId,
@@ -350,10 +351,14 @@ export class UsageService extends Context.Service<
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
     readonly readRates: Effect.Effect<RateTable | null>;
-    /** Tokens priced by their model, as this page prices a transcript's; null where no rate is known. */
+    /**
+     * Tokens priced by their model, as this page prices a transcript's; null where no rate is known.
+     * The agent that used them may have been given a price of its own (`agentPriceOf`).
+     */
     readonly priceTokens: (input: {
       readonly model: string;
       readonly totals: UsageTokenTotals;
+      readonly instanceId?: ProviderInstanceId | undefined;
     }) => Effect.Effect<number | null>;
   }
 >()("t3/usage/UsageService") {}
@@ -779,16 +784,22 @@ export const make = Effect.gen(function* () {
   const priceTokens = Effect.fn("UsageService.priceTokens")(function* (input: {
     readonly model: string;
     readonly totals: UsageTokenTotals;
+    readonly instanceId?: ProviderInstanceId | undefined;
   }) {
     yield* ensureRates(false);
     yield* refreshForUnlistedModels(new Set([input.model]));
     // Without the settings, an override can't be told from the table: no price rather than a wrong one.
     const settings = yield* Effect.option(settingsService.getSettings);
     if (Option.isNone(settings)) return null;
+    const { providerInstances, usagePriceOverrides } = settings.value;
+    const own =
+      input.instanceId === undefined ? null : agentPriceOf(providerInstances[input.instanceId]);
     const priced = priceUsageWithCacheSavings(
       rates,
       { model: input.model, totals: input.totals, speed: "standard", reportedCostUsd: null },
-      createOverrideRateTable(settings.value.usagePriceOverrides),
+      createOverrideRateTable(
+        own === null ? usagePriceOverrides : { ...usagePriceOverrides, [input.model]: own },
+      ),
     );
     return priced.costSource === "unpriced" ? null : priced.costUsd;
   });

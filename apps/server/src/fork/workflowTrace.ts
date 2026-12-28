@@ -14,6 +14,8 @@ import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
 import * as ServerConfig from "../config.ts";
 
+/** When what a line tells of ended, in milliseconds. A trace written before lines had it has none. */
+const at = Schema.optional(Schema.Int);
 export const TraceLine = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("run"), workflow: Schema.String, payload: Schema.Json }),
   Schema.Struct({
@@ -21,9 +23,10 @@ export const TraceLine = Schema.Union([
     name: Schema.String,
     attempt: Schema.Number,
     exit: Schema.Json,
+    at,
   }),
   Schema.Struct({ kind: Schema.Literal("deferred"), name: Schema.String, exit: Schema.Json }),
-  Schema.Struct({ kind: Schema.Literal("end"), outcome: Schema.Json }),
+  Schema.Struct({ kind: Schema.Literal("end"), outcome: Schema.Json, at }),
   /** The trace reached its size cap: what follows in the run was not recorded. */
   Schema.Struct({ kind: Schema.Literal("cut") }),
 ]);
@@ -58,6 +61,16 @@ const fingerprint = (value: string) => {
   return `${value.length}:${hash >>> 0}`;
 };
 
+const keyOf = (line: TraceLine) =>
+  line.kind === "activity"
+    ? `a ${line.name} ${line.attempt}`
+    : line.kind === "deferred"
+      ? `d ${line.name}`
+      : line.kind;
+/** The same for two lines that differ only in when they were written. */
+const printOf = (line: TraceLine) =>
+  Effect.map(encodeLine("at" in line ? { ...line, at: undefined } : line), fingerprint);
+
 export const makeTraces = Effect.fn("WorkflowTraces.make")(function* (
   dir: string,
   maxBytes = MAX_BYTES,
@@ -78,23 +91,28 @@ export const makeTraces = Effect.fn("WorkflowTraces.make")(function* (
   });
   const append = Effect.fn("WorkflowTraces.append")(function* (runId: string, line: TraceLine) {
     if (!RUN_ID.test(runId)) return;
-    const body = yield* encodeLine(line);
-    const key =
-      line.kind === "activity"
-        ? `a ${line.name} ${line.attempt}`
-        : line.kind === "deferred"
-          ? `d ${line.name}`
-          : line.kind;
+    const file = path.join(dir, `${runId}.jsonl`);
+    const key = keyOf(line);
     let seen = written.get(runId);
     if (seen === undefined) {
       seen = new Map();
+      // Written before a restart: a second line would say the step ended when the server came back.
+      const before = yield* Effect.orElseSucceed(fs.readFileString(file), () => "");
+      for (const raw of before.split("\n")) {
+        const old = yield* Effect.option(decodeLine(raw));
+        if (Option.isSome(old)) seen.set(keyOf(old.value), yield* printOf(old.value));
+      }
+      // The line it was writing as it stopped is cut short, and the next one must not go on from it.
+      if (before !== "" && !before.endsWith("\n"))
+        yield* fs.writeFileString(file, "\n", { flag: "a" });
       written.set(runId, seen);
       if (written.size > 500) written.delete(written.keys().next().value!);
     }
-    const print = fingerprint(body);
+    const print = yield* printOf(line);
     if (seen.get(key) === print) return;
     seen.set(key, print);
-    const file = path.join(dir, `${runId}.jsonl`);
+    const ends = line.kind === "activity" || line.kind === "end";
+    const body = yield* encodeLine(ends ? { ...line, at: yield* Clock.currentTimeMillis } : line);
     const size = Option.map(yield* Effect.option(fs.stat(file)), (info) => Number(info.size));
     const fresh = Option.isNone(size);
     if (Option.getOrElse(size, () => 0) + body.length > maxBytes) {
