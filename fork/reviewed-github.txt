@@ -5,6 +5,7 @@
 # file's id as it is now (`git ls-tree HEAD -- <path>` gives the id it had when last committed). Listed as main had them, 6 Dec 2026.
 # The 20 that upstream 7742143d41dc changed were read by an agent, not a person: the owner handed it that review on 27 Dec 2026.
 # So were the 5 that upstream 439b04954c61 changed: the owner handed it that review on 28 Dec 2026.
+# And the 6 that upstream 11a020f46109 changed: the owner handed it that review on 29 Dec 2026.
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
@@ -50,7 +51,7 @@ ee3e0e529b9d3582d51d666e22a922e4fc2c03bc  .github/scripts/thread-transfer-report
 b11731e54e8f7e118828cb6b9e37e32a62033e8a  .github/triage/PLAYBOOK.md
 a4fe7cb3e88e089adac0b5a25f476fd4c2cd6edc  .github/workflows/agent-context-budget.yml
 da1209ad3eb3fcfe76f559d6be0e58c4a688bbfa  .github/workflows/alchemi.yml
-705c6ef5938fdc351402a702f237ef47194bf27f  .github/workflows/ci.yml
+1625377d9767894b378be9a7f5fd0b9915f5d947  .github/workflows/ci.yml
 6acf74a7f97e059beecfc1e2633507aafc1761e1  .github/workflows/deploy-relay.yml
 27ac323a49c2398b01f0431d21c64a001681a96f  .github/workflows/deploy-status.yml
 88f96079b89797a2ae6e3bea321626f3936eeb50  .github/workflows/desktop-macos-preview-publish.yml
@@ -61,14 +62,14 @@ d18401faef5f816659ca9d25d86799d00fed2e5d  .github/workflows/fork.yml
 8e028821a685fd3756769e994722b75e0c02f602  .github/workflows/mobile-android-apk.yml
 8ec78d3ce51cf496f0a0818ec2ed724050dee47f  .github/workflows/mobile-dev-client.yml
 289dfdd7788b57ab553b2b9ae88fa66830ca4e10  .github/workflows/mobile-eas-preview-build.yml
-c65ddc10b39b30a599cce335bc2eda060e0d6e89  .github/workflows/mobile-eas-preview-fork.yml
-b29b933730b026704e49db8b249205d72e622215  .github/workflows/mobile-eas-preview.yml
+c408421962cdd0032639c2cdd4509576b79b17f9  .github/workflows/mobile-eas-preview-fork.yml
+b0e4646f224ff9593ff06a61d1967531a96dd53a  .github/workflows/mobile-eas-preview.yml
 766b9cb7c4c5d569e171853aece2f2c210afd863  .github/workflows/mobile-eas-production-build.yml
-d367784333ca372750ed2d21da1763938b85c226  .github/workflows/mobile-eas-production.yml
-dc257a7383411f56251feb7dc6870b31c7fc1f68  .github/workflows/mobile-fingerprint-check.yml
+e4f25ef187813d085eac10c4a620b40c42d019a1  .github/workflows/mobile-eas-production.yml
+7414851c887e589a3dd7090869e09fddb291c5fd  .github/workflows/mobile-fingerprint-check.yml
 d8aa3738158e29eb3bb2d400c1ef4a50975b223f  .github/workflows/mobile-fingerprint-label.yml
 cc6940b352c0d4849d61677fe02bdc5007d67909  .github/workflows/mobile-nitro-cd.yml
-d1d012ad9dd50b8348d1270709b165bed9868a9c  .github/workflows/mobile-showcase-screenshots.yml
+568a5c5bc9f9a9c6f9ff31cf2e4a354780ee3dc6  .github/workflows/mobile-showcase-screenshots.yml
 3a0fbe591a93f487719fe18356454d554fbf16bf  .github/workflows/pr-limits.yml
 b0589c4015c82558e27b6e284bd4bbb1bdfc798c  .github/workflows/pr-size.yml
 c8b067e7637dd1323a9ebcd43ec717fc18f749aa  .github/workflows/pr-vouch.yml
