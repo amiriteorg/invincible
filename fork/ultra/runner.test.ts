@@ -609,13 +609,41 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   // and the stall reporter, which run's own --reporter flags would otherwise drop.
   NodeAssert.match(
     tests,
-    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS" \$stall$/m,
+    /^run web apps\/web "\$VP" run --no-cache test --maxWorkers="\$WEB_WORKERS" \$stall$/m,
   );
   NodeAssert.match(
     tests,
     /^stall=; \[ -f apps\/web\/test\/stalledTestReporter\.ts \] && stall=--reporter=\.\/test\/stalledTestReporter\.ts$/m,
   );
   NodeAssert.match(tests, /\bWEB_WORKERS=\$\{TESTS_WEB_WORKERS:-4\}/);
+});
+
+// Upstream moved its tests' commands out of the package.json files, and the gate, which read them there, found two
+// workspaces of forty. Read from the folders: a gate's own has no git.
+NodeTest.test("the gate runs the tests of every workspace that has some", () => {
+  const root = NodePath.join(ULTRA_DIR, "../..");
+  const tests = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "tests.sh"), "utf8");
+  const list = /^VP=.*\nlist_workspaces\(\) \{\n[\s\S]*?\n\}\n/m.exec(tests)?.[0];
+  NodeAssert.ok(list, "tests.sh defines VP and list_workspaces");
+  const listed = NodeChildProcess.execFileSync("bash", ["-c", `${list}list_workspaces`], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, CHECKOUT: root },
+  }).split("\n");
+  const tested = NodeFS.globSync("{*,{apps,infra,packages}/*}/package.json", { cwd: root })
+    .map((file) => NodePath.dirname(file))
+    .filter(
+      (folder) =>
+        NodeFS.globSync("**/*.test.{ts,tsx}", {
+          cwd: NodePath.join(root, folder),
+          exclude: (name) => NodePath.basename(name) === "node_modules",
+        }).length > 0,
+    );
+  NodeAssert.ok(tested.length > 20, `${tested.length} workspaces have tests`);
+  NodeAssert.deepEqual(
+    tested.filter((folder) => ![...listed, "apps/server", "apps/web"].includes(folder)),
+    [],
+  );
 });
 
 // The zone's Node, pinned at the start and first on the PATH: its link switched while the gate runs (setup.sh) changes

@@ -3,7 +3,7 @@
 # and the fork's own tests, on a checkout fork/ultra/build.sh installed. As invbuild, or as invci (Ultra's CI runner, whose
 # gate job runs it: .github/workflows/ultra.yml). Each suite writes <out>/<suite>.log, .json
 # (Vitest's report) and .exit:
-#   pkg-<name>  each workspace with a test script but the server, the web and the root (CI's "Test" job), four at a time
+#   pkg-<name>  each workspace with a test task but the server, the web and the root (CI's "Test" job), four at a time
 #   web         the web's unit and browser projects (CI's "Test Web")
 #   server<n>   the server in shards (CI's "Test Server"): its files run one at a time, so the shards run side by side
 #   types       every workspace's typecheck (CI's "Typecheck")
@@ -98,25 +98,19 @@ run() { # <suite> <folder> <command...>: Vitest's report beside its log.
   code=$?; echo "$code" > "$OUT/$suite.exit"; end_suite "$suite"; echo "$suite exit $code"
 }
 
-# Every workspace with tests but those run on their own below, by its own test script (CI: vp run --parallel ... test).
-mapfile -t workspaces < <(node -e '
-  const fs = require("node:fs"), path = require("node:path");
-  const lines = fs.readFileSync("pnpm-workspace.yaml", "utf8").split("\n");
-  const globs = [];
-  for (const line of lines.slice(lines.indexOf("packages:") + 1)) {
-    const glob = /^  - (.+)$/.exec(line)?.[1];
-    if (glob === undefined) break;
-    globs.push(glob);
-  }
-  const dirs = globs.flatMap((g) => g.endsWith("/*") ? fs.readdirSync(g.slice(0, -2)).map((d) => path.join(g.slice(0, -2), d)) : [g]);
-  for (const dir of dirs.sort()) {
-    const file = path.join(dir, "package.json");
-    if (!fs.existsSync(file)) continue;
-    const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (pkg.scripts?.test && !["t3", "@t3tools/web", "@t3tools/monorepo"].includes(pkg.name)) console.log(dir);
-  }')
+# Every workspace with tests but those run on their own below, by its own test task (CI: vp run --parallel ... test). The
+# task runner lists them: upstream keeps a task in a package.json or in a vite.config.ts. It is run from here and not by
+# pnpm exec, which starts a process group of its own, one end_suite doesn't know.
+VP=$CHECKOUT/node_modules/.bin/vp
+list_workspaces() {
+  "$VP" run --json | node -e '
+    const { tasks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    const own = [".", "apps/server", "apps/web"];
+    for (const task of Object.values(tasks)) if (task.name === "test" && !own.includes(task.package)) console.log(task.package);' | sort
+}
+mapfile -t workspaces < <(list_workspaces)
 [ ${#workspaces[@]} -gt 20 ] || { echo "only ${#workspaces[@]} workspaces with tests listed" >&2; exit 1; }
-export -f run end_suite; export OUT NICE NET NET_SUITES TMPDIR LEAD
+export -f run end_suite; export OUT NICE NET NET_SUITES TMPDIR LEAD VP
 # What is to run, before anything does: fork/ultra/gate.sh wants `complete` to list the same suites, so a suite that died before
 # writing its exit (a shard killed, say) fails the gate instead of going unlisted. Whole or not at all: a write that fails
 # partway stops here, and only a list written to the end is put in place. (Not inside an `if`: there `set -e` is off.)
@@ -137,10 +131,10 @@ bash fork/ultra/quiet.sh 1200 | tee "$OUT/quiet.log"
 # run's --reporter flags replace the config's list, so the web stall reporter is named again here; upstream's own tree
 # (fork/sync-ultra.sh --baseline) has none.
 stall=; [ -f apps/web/test/stalledTestReporter.ts ] && stall=--reporter=./test/stalledTestReporter.ts
-run web apps/web pnpm run --silent test --maxWorkers="$WEB_WORKERS" $stall
+run web apps/web "$VP" run --no-cache test --maxWorkers="$WEB_WORKERS" $stall
 # Then the workspaces' tests and the server's shards side by side: one after the other they took 7.5 minutes on Ultra's 32
 # threads, the server's 4 shards 6 of them, while most of the machine sat idle (gate of 88f7494d4b, 3 Dec).
-printf '%s\n' "${workspaces[@]}" | xargs -P 4 -I{} bash -c 'run "pkg-$(echo {} | tr / -)" {} pnpm run --silent test' | sort &
+printf '%s\n' "${workspaces[@]}" | xargs -P 4 -I{} bash -c 'run "pkg-$(echo {} | tr / -)" {} "$VP" run --no-cache test' | sort &
 for n in $(seq 1 "$SHARDS"); do run "server$n" apps/server pnpm exec vp test run --shard="$n/$SHARDS" & done
 wait
 
