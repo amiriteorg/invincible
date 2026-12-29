@@ -2294,7 +2294,8 @@ export function createServerEnvironmentAtoms<R, E>(
       onSuccess: noteBotChange,
       concurrency: {
         mode: "singleFlight",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name, input.item]),
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.name, input.item, input.idempotencyKey]),
       },
     }),
     // Fork: the owner's memory (fork/workflows/BOTS.md, "The owner's memory"). Reading it is guarded as writing is

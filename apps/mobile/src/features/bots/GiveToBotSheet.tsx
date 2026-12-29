@@ -187,6 +187,7 @@ export function GiveToBotSheet({ route }: StaticScreenProps<GiveToBotParams>) {
                   separated={index > 0}
                   disabled={dayReached}
                   onPress={() => {
+                    if (name === bot?.name) return;
                     setChosen(name);
                     setPress(uuidv4());
                   }}

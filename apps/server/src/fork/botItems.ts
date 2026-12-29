@@ -79,7 +79,10 @@ export const itemOfPullRequest = (
 export const readBotItem = Effect.fn("fork.readBotItem")(function* (
   services: {
     readonly issues: Pick<IssueService.IssueService["Service"], "detail">;
-    readonly pullRequests: Pick<PullRequestService.PullRequestService["Service"], "detail">;
+    readonly pullRequests: Pick<
+      PullRequestService.PullRequestService["Service"],
+      "detail" | "withRoutingCredential"
+    >;
   },
   given: BotItemRef,
 ) {
@@ -92,7 +95,7 @@ export const readBotItem = Effect.fn("fork.readBotItem")(function* (
   }
   const { kind: _, ...ref } = given;
   const detail = yield* services.pullRequests
-    .detail(ref)
+    .withRoutingCredential(ref, services.pullRequests.detail(ref))
     .pipe(Effect.mapError(unread("pull request")));
   return itemOfPullRequest(ref, detail);
 });

@@ -16,9 +16,12 @@ import {
   MessageId,
   NodeId,
   type OrchestrationV2ServerCommand,
+  PositiveInt,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type PullRequestDetail,
+  PullRequestOperationError,
   RunId,
   RuntimeRequestId,
   type ServerProvider,
@@ -70,6 +73,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
 import * as BotChat from "./botChat.ts";
 import * as BotsService from "./BotsService.ts";
+import { readBotItem } from "../fork/botItems.ts";
 import * as BotMemory from "../fork/botMemory.ts";
 import * as KeeperlessRoomGuard from "./keeperlessRoomGuard.ts";
 
@@ -2128,6 +2132,48 @@ describe("BotsService", () => {
         assert.equal(error.message, Workflows.OFF);
       }).pipe(Effect.provide(off.fullLayer));
     }).pipe(Effect.scoped),
+  );
+
+  it.effect("a pull request is given as read by the account its page showed", () =>
+    Effect.gen(function* () {
+      const read: Array<string> = [];
+      const signedIn = "account-a";
+      const pullRequests = {
+        withRoutingCredential: (
+          input: { readonly expectedAccountId?: string | undefined },
+          operation: Effect.Effect<PullRequestDetail>,
+        ) =>
+          input.expectedAccountId === undefined || input.expectedAccountId === signedIn
+            ? operation
+            : Effect.fail(
+                new PullRequestOperationError({
+                  operation: "routeIdentity",
+                  detail: "another account is signed in",
+                }),
+              ),
+        detail: () =>
+          Effect.sync(() => {
+            read.push(signedIn);
+            return { title: "Fix setup", body: "", url: "u", author: null } as PullRequestDetail;
+          }),
+      } as unknown as Parameters<typeof readBotItem>[0]["pullRequests"];
+      const issues = {} as Parameters<typeof readBotItem>[0]["issues"];
+      const given = (expectedAccountId: string) =>
+        readBotItem(
+          { issues, pullRequests },
+          {
+            kind: "pullRequest",
+            projectId: ProjectId.make("proj-a"),
+            repository: "acme/web",
+            number: PositiveInt.make(7),
+            expectedAccountId,
+          },
+        );
+      assert.equal((yield* given("account-a")).item.name, "acme/web#7");
+      const error = yield* Effect.flip(given("account-b"));
+      assert.include(error.message, "The pull request can't be read:");
+      assert.deepEqual(read, ["account-a"]);
+    }),
   );
 
   it.effect(

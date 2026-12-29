@@ -1070,6 +1070,9 @@ const bot = workflow(
 
     // What the task saw, asked and answered goes to the owner's memory (BOTS.md, "The owner's memory"), scanned for
     // secrets there; its step keeps only keys and counts. A failure to record never fails the task.
+    // A given item's words come from outside any wall, so no walled bot recalls what they led to.
+    const sources =
+      own.tools === undefined || payload.item !== undefined ? [ANY_SERVER] : own.tools.mcp;
     const recorded = yield* step(
       "memory/record",
       { returns: Recorded },
@@ -1079,9 +1082,7 @@ const bot = workflow(
             name,
             project: own.project,
             run: run.id,
-            // An issue's words come from outside any wall, so no walled bot recalls what they led to.
-            sources:
-              own.tools === undefined || payload.item !== undefined ? [ANY_SERVER] : own.tools.mcp,
+            sources,
             text: payload.text,
             from: payload.from ?? null,
             answer: work.answer,
@@ -1098,6 +1099,7 @@ const bot = workflow(
             bot: name,
             project: normalizeProjectPath(own.project),
             run: run.id,
+            ...(payload.item === undefined ? {} : { sources }),
           },
         )
         .pipe(

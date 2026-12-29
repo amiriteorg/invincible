@@ -323,7 +323,7 @@ or `fact`) and the MCP servers it came from. Recording is on until the owner tur
   the answer (up to 4,000 characters) and what was delivered; and a `fact` item for each line the agent chose to
   `remember` that the bot's own memory takes; and a `seen` item for each of its latest 20 calls to an MCP server (see
   below), read in the same step from its thread, here or on the linked machine it ran on. Their sources are the bot's
-  wall, or `*` for an unwalled bot. The step journals only the keys kept and the counts, so the run's record holds none
+  wall, or `*` for an unwalled bot and for a task given an issue or pull request. The step journals only the keys kept and the counts, so the run's record holds none
   of the memory's text, and the report says "Remembered N items (k secrets removed)." A recording that fails says why
   and never fails the task; a read of what it saw that fails leaves the rest recorded, and the report says why.
 - **What a task saw** through MCP servers is read from its thread (`apps/server/src/fork/botSeen.ts`): a tool call
@@ -332,7 +332,7 @@ or `fact`) and the MCP servers it came from. Recording is on until the owner tur
   an agent's built-in ones. On a linked machine the calls are read through `t3_thread_read` (only its tool items'
   `type`, `text` and paging) and an unwalled task's servers through `t3_mcp_servers_read` (only their names), within
   30 seconds: both answer any linked caller already, so nothing new leaves the machine. Each becomes a `seen` item: the server and tool as a label, its arguments on one line (≤ 200 characters) and its
-  result (≤ 2,000), the task's latest 20. Its sources are the task's reach, its wall or `*`, never the name it was
+  result (≤ 2,000), the task's latest 20. Its sources are the task's, as above, never the name it was
   matched by: over-cautious (a github-only call by a bot walled to gmail and github is recalled only by a wall holding
   both), never leaky.
 - **Only Bots writes it:** `t3_workflow` refuses `store_set` and `store_delete` under `memory/`, as under `bots/` and
