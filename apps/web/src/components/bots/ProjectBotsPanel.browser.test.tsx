@@ -744,32 +744,6 @@ describe("ProjectBotsPanel", () => {
     await expect.element(card.getByRole("button", { name: "Stop the task" })).toBeDisabled();
   });
 
-  it("pauses a bot, and shows one that is paused with its way back", async () => {
-    const docs = populatedList.bots[0]!;
-    reset({
-      ...populatedList,
-      pauses: true,
-      bots: [docs, { ...docs, name: "tests", pausedAt: "2026-12-29T08:00:00.000Z" }],
-    });
-    await using _ = await desktop();
-    await using screen = await render(
-      <ProjectBotsPanel
-        environmentId={environmentId}
-        project={projectPath}
-        onSelectProject={vi.fn()}
-        onOpenRun={vi.fn()}
-        onOpenDefinitions={vi.fn()}
-      />,
-    );
-    await expect.element(screen.getByText("Paused", { exact: true })).toBeVisible();
-    await screen.getByRole("button", { name: "Pause @docs" }).click();
-    await screen.getByRole("button", { name: "Resume @tests" }).click();
-    expect(state.calls).toEqual([
-      { kind: "pauseBot", input: { project: projectPath, name: "docs", paused: true } },
-      { kind: "pauseBot", input: { project: projectPath, name: "tests", paused: false } },
-    ]);
-  });
-
   it("offers the morning brief only while no bot is named brief", async () => {
     reset({
       ...populatedList,

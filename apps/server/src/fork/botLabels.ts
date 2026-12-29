@@ -264,6 +264,8 @@ export const make = Effect.gen(function* () {
       ? readIssue(entry.row, bot.label)
       : readPullRequest(entry.row, bot.label);
     if (found === null || found === "stranger") return found;
+    // Paused while its issue was read: not noted, so the look after the pause takes it.
+    if ((yield* read(botPausedKey(bot.name))) !== undefined) return null;
     const { item, subject } = found;
     return yield* workflows.start(
       "bot",

@@ -470,7 +470,7 @@ export function isStaleBotSave(failure: unknown): boolean {
 }
 
 export function botsUnsupportedByServer(error: string): boolean {
-  return /Unknown request tag: bots\.list|RPC method bots\.list has no declared authorization scope/u.test(
+  return /Unknown request tag: bots\.(?:list|history)|RPC method bots\.(?:list|history) has no declared authorization scope/u.test(
     error,
   );
 }

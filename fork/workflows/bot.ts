@@ -574,7 +574,8 @@ const bot = workflow(
     if (!sameProject(own.project, payload.project)) {
       return yield* finish("refused", `@${name} belongs to another project`, { notes: [fromNote] });
     }
-    if (read.paused === true) {
+    // A label's look checked the pause itself and has noted the item as taken: stopping here would lose it.
+    if (read.paused === true && payload.item?.label === undefined) {
       return yield* finish("stopped", "it is paused: resume it, then send this again", {
         notes: [fromNote],
       });

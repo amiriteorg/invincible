@@ -360,7 +360,10 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
             return;
           }
           list.refresh();
-          close();
+          // Not back to the page of the bot that is gone.
+          if (navigation.getState()?.routes.at(-2)?.name === "Bot") {
+            navigation.dispatch(StackActions.pop(2));
+          } else close();
         });
       },
     });

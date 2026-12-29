@@ -345,6 +345,7 @@ export function BotPage({
           project={project}
           name={name}
           onClose={() => setEditing(false)}
+          onDeleted={onGone}
           onSaved={() => setEditing(false)}
         />
       ) : null}

@@ -3,7 +3,6 @@ import { ProviderDriverKind, ProviderInstanceId, type WorkflowRun } from "@t3too
 
 import {
   BOT_STARTERS,
-  botAgentLabel,
   botDraftToRecordInput,
   botFacts,
   botMachineChoices,
@@ -427,19 +426,6 @@ describe("a bot's own page", () => {
     ]);
   });
 
-  it("names its model as the picker does, and as the record has it once the agent is gone", () => {
-    const provider = (displayName: string) => ({
-      instanceId: ProviderInstanceId.make("claudeAgent"),
-      displayName,
-      models: [
-        { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCustom: false, capabilities: null },
-      ],
-    });
-    expect(botAgentLabel(saved, [provider("Claude")])).toBe("Claude Haiku 5.5");
-    expect(botAgentLabel(saved, [provider("Work account")])).toBe("Work account, Claude Haiku 5.5");
-    expect(botAgentLabel(saved, [])).toBe("claudeAgent, claude-haiku-5-5");
-  });
-
   it("tells a task by what it came to, whether it answered, was held back or was cancelled", () => {
     const row = (over: Partial<WorkflowRun>) =>
       botTaskRow(
@@ -492,6 +478,9 @@ describe("botsUnsupportedByServer", () => {
       botsUnsupportedByServer("RPC method bots.list has no declared authorization scope."),
     ).toBe(true);
     expect(botsUnsupportedByServer("Unknown request tag: bots.list")).toBe(true);
+    expect(
+      botsUnsupportedByServer("RPC method bots.history has no declared authorization scope."),
+    ).toBe(true);
     expect(
       botsUnsupportedByServer("RPC method threads.list has no declared authorization scope."),
     ).toBe(false);

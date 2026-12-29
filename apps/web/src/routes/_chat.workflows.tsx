@@ -36,9 +36,7 @@ export const Route = createFileRoute("/_chat/workflows")({
       ? { view: raw.view }
       : {}),
     ...(raw.view === "bots" && raw.add === true ? { add: true } : {}),
-    ...(raw.view === "bots" && typeof raw.bot === "string" && raw.bot.trim()
-      ? { bot: raw.bot }
-      : {}),
+    bot: raw.view === "bots" && typeof raw.bot === "string" && raw.bot.trim() ? raw.bot : undefined,
     ...(raw.view === "queue" && raw.detail === "run" ? { detail: "run" as const } : {}),
     ...(raw.definitions === true || raw.definitions === "true" ? { definitions: true } : {}),
     // Kept whole: a cut name or path would open, and save over, a different file or project.

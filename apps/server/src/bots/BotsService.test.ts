@@ -2271,11 +2271,14 @@ describe("BotsService", () => {
         yield* bots.pause({ ...here, paused: false });
         assert.deepEqual(yield* listed, { pauses: true, pausedAt: undefined });
         assert.equal(yield* shown, undefined);
-        yield* bots.give(given);
+        const once = { ...given, idempotencyKey: "press-1" };
+        const { runId } = yield* bots.give(once);
+        yield* bots.pause({ ...here, paused: true });
+        assert.equal((yield* bots.give(once)).runId, runId, "asked again, it is the same task");
+        yield* Effect.flip(bots.give({ ...given, idempotencyKey: "press-2" }));
         assert.lengthOf(startedWorkflows, 1);
 
         // One made again under the name isn't born paused.
-        yield* bots.pause({ ...here, paused: true });
         yield* bots.delete(here);
         yield* bots.set(helper(PROJECT_A, "Another one."));
         assert.deepEqual(yield* listed, { pauses: true, pausedAt: undefined });

@@ -1438,8 +1438,15 @@ const make = Effect.gen(function* () {
     ) {
       return yield* new BotsRequestError({ message: `This project has no bot @${name}.` });
     }
+    const idempotencyKey = `give/${name}/${item.url}/${input.idempotencyKey ?? (yield* nextUuid())}`;
     if ((yield* kvGet(botPausedKey(name))) !== undefined) {
-      return yield* new BotsRequestError({ message: `@${name} is paused: resume it first.` });
+      // One given before the pause, asked again: its run, as without the pause.
+      const [given] = yield* sql`
+        SELECT 1 FROM workflow_runs WHERE workflow = 'bot' AND idempotency_key = ${idempotencyKey}
+      `.pipe(Effect.orDie);
+      if (given === undefined) {
+        return yield* new BotsRequestError({ message: `@${name} is paused: resume it first.` });
+      }
     }
     const { runId } = yield* workflows
       .start(
@@ -1453,10 +1460,7 @@ const make = Effect.gen(function* () {
               : `${item.name}: ${note} (${item.url})`,
           item: { ...item, ...(note === undefined ? {} : { note }) },
         },
-        {
-          idempotencyKey: `give/${name}/${item.url}/${input.idempotencyKey ?? (yield* nextUuid())}`,
-          subject: input.subject,
-        },
+        { idempotencyKey, subject: input.subject },
       )
       .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.message })));
     return { runId };

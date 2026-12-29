@@ -650,6 +650,18 @@ describe("bot follow-up budget gate", () => {
         assert.equal(task.status, "stopped");
         assert.equal(task.reason, "it is paused: resume it, then send this again");
         assert.lengthOf(agentCalls, 0);
+        // Its label's look saw no pause and won't look at the item again, so this goes on.
+        const item = {
+          kind: "issue",
+          name: "acme/web#12",
+          url: "https://forge.invalid/acme/web/issues/12",
+          label: "docs-bot",
+          title: "Setup is out of date",
+          author: null,
+          body: "",
+        };
+        const labelled = { name: "docs", project, text: "acme/web#12", item };
+        assert.equal((yield* ended<Task>("bot", labelled, "l1")).status, "answered");
 
         yield* workflows.storeDelete("bots/docs/paused");
         const again = yield* ended<Task>("bot", { name: "docs", project, text: "go" }, "b2");

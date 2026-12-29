@@ -49,6 +49,8 @@ const setup = Effect.gen(function* () {
     connected: true,
     started: [] as Array<Started>,
     ended: new Set<string>(),
+    /** What happens while an issue is being read. */
+    whileReading: Effect.void as Effect.Effect<void>,
   };
   const urlOf = (kind: "issues" | "pull", item: Item) =>
     `https://forge.invalid/acme/web/${kind}/${item.number}`;
@@ -93,7 +95,7 @@ const setup = Effect.gen(function* () {
                       .map((item) => rowOf("issues", item)),
             }),
           detail: ({ key }: { readonly key: string }) =>
-            Effect.sync(() => {
+            Effect.map(world.whileReading, () => {
               const item = world.issues.find((issue) => String(issue.number) === key)!;
               return {
                 ...rowOf("issues", item),
@@ -206,17 +208,30 @@ it.layer(SqlitePersistence.layerMemory)("a bot's label", (it) => {
       const { world, look } = yield* setup;
       const sql = yield* SqlClient.SqlClient;
       yield* look;
-      yield* sql`
+      const pause = Effect.orDie(sql`
         INSERT INTO workflow_store (key, value_json, updated_at)
         VALUES (${BotLabels.botPausedKey("docs")}, ${JSON.stringify({ at: at(1) })}, ${at(1)})
-      `;
+      `);
+      const resume = sql`DELETE FROM workflow_store WHERE key = ${BotLabels.botPausedKey("docs")}`;
+      yield* pause;
       world.issues.push({ number: 12, labels: ["docs-bot"] });
       yield* look;
       yield* look;
       assert.deepEqual(taken(world), []);
-      yield* sql`DELETE FROM workflow_store WHERE key = ${BotLabels.botPausedKey("docs")}`;
+      yield* resume;
       yield* look;
       assert.deepEqual(taken(world), ["acme/web#12"]);
+
+      // Paused between the look finding it and starting it.
+      world.ended.add("run-1");
+      world.issues.push({ number: 13, labels: ["docs-bot"] });
+      world.whileReading = Effect.asVoid(pause);
+      yield* look;
+      assert.deepEqual(taken(world), ["acme/web#12"]);
+      world.whileReading = Effect.void;
+      yield* resume;
+      yield* look;
+      assert.deepEqual(taken(world), ["acme/web#12", "acme/web#13"]);
     }),
   );
 
