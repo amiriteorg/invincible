@@ -4,7 +4,7 @@ import { botHeldBack, botTitle } from "@t3tools/client-runtime/bot-sides";
 import {
   botAgentLabel,
   botFacts,
-  botSpendSummary,
+  botTodaySummary,
   botsUnsupportedByServer,
   botTaskRow,
   formatBotSpend,
@@ -241,7 +241,7 @@ export function BotPage({
     );
   }
 
-  const { record, problems, dayReached, spentToday } = item;
+  const { record, problems, dayReached } = item;
   const personal = data.personal === true;
   const paused = item.pausedAt !== undefined;
   const heldBack = botHeldBack({ paused, dayReached: dayReached !== null });
@@ -324,9 +324,14 @@ export function BotPage({
               {[
                 { label: "Agent", value: botAgentLabel(record, providers) },
                 ...botFacts(record, { personal }),
-                ...(personal
+                ...(personal && data.countsChats !== true
                   ? []
-                  : [{ label: "Today", value: botSpendSummary(spentToday, record.budget.dayUsd) }]),
+                  : [
+                      {
+                        label: "Today",
+                        value: botTodaySummary(item, { dayUsd: record.budget.dayUsd, personal }),
+                      },
+                    ]),
               ].map(({ label, value }) => (
                 <div key={label} className="contents">
                   <dt className="text-muted-foreground">{label}</dt>

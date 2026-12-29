@@ -19,24 +19,39 @@ export const BOT_HOME_KEY = "bots//home";
 
 const CHAT_KEY = /^bots\/([^/]+)\/chat$/u;
 
+const decodeAny = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const parseAny = (json: string | undefined) =>
+  json === undefined ? null : Option.getOrNull(decodeAny(json));
+
 const StoredChat = Schema.Struct({
   threadId: Schema.String,
   /** The agent it was last opened with: an edit to the bot's moves the chat to it, a pick made in the chat stays. */
   agent: Schema.String,
 });
 export type StoredChat = typeof StoredChat.Type;
-const decodeChat = Schema.decodeUnknownOption(Schema.fromJsonString(StoredChat));
+const decodeChat = Schema.decodeUnknownOption(StoredChat);
+/** A bot's chat from the store's value, parsed. */
+export const storedChat = (value: unknown): StoredChat | null =>
+  Option.getOrNull(decodeChat(value));
 export const parseBotChat = (json: string | undefined): StoredChat | null =>
-  json === undefined ? null : Option.getOrNull(decodeChat(json));
+  storedChat(parseAny(json));
 
 const StoredHome = Schema.Struct({ project: Schema.String });
 const decodeHome = Schema.decodeUnknownOption(Schema.fromJsonString(StoredHome));
 export const parseBotHome = (json: string | undefined): string | null =>
   json === undefined ? null : (Option.getOrNull(decodeHome(json))?.project ?? null);
 
-const decodeAny = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
-const parseAny = (json: string | undefined) =>
-  json === undefined ? null : Option.getOrNull(decodeAny(json));
+/** The bot whose chat a thread is, by the store: none for any other thread, and for a chat whose bot was deleted. */
+export const botOfChat = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, threadId: string) {
+  if (!threadId.startsWith(BOT_CHAT_THREAD_PREFIX)) return undefined;
+  const chats = yield* sql<{ readonly key: string; readonly value_json: string }>`
+    SELECT key, value_json FROM workflow_store
+    WHERE key >= 'bots/' AND key < 'bots0' AND key LIKE 'bots/%/chat'`;
+  return chats.flatMap((row) => {
+    const name = CHAT_KEY.exec(row.key)?.[1];
+    return name !== undefined && parseBotChat(row.value_json)?.threadId === threadId ? [name] : [];
+  })[0];
+});
 
 /** What a bot's chat is told on each turn, before the project's memory. */
 function botChatInstructions(input: {
@@ -92,16 +107,8 @@ const make = Effect.gen(function* () {
   });
   return BotChatBrief.of({
     instructions: Effect.fn("BotChatBrief.instructions")(function* (threadId) {
-      if (!threadId.startsWith(BOT_CHAT_THREAD_PREFIX)) return undefined;
-      const chats = yield* sql<{ readonly key: string; readonly value_json: string }>`
-          SELECT key, value_json FROM workflow_store
-          WHERE key >= 'bots/' AND key < 'bots0' AND key LIKE 'bots/%/chat'`;
-      const name = chats.flatMap((row) =>
-        parseBotChat(row.value_json)?.threadId === threadId
-          ? [CHAT_KEY.exec(row.key)?.[1] ?? ""]
-          : [],
-      )[0];
-      if (name === undefined || name === "") return undefined;
+      const name = yield* botOfChat(sql, threadId);
+      if (name === undefined) return undefined;
       const { bot } = readBot(name, parseAny(yield* stored(`bots/${name}`)));
       if (bot === null) return undefined;
       return botChatInstructions({

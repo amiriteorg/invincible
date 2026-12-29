@@ -88,6 +88,7 @@ function BotCard({
   providers,
   canOperate,
   personal,
+  countsChats,
   stopping,
   pauses,
   onPause,
@@ -101,8 +102,10 @@ function BotCard({
   readonly item: BotListItem;
   /** Its own page. */
   readonly page: { readonly to: "/workflows"; readonly search: WorkflowsSearch };
-  /** One of the owner's own, which works in its chat alone: no branch, no room and no cap to show. */
+  /** One of the owner's own, which works in its chat alone: no branch, no room and no task to cap. */
   readonly personal: boolean;
+  /** Whether what its chat spends is in its day (`bots.list`). */
+  readonly countsChats: boolean;
   readonly openingChat: boolean;
   readonly onChat: (name: string) => void;
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -186,17 +189,15 @@ function BotCard({
                 {providerLabel(providers, record.agent.instanceId)} ·{" "}
                 <span className="font-mono">{record.agent.model}</span>
               </span>
-              {personal ? null : (
-                <>
-                  {taskCap ? <span>{taskCap}</span> : null}
-                  <span
-                    className={
-                      dayReached !== null ? "font-medium text-warning-foreground" : undefined
-                    }
-                  >
-                    Today: {botSpendSummary(spentToday, record.budget.dayUsd)}
-                  </span>
-                </>
+              {personal || !taskCap ? null : <span>{taskCap}</span>}
+              {personal && !countsChats ? null : (
+                <span
+                  className={
+                    dayReached !== null ? "font-medium text-warning-foreground" : undefined
+                  }
+                >
+                  Today: {botSpendSummary(spentToday, record.budget.dayUsd)}
+                </span>
               )}
             </div>
           ) : null}
@@ -964,6 +965,7 @@ export function ProjectBotsPanel({
                       providers={providers}
                       canOperate={canOperate}
                       personal={personal}
+                      countsChats={data.countsChats === true}
                       openingChat={chat.opening === `${environmentId}:${item.name}`}
                       onChat={(name) =>
                         void chat.open({ environmentId, project: selectedProject, name })
@@ -1018,6 +1020,7 @@ export function ProjectBotsPanel({
           environmentId={environmentId}
           project={selectedProject}
           personal={personal}
+          countsChats={data?.countsChats === true}
           providers={providers}
           ceilingInstanceIds={data?.ceilingInstanceIds}
           existing={editor.mode === "edit" ? editor.record : null}

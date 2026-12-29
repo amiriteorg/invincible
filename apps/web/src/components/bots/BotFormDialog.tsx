@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
+  botDayCapHint,
   botDraftToRecordInput,
   botMachineChoices,
   botPlacementForm,
@@ -127,6 +128,7 @@ export function BotFormDialog({
   environmentId,
   project,
   personal = false,
+  countsChats = false,
   providers,
   ceilingInstanceIds,
   existing,
@@ -141,6 +143,8 @@ export function BotFormDialog({
   readonly project: string;
   /** One of the owner's own bots, which has a chat and no room, repository or task caps to set. */
   readonly personal?: boolean;
+  /** Whether the server counts the bot's chat in its day's cap. */
+  readonly countsChats?: boolean;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly ceilingInstanceIds?: ReadonlyArray<string> | undefined;
   readonly existing: BotRecord | null;
@@ -274,6 +278,20 @@ export function BotFormDialog({
   const setPlacement = (patch: Partial<BotPlacementForm>) =>
     update({ placement: botPlacementFromForm({ ...placement, ...patch }) });
 
+  const dayCapHint = botDayCapHint({ personal, countsChats });
+  const dayCap =
+    dayCapHint === null ? null : (
+      <FormField id="bot-day-usd" label="Daily cap (USD)" hint={dayCapHint}>
+        <Input
+          id="bot-day-usd"
+          inputMode="decimal"
+          placeholder="5"
+          value={draft.dayUsd}
+          onChange={(event) => update({ dayUsd: event.target.value })}
+        />
+      </FormField>
+    );
+
   return (
     <Dialog
       open
@@ -300,7 +318,7 @@ export function BotFormDialog({
                 ? "Changes take effect with your next message."
                 : "Changes take effect on the next task this bot starts."
               : personal
-                ? "It gets a chat of its own, and works there with no daily cap. Nothing is saved until you press Save."
+                ? "It gets a chat of its own, and works there. Nothing is saved until you press Save."
                 : isBrief
                   ? "@brief reads what changed overnight and answers in the room. Nothing is saved until you press Save; then its 07:30 schedule opens for you to save too."
                   : template
@@ -477,7 +495,9 @@ export function BotFormDialog({
               />
             </FormField>
 
-            {personal ? null : (
+            {personal ? (
+              dayCap
+            ) : (
               <>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <FormField
@@ -525,19 +545,7 @@ export function BotFormDialog({
                     )}
                   </FormField>
 
-                  <FormField
-                    id="bot-day-usd"
-                    label="Daily cap (USD)"
-                    hint="It stops and asks you at this much a day (UTC)."
-                  >
-                    <Input
-                      id="bot-day-usd"
-                      inputMode="decimal"
-                      placeholder="5"
-                      value={draft.dayUsd}
-                      onChange={(event) => update({ dayUsd: event.target.value })}
-                    />
-                  </FormField>
+                  {dayCap}
                 </div>
 
                 <Collapsible open={showMore} onOpenChange={setShowMore}>

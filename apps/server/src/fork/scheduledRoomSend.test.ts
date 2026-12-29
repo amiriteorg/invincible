@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as BotsService from "../bots/BotsService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -30,7 +31,12 @@ const ROOM = ThreadId.make("bot-room:7d88b54f");
  * Runs a task bound to `threadId` once, with the orchestrator standing in as it answers a message into a keeper-less
  * room (its chokepoint, tested in BotsService.test.ts, refuses every turn start there), and reports what was sent where.
  */
-const runBoundTask = (threadId: ThreadId, rooms: Record<string, unknown>) =>
+const runBoundTask = (
+  threadId: ThreadId,
+  rooms: Record<string, unknown>,
+  /** Whether its time came, rather than a person pressing Run now; and why the thread's chat takes nothing, if it is one. */
+  { due = false, held = null }: { readonly due?: boolean; readonly held?: string | null } = {},
+) =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
     const botsSent = yield* Ref.make<
@@ -65,6 +71,8 @@ const runBoundTask = (threadId: ThreadId, rooms: Record<string, unknown>) =>
               ) as never,
             getThreadShell: () =>
               Effect.succeed({ projectId, archivedAt: null, deletedAt: null } as never),
+            // A run whose time came first looks for a copy of itself still queued.
+            getThreadRecords: () => Effect.succeed({ runs: [] } as never),
             getProjectThreadRecords: () =>
               Effect.succeed({ runs: [], messages: [], turnItems: [] } as never),
           }),
@@ -76,6 +84,7 @@ const runBoundTask = (threadId: ThreadId, rooms: Record<string, unknown>) =>
           ScheduledRoomSend.layer.pipe(
             Layer.provide(
               Layer.mock(BotsService.BotsService)({
+                heldInChat: () => Effect.succeed(held),
                 send: (input) =>
                   Ref.update(botsSent, (all) => [...all, input]).pipe(
                     Effect.as({ runId: "room-run-1", kind: "message" as const, posted: true }),
@@ -95,7 +104,7 @@ const runBoundTask = (threadId: ThreadId, rooms: Record<string, unknown>) =>
         title: "Morning docs check",
         prompt: "@docs check the README's setup steps",
         enabled: true,
-        schedule: { type: "interval", everyMs: 86_400_000 },
+        schedule: { type: "interval", everyMs: due ? 60_000 : 86_400_000 },
         projectId,
         threadId,
         threadMode: "continue",
@@ -107,7 +116,8 @@ const runBoundTask = (threadId: ThreadId, rooms: Record<string, unknown>) =>
         runtimeMode: "full-access",
         interactionMode: "default",
       });
-      yield* service.runNow({ id: task.id });
+      if (due) yield* TestClock.adjust("90 seconds");
+      else yield* service.runNow({ id: task.id });
       const settled = yield* service.subscribeList().pipe(
         Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
         Stream.filter(
@@ -165,4 +175,28 @@ it.effect(
       assert.deepStrictEqual(dispatched, []);
       assert.deepStrictEqual(botsSent, []);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a bot's chat at its day's cap takes no message whose time came, and says why", () =>
+  Effect.gen(function* () {
+    const chat = ThreadId.make("bot-chat:7d88b54f");
+    const held = "@brief has spent its day's cap.";
+    const { task, dispatched } = yield* runBoundTask(chat, {}, { due: true, held });
+    assert.equal(task?.lastRunStatus, "failed");
+    assert.equal(task?.lastRunError, held);
+    assert.isNotNull(task?.nextRunAt);
+    assert.deepStrictEqual(dispatched, []);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([
+  { name: "run by a person", held: "@brief has spent its day's cap.", due: false },
+  { name: "due under the cap", held: null, due: true },
+])("a bot's chat takes a schedule's message $name", ({ held, due }) =>
+  Effect.gen(function* () {
+    const chat = ThreadId.make("bot-chat:7d88b54f");
+    const { task, dispatched } = yield* runBoundTask(chat, {}, { due, held });
+    assert.equal(task?.lastRunStatus, "succeeded");
+    assert.deepStrictEqual(dispatched, [chat]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -61,6 +61,7 @@ export function BotEditor({
       environmentId={environmentId}
       project={project}
       personal={list.data.personal === true}
+      countsChats={list.data.countsChats === true}
       providers={providers}
       ceilingInstanceIds={list.data.ceilingInstanceIds}
       existing={opened?.record ?? null}

@@ -55,7 +55,11 @@ export interface WorkflowProviderInfo {
 export class WorkflowThreads extends Context.Service<
   WorkflowThreads,
   {
-    readonly usage: (threadId: string) => Effect.Effect<ThreadUsage, WorkflowThreadError>;
+    /** What the thread's turns used: all of them, or those that ended and began on `day`, a UTC date. */
+    readonly usage: (
+      threadId: string,
+      day?: string,
+    ) => Effect.Effect<ThreadUsage, WorkflowThreadError>;
     /** A linked machine's thread, asked there (`fork/peerThreadUsage.ts`); absent where none is asked. */
     readonly peerUsage?: (
       environment: string,
@@ -212,6 +216,20 @@ export const threadUsage = (
   );
 };
 
+/** The turns that began on a UTC day, without one still going: its tokens aren't all counted yet. */
+const onDay = <Records extends Pick<OrchestrationV2ThreadProjection, "providerTurns">>(
+  records: Records,
+  day: string,
+): Records => ({
+  ...records,
+  providerTurns: records.providerTurns.filter(
+    ({ startedAt, completedAt }) =>
+      startedAt !== null &&
+      completedAt !== null &&
+      DateTime.formatIso(startedAt).slice(0, 10) === day,
+  ),
+});
+
 export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const usage = yield* UsageService.UsageService;
@@ -223,7 +241,7 @@ export const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
 
   return WorkflowThreads.of({
-    usage: Effect.fn("WorkflowThreads.usage")(function* (threadId) {
+    usage: Effect.fn("WorkflowThreads.usage")(function* (threadId, day) {
       const records = yield* threads
         .getThreadRecords(ThreadId.make(threadId), USAGE_RECORDS)
         .pipe(
@@ -232,7 +250,7 @@ export const make = Effect.gen(function* () {
               new WorkflowThreadError({ reason: `The thread can't be read: ${error.message}` }),
           ),
         );
-      return yield* threadUsage(records, usage);
+      return yield* threadUsage(day === undefined ? records : onDay(records, day), usage);
     }),
     post: Effect.fn("WorkflowThreads.post")(function* (input) {
       if (input.key.trim() === "") {

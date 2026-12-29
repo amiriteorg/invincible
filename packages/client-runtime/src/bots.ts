@@ -347,6 +347,32 @@ export function botSpendSummary(spent: BotSpentDay | null, dayUsd: number): stri
   return `${spent === null ? "$0.00" : formatBotSpend(spent)} / ${formatBotUsd(dayUsd)}`;
 }
 
+/** What a bot spent today of its day's cap, and how much of that in its chat. One of the owner's own has nothing else. */
+export function botTodaySummary(
+  { spentToday, chatToday }: Pick<BotListItem, "spentToday" | "chatToday">,
+  { dayUsd, personal }: { readonly dayUsd: number; readonly personal: boolean },
+): string {
+  const day = botSpendSummary(spentToday, dayUsd);
+  if (chatToday === undefined || (chatToday.pricedUsd === 0 && !chatToday.unpriced)) return day;
+  return personal
+    ? `${formatBotSpend(chatToday)} / ${formatBotUsd(dayUsd)}`
+    : `${day}, with ${formatBotSpend(chatToday)} in its chat`;
+}
+
+/** What the daily cap's field says of it, on both forms. Null for no field: a server that leaves the chat out caps none. */
+export function botDayCapHint({
+  personal,
+  countsChats,
+}: {
+  readonly personal: boolean;
+  readonly countsChats: boolean;
+}): string | null {
+  if (!countsChats) return personal ? null : "It stops and asks you at this much a day (UTC).";
+  return personal
+    ? "At this much a day (UTC), its schedules wait until tomorrow. What you write always goes through."
+    : "Its tasks and its chat together. At this much a day (UTC), it asks you before the next task.";
+}
+
 /** The agent and model a bot works with, by the names their pickers use. */
 export function botAgentLabel(
   { agent: { instanceId, model } }: Pick<BotRecord, "agent">,

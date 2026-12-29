@@ -10,6 +10,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
@@ -29,7 +30,7 @@ import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { WorkflowHome } from "./WorkflowHome.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import { threads as threadsApi } from "./threadsApi.ts";
-import { normalizeProjectPath } from "../../../../fork/workflows/lib/bot.mjs";
+import { dayOf, normalizeProjectPath } from "../../../../fork/workflows/lib/bot.mjs";
 import * as BotMemory from "../fork/botMemory.ts";
 import * as BotSeen from "../fork/botSeen.ts";
 import { verifiedReport } from "../ownPush/OwnPush.ts";
@@ -320,7 +321,10 @@ const setup = Effect.fn("botForkTest.setup")(function* (
     Effect.succeed(providersByInstance.get(instanceId) ?? null);
 
   const fakeThreads = WorkflowThreads.of({
-    usage: (threadId) => Effect.succeed(usageByThread.get(threadId) ?? makeUsage(0.4)),
+    usage: (threadId, day) =>
+      Effect.succeed(
+        usageByThread.get(day === undefined ? threadId : `${threadId} on ${day}`) ?? makeUsage(0.4),
+      ),
     post: (input) =>
       Effect.sync(() => {
         threadPosts.push(input);
@@ -528,6 +532,68 @@ describe("bot follow-up budget gate", () => {
             ["work/0", "work/1"],
           );
           assert.equal(underCapSteps[0]!.threadId, underCapSteps[1]!.threadId);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "counts what its chat cost today: a task asks at the day's cap, or gets what is left",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, workSteps, setWorkHandler, runtime } = yield* setup(usageByThread);
+        setWorkHandler(() => ({
+          answer: "Checked.",
+          remember: [],
+          forget: [],
+          question: null,
+          handoff: null,
+        }));
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const today = dayOf(DateTime.toEpochMillis(yield* DateTime.now));
+          const task = (name: string, chatUsd: number) =>
+            Effect.gen(function* () {
+              yield* workflows.storeSet(`bots/${name}`, {
+                project,
+                agent: { instanceId: "claudeAgent", model: "claude-haiku-4-5", ceiling: true },
+                instructions: "Keep docs accurate.",
+                budget: { taskUsd: 1, dayUsd: 5 },
+              });
+              const spent = { pricedUsd: 3, unpriced: false, runs: ["before"] };
+              yield* workflows.storeSet(`bots/${name}/spent/${today}`, spent);
+              yield* workflows.storeSet(`bots/${name}/chat`, {
+                threadId: `chat-${name}`,
+                agent: "",
+              });
+              // All it ever cost is more than any day's.
+              usageByThread.set(`chat-${name}`, makeUsage(40));
+              usageByThread.set(
+                `chat-${name} on ${today}`,
+                makeUsage(chatUsd, { costUsd: null, unpricedTokens: 9 }),
+              );
+              return yield* workflows.start(
+                "bot",
+                { name, project, text: "check the setup" },
+                { idempotencyKey: name },
+              );
+            });
+
+          const over = yield* task("over", 2.5);
+          const asked = yield* workflows.waitFor(
+            over.runId,
+            (run) => run.endedAt !== null || (run.detail ?? "").includes("spend"),
+          );
+          assert.equal(asked.status, "waiting");
+          assert.deepEqual(workSteps, []);
+          yield* workflows.answer(over.runId, "spend", { choice: "stop" });
+          const stopped = yield* workflows.waitFor(over.runId, (run) => run.endedAt !== null);
+          assert.include(stopped.result, { status: "stopped", ceiling: null });
+
+          const under = yield* task("under", 1.5);
+          const ended = yield* workflows.waitFor(under.runId, (run) => run.endedAt !== null);
+          assert.include(ended.result, { status: "answered", ceiling: 0.5 });
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

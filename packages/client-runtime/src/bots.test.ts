@@ -4,6 +4,7 @@ import type { WorkflowRun } from "@t3tools/contracts/workflow";
 
 import {
   BOT_STARTERS,
+  botDayCapHint,
   botDraftToRecordInput,
   botFacts,
   botMachineChoices,
@@ -17,6 +18,7 @@ import {
   botStartersOf,
   botsUnsupportedByServer,
   botTaskRow,
+  botTodaySummary,
   briefServers,
   defaultRoomPrompt,
   draftFromBotRecord,
@@ -741,5 +743,33 @@ describe("the morning brief's template", () => {
       provider,
     );
     expect(off.ok && "notify" in off.record).toBe(false);
+  });
+});
+
+describe("a bot's day", () => {
+  const spentToday = { pricedUsd: 1.7, unpriced: false, runs: ["r1"] };
+  const inProject = { dayUsd: 5, personal: false };
+
+  it("names the chat's part of what was spent, where it had one", () => {
+    expect(botTodaySummary({ spentToday: null }, inProject)).toBe("$0.00 / $5.00");
+    const quiet = { spentToday, chatToday: { pricedUsd: 0, unpriced: false } };
+    expect(botTodaySummary(quiet, inProject)).toBe("$1.70 / $5.00");
+    const talked = { spentToday, chatToday: { pricedUsd: 0.2, unpriced: true } };
+    expect(botTodaySummary(talked, inProject)).toBe(
+      "$1.70 / $5.00, with $0.20 + unpriced in its chat",
+    );
+    // One of the owner's own does nothing but chat.
+    const own = {
+      spentToday: { pricedUsd: 0.2, unpriced: false, runs: [] },
+      chatToday: { pricedUsd: 0.2, unpriced: true },
+    };
+    expect(botTodaySummary(own, { dayUsd: 5, personal: true })).toBe("$0.20 + unpriced / $5.00");
+  });
+
+  it("offers one of the owner's own no cap on a server that would hold nothing at it", () => {
+    expect(botDayCapHint({ personal: true, countsChats: false })).toBeNull();
+    expect(botDayCapHint({ personal: true, countsChats: true })).toMatch(/schedule/);
+    expect(botDayCapHint({ personal: false, countsChats: false })).not.toMatch(/chat/);
+    expect(botDayCapHint({ personal: false, countsChats: true })).toMatch(/chat/);
   });
 });
