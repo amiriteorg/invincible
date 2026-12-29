@@ -27,6 +27,7 @@ import {
   handoffNote,
   handoffTargetProblem,
   itemNote,
+  itemTask,
   keeperBrief,
   keeperDriverProblem,
   MAX_HOPS,
@@ -378,7 +379,8 @@ const bot = workflow(
         : payload.item !== undefined
           ? itemNote(payload.item)
           : null;
-    yield* title(botTitle(name, payload.text, payload.from));
+    const task = payload.item === undefined ? payload.text : itemTask(payload.item);
+    yield* title(botTitle(name, task, payload.from));
     // The record, peers, and canonical project tag are read once in a step so replay never touches the filesystem.
     const read = yield* step(
       "record",
@@ -579,7 +581,7 @@ const bot = workflow(
       placement?.machine !== undefined && placement.machine !== "here" ? placement : null;
     if (elsewhere !== null) {
       placedNote = `Ran on ${elsewhere.label}: ${elsewhere.reason}.`;
-      yield* title(`${botTitle(name, payload.text, payload.from)} · on ${elsewhere.label}`);
+      yield* title(`${botTitle(name, task, payload.from)} · on ${elsewhere.label}`);
     }
 
     // The day's cap (BOTS.md, "Spend"): at or past it, or not known to be under it, the bot asks and waits.
@@ -595,7 +597,7 @@ const bot = workflow(
     if (reached !== null) {
       const answer = yield* ask("spend", {
         kind: "spend",
-        title: dayQuestion({ name, text: payload.text, reached }),
+        title: dayQuestion({ name, text: task, reached }),
         choices: ["go on", "stop"],
       });
       if (Option.isNone(answer) || answer.value.choice !== "go on") {
@@ -692,7 +694,7 @@ const bot = workflow(
       model: modelFor(own.agent, ceiling ?? undefined),
       ...(own.tools === undefined ? {} : { mcpServers: own.tools.mcp }),
       retry: false,
-      title: botTitle(name, payload.text, payload.from),
+      title: botTitle(name, task, payload.from),
       brief: openerBrief(name),
       timeout: "10 minutes",
     });
@@ -801,7 +803,7 @@ const bot = workflow(
         finalWork = turn.value;
         break;
       }
-      const prompt = questionAsk({ name, task: payload.text, question: pendingQuestion });
+      const prompt = questionAsk({ name, task, question: pendingQuestion });
       const reply = yield* ask(`ask/${round}`, {
         kind: "question",
         title: prompt.title,

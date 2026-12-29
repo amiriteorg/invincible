@@ -1,10 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
+import { botOfRun } from "@t3tools/client-runtime/bot-run-end";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { WorkflowRunsAboutInput } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 
 import { serverEnvironment } from "../../state/server";
+import { BotAvatar } from "../bots/BotAvatar";
 import { useWorkflowEnvironmentIds } from "./useWorkflowEnvironmentIds";
 import { WorkflowChip, WorkflowStateWord } from "./WorkflowRunFeed";
 
@@ -24,6 +26,7 @@ export function WorkflowRunsAbout({ item }: { readonly item: WorkflowRunsAboutIn
       <ul className="space-y-0.5">
         {rows.map(({ environmentId, node }) => {
           const question = node.questions[0];
+          const bot = botOfRun(node.run);
           return (
             <li key={`${environmentId}:${node.run.runId}`}>
               <Link
@@ -31,7 +34,11 @@ export function WorkflowRunsAbout({ item }: { readonly item: WorkflowRunsAboutIn
                 search={{ env: environmentId, run: node.run.runId }}
                 className="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset focus-visible:outline-none"
               >
-                <WorkflowChip name={node.run.workflow} />
+                {bot === null ? (
+                  <WorkflowChip name={node.run.workflow} />
+                ) : (
+                  <BotAvatar name={bot} size="xs" />
+                )}
                 <span className="min-w-0 flex-1 truncate text-foreground">{node.run.title}</span>
                 {question === undefined ? null : (
                   <span className="min-w-0 max-w-1/2 truncate text-muted-foreground">

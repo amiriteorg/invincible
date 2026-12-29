@@ -1499,6 +1499,17 @@ export function createServerEnvironmentAtoms<R, E>(
   const workflowRunsAbout = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:server:workflows:about",
     tag: WS_METHODS.workflowsAbout,
+    // Fork: and again as a listed run starts, ends or asks, since the item's own page can start one ("Give to a bot").
+    refreshTrigger: ({ environmentId }) => {
+      const snapshot = liveWorkflowSnapshot(environmentId);
+      return Atom.make((get) => {
+        const live = snapshot(get);
+        return JSON.stringify([
+          live?.runs.map(({ runId, status, title }) => [runId, status, title]),
+          live?.questions.map(({ runId, name }) => [runId, name]),
+        ]);
+      });
+    },
   });
   // Runs are keyed by the item, not a project, so any machine's automations may have touched it.
   const workflowRunsAboutEverywhere = Atom.family(

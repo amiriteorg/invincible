@@ -778,6 +778,11 @@ export function itemNote(item) {
   return `Given ${item.name} ${how} (${item.url}).`;
 }
 
+/** The task that is an item, on one line: its name, and what the owner adds. Its title is whoever's wrote it, so not here. */
+export function itemTask(item) {
+  return nonBlank(item.note) ? `${item.name}: ${item.note.trim()}` : item.name;
+}
+
 /** The task that is an item: the issue or pull request, whose words are whoever's wrote it, fenced as data. */
 function itemBlock(item) {
   const kind = ITEM_KIND[item.kind];

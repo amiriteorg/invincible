@@ -1482,7 +1482,11 @@ describe("bot owner's memory", () => {
             label: "docs-bot",
           });
           yield* workflows.storeSet(`rooms/${project}`, { threadId: "room-docs", keeper: false });
-          for (const given of [{ label: "docs-bot" }, { note: "Only the setup page." }, {}]) {
+          for (const [given, title] of [
+            [{ label: "docs-bot" }, "@docs: acme/web#12"],
+            [{ note: "Only the setup page." }, "@docs: acme/web#12: Only the setup page."],
+            [{}, "@docs: acme/web#12"],
+          ] as const) {
             const started = yield* workflows.start(
               "bot",
               {
@@ -1503,6 +1507,7 @@ describe("bot owner's memory", () => {
             );
             const end = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
             assert.equal((end.result as { readonly status: string }).status, "answered");
+            assert.equal(end.title, title);
           }
         }).pipe(Effect.provide(runtime));
 
