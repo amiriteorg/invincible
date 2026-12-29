@@ -20,10 +20,9 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { issueReference } from "../workflows/runReferences.ts";
-import { pullRequestReferenceOf } from "../workflows/WorkflowForge.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { prefixUpperBound, type ReferenceInput } from "../workflows/WorkflowStore.ts";
+import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
+import { itemOfIssue, itemOfPullRequest } from "./botItems.ts";
 
 const LOOK_EVERY = Duration.minutes(1);
 const PAGE = 100;
@@ -31,7 +30,6 @@ const PAGE = 100;
 const PAGES_AT_MOST = 10;
 /** Items read in one look: a label an issue template puts on everything costs no more than this a minute. */
 const READS_AT_MOST = 5;
-const BODY_CHARS = 16_000;
 
 export const botLabelKey = (name: string) => `bots/${name}/label`;
 const BOT_KEY = /^bots\/([^/]+)$/u;
@@ -240,19 +238,7 @@ export const make = Effect.gen(function* () {
       return null;
     }
     if (labelledByStranger(detail, label)) return "stranger" as const;
-    return {
-      item: {
-        kind: "issue",
-        name: detail.displayKey.startsWith("#")
-          ? `${detail.scope}${detail.displayKey}`
-          : detail.displayKey,
-        url: detail.url,
-        title: detail.title,
-        author: detail.author?.login ?? null,
-        body: detail.body,
-      },
-      subject: issueReference({ projectId, tracker, host, scope, key }, detail),
-    };
+    return itemOfIssue(row, detail);
   });
 
   const readPullRequest = Effect.fnUntraced(function* (row: PullRequestListEntry, label: string) {
@@ -261,17 +247,7 @@ export const make = Effect.gen(function* () {
     if (detail.state !== "open" || !detail.labels.some(({ name }) => same(name, label))) {
       return null;
     }
-    return {
-      item: {
-        kind: "pullRequest",
-        name: `${repository}#${number}`,
-        url: detail.url,
-        title: detail.title,
-        author: detail.author?.login ?? null,
-        body: detail.body,
-      },
-      subject: pullRequestReferenceOf({ projectId, host, repository, number }, detail),
-    };
+    return itemOfPullRequest(row, detail);
   });
 
   /** Start the bot on one item: its run, "stranger" when its label doesn't count, or null when it has moved on since. */
@@ -281,22 +257,18 @@ export const make = Effect.gen(function* () {
       : readPullRequest(entry.row, bot.label);
     if (found === null || found === "stranger") return found;
     const { item, subject } = found;
-    const body =
-      item.body.length > BODY_CHARS
-        ? `${item.body.slice(0, BODY_CHARS)}… (cut: the rest is at its address)`
-        : item.body;
     return yield* workflows.start(
       "bot",
       {
         name: bot.name,
         project: bot.project,
         text: `${item.name}, given by the label "${bot.label}": ${item.url}`,
-        item: { ...item, body, label: bot.label },
+        item: { ...item, label: bot.label },
       },
       // Once an item, whatever a crash before it's noted forgets.
       {
         idempotencyKey: `label/${bot.name}/${bot.label}/${item.url}`,
-        subject: subject satisfies ReferenceInput,
+        subject,
       },
     );
   });

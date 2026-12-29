@@ -7,6 +7,7 @@ import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { RunMark } from "../../fork/BotRunOutcome";
 import { cn } from "../../lib/cn";
 import { useServerConfigs } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -46,7 +47,9 @@ export function WorkflowRunsAbout(props: { readonly item: WorkflowRunsAboutInput
             }
             className="flex-row items-center gap-2 rounded-2xl bg-grouped-card p-3 active:opacity-70"
           >
-            <WorkflowChip name={node.run.workflow} />
+            <RunMark run={node.run}>
+              <WorkflowChip name={node.run.workflow} />
+            </RunMark>
             <View className="min-w-0 flex-1">
               <Text className="text-sm" numberOfLines={2}>
                 {node.run.title}

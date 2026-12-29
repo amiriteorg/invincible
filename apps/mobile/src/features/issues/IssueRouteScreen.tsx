@@ -50,6 +50,7 @@ import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { usePullToRefresh } from "../../state/use-pull-to-refresh";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import { useGiveToBotMenu } from "../bots/useGiveToBotMenu";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { PullRequestDescription } from "../pull-requests/PullRequestDescription";
@@ -596,6 +597,11 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
         ? CHAT_CONTENT_MAX_WIDTH
         : undefined;
   const url = issue?.url ?? params.url;
+  const giveToBot = useGiveToBotMenu(
+    params.environmentId,
+    { ...target.input, kind: "issue" },
+    issue?.displayKey ?? params.issueKey,
+  );
   return (
     <PullRequestMarkdownRepository
       params={{
@@ -616,6 +622,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
               title: gt`Issue actions`,
               icon: "ellipsis",
               items: [
+                ...giveToBot,
                 ...(access?.edit
                   ? [
                       {

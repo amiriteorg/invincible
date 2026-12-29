@@ -314,13 +314,14 @@ describe("Bots RPC contracts", () => {
     expect(ok(BotsMemorySetRecordingInput, { enabled: false })).toBe(true);
   });
 
-  it("registers all five bots RPCs in WsRpcGroup and guards write methods", () => {
+  it("registers the bots RPCs in WsRpcGroup and guards write methods", () => {
     for (const method of [
       WS_METHODS.botsList,
       WS_METHODS.botsSet,
       WS_METHODS.botsDelete,
       WS_METHODS.botsOpenRoom,
       WS_METHODS.botsSend,
+      WS_METHODS.botsGive,
     ]) {
       expect(WsRpcGroup.requests.has(method), method).toBe(true);
     }
@@ -329,6 +330,7 @@ describe("Bots RPC contracts", () => {
       WS_METHODS.botsDelete,
       WS_METHODS.botsOpenRoom,
       WS_METHODS.botsSend,
+      WS_METHODS.botsGive,
     ]) {
       expect(clientRpcRequiredScopes(writeMethod, {})).toEqual([AuthOrchestrationOperateScope]);
     }

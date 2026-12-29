@@ -255,6 +255,8 @@ export interface SeenRequest extends SeenIn {
   readonly bot: string;
   readonly project: string;
   readonly run: string;
+  /** What its items are marked as from, where that is wider than the servers it could reach (`wall`). */
+  readonly sources?: ReadonlyArray<string>;
 }
 
 type Recorded = Effect.Success<ReturnType<typeof BotMemory.record>>;
@@ -286,7 +288,7 @@ export const withSeen =
                 bot: seen.bot,
                 project: seen.project,
                 run: seen.run,
-                sources: one.sources,
+                sources: seen.sources ?? one.sources,
                 text: one.text,
               }))),
         ]).pipe(Effect.map((recorded) => ({ ...recorded, seen: found.length, unseen }))),

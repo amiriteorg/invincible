@@ -206,6 +206,7 @@ import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowThreads from "./workflows/WorkflowThreads.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as BotsService from "./bots/BotsService.ts";
+import { readBotItem } from "./fork/botItems.ts";
 import * as SkillInstaller from "./fork/skillInstaller.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
@@ -4198,6 +4199,10 @@ const layerWsRpc = (
           [WS_METHODS.botsOpenHome]: () => bots.openHome,
           [WS_METHODS.botsOverview]: () => bots.overview,
           [WS_METHODS.botsSend]: (input) => bots.send(input),
+          [WS_METHODS.botsGive]: ({ item, ...input }) =>
+            readBotItem({ issues, pullRequests }, item).pipe(
+              Effect.flatMap((read) => bots.give({ ...input, ...read, projectId: item.projectId })),
+            ),
           // Fork: the owner's memory (apps/server/src/fork/botMemory.ts).
           [WS_METHODS.botsMemoryList]: (input) => bots.memoryList(input),
           [WS_METHODS.botsMemoryUpdate]: (input) => bots.memoryUpdate(input),

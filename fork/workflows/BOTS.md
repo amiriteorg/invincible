@@ -323,7 +323,7 @@ or `fact`) and the MCP servers it came from. Recording is on until the owner tur
   the answer (up to 4,000 characters) and what was delivered; and a `fact` item for each line the agent chose to
   `remember` that the bot's own memory takes; and a `seen` item for each of its latest 20 calls to an MCP server (see
   below), read in the same step from its thread, here or on the linked machine it ran on. Their sources are the bot's
-  wall, or `*` for an unwalled bot. The step journals only the keys kept and the counts, so the run's record holds none
+  wall, or `*` for an unwalled bot and for a task given an issue or pull request. The step journals only the keys kept and the counts, so the run's record holds none
   of the memory's text, and the report says "Remembered N items (k secrets removed)." A recording that fails says why
   and never fails the task; a read of what it saw that fails leaves the rest recorded, and the report says why.
 - **What a task saw** through MCP servers is read from its thread (`apps/server/src/fork/botSeen.ts`): a tool call
@@ -332,7 +332,7 @@ or `fact`) and the MCP servers it came from. Recording is on until the owner tur
   an agent's built-in ones. On a linked machine the calls are read through `t3_thread_read` (only its tool items'
   `type`, `text` and paging) and an unwalled task's servers through `t3_mcp_servers_read` (only their names), within
   30 seconds: both answer any linked caller already, so nothing new leaves the machine. Each becomes a `seen` item: the server and tool as a label, its arguments on one line (≤ 200 characters) and its
-  result (≤ 2,000), the task's latest 20. Its sources are the task's reach, its wall or `*`, never the name it was
+  result (≤ 2,000), the task's latest 20. Its sources are the task's, as above, never the name it was
   matched by: over-cautious (a github-only call by a bot walled to gmail and github is recalled only by a wall holding
   both), never leaky.
 - **Only Bots writes it:** `t3_workflow` refuses `store_set` and `store_delete` under `memory/`, as under `bots/` and
@@ -488,6 +488,21 @@ nothing itself.
    morning brief, please", every day at 07:30 in the server's time zone, continuing the room's thread. That too waits
    for its own **Save**. With no room open yet, saving the bot opens it first.
 
+## Giving it an issue or pull request
+
+**Give to a bot** on an issue's or pull request's page, on web, desktop and phone, starts one task of a bot of that
+project on it, with a line of your own if you add one. The page then lists the run, and the bot reports in its room.
+
+- **The server reads the item.** The page names it, and the server reads its title and text from the host
+  (`apps/server/src/fork/botItems.ts`), so what the bot is told the item says is what the host says.
+- **Its words are data, yours aren't.** The item's are fenced in the brief as whoever wrote them, as a label's item's
+  are. What you add stands outside the fence, and the bot follows it as it does a message in the room.
+- **One task a press.** A press again after a lost answer is the same task. Closed and merged items can be given too.
+- **It waits for nothing.** Unlike a label's items, it starts beside the bot's other tasks. A bot whose day's cap is
+  reached can't be picked.
+
+A label does the same without you there: see the next section.
+
 ## A label that starts it
 
 With `label` set, the server looks once a minute (`apps/server/src/fork/botLabels.ts`) for open issues and pull requests
@@ -532,8 +547,8 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
 
 ## Limits
 
-- **A labelled item's text can still mislead a bot.** The fence and the brief say it is data; nothing else holds the agent
-  to that (see "Writes"). An author can also edit an issue or add comments after you label it: the brief has the text as
+- **A given item's text can still mislead a bot.** The fence and the brief say it is data; nothing else holds the agent
+  to that (see "Writes"). An author can also edit an issue or add comments after you label or give it: the brief has the text as
   first read, and the bot may read the rest itself. For a bot whose label goes on strangers' issues, name its `tools`, and
   read what it did before you merge it.
 - **A bot's chat has no spend cap.** The caps are a task's and a day's tasks'.

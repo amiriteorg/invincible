@@ -1,6 +1,8 @@
 import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IssueRef } from "./issue.ts";
+import { PullRequestRef } from "./pullRequest.ts";
 import { WorkflowRunStatus } from "./workflow.ts";
 
 const BOT_NAME_PATTERN = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
@@ -292,6 +294,7 @@ export const BotOverviewItem = Schema.Struct({
   agent: Schema.NullOr(BotAgent),
   /** The first sentence of its instructions, for a list to say what it is for. */
   about: Schema.String,
+  deliver: Schema.optional(BotDeliver),
   dayReached: Schema.Boolean,
   activeRuns: Schema.Array(BotActiveRun),
   chatThreadId: Schema.NullOr(Schema.String),
@@ -315,6 +318,8 @@ export type BotsOverviewInput = typeof BotsOverviewInput.Type;
 /** Every bot on the server by project, the personal one first; a project with neither bot nor room is left out. */
 export const BotsOverviewResult = Schema.Struct({
   workflowsEnabled: Schema.Boolean,
+  /** Whether `bots.give` is here. Absent from an older server. */
+  gives: Schema.optional(Schema.Boolean),
   projects: Schema.Array(BotOverviewProject),
 });
 export type BotsOverviewResult = typeof BotsOverviewResult.Type;
@@ -344,6 +349,27 @@ export const BotsSendResult = Schema.Struct({
   postError: Schema.optional(Schema.String),
 });
 export type BotsSendResult = typeof BotsSendResult.Type;
+
+/** An issue or pull request as its page names it. The server reads its words itself. */
+export const BotItemRef = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("issue"), ...IssueRef.fields }),
+  Schema.Struct({ kind: Schema.Literal("pullRequest"), ...PullRequestRef.fields }),
+]);
+export type BotItemRef = typeof BotItemRef.Type;
+
+export const BOT_NOTE_MAX_CHARS = 4_000;
+/** Starts one task of a bot on an issue or pull request of its project. */
+export const BotsGiveInput = Schema.Struct({
+  name: BotName,
+  item: BotItemRef,
+  /** What the owner adds for this item: their own words, followed as a message in the room is. */
+  note: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(BOT_NOTE_MAX_CHARS))),
+  idempotencyKey: Schema.optional(TrimmedNonEmptyString),
+});
+export type BotsGiveInput = typeof BotsGiveInput.Type;
+
+export const BotsGiveResult = Schema.Struct({ runId: Schema.String });
+export type BotsGiveResult = typeof BotsGiveResult.Type;
 
 /** An item of the owner's memory: what a bot saw (`seen`), a task (`task`), or a line it kept (`fact`). */
 export const BotMemoryItem = Schema.Struct({
