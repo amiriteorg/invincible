@@ -1,14 +1,15 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI copy stays English until its words join the catalogs (FORK.md) */
-import type {
-  BotDeliver,
-  BotListItem,
-  BotRecord,
-  BotRecordInput,
-  BotSpentDay,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ServerProvider,
-  WorkflowQuestion,
+import {
+  BOT_LABEL_MAX_CHARS,
+  type BotDeliver,
+  type BotListItem,
+  type BotRecord,
+  type BotRecordInput,
+  type BotSpentDay,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type WorkflowQuestion,
 } from "@t3tools/contracts";
 
 import { MORNING_BRIEF_INSTRUCTIONS, BRIEF_STARTER_NAME, type BotStarter } from "./botStarters.ts";
@@ -146,6 +147,8 @@ export interface BotFormDraft {
   readonly listen: boolean;
   /** Whether a posted answer pushes to the owner's phone (OwnPush, FORK.md "Push"). */
   readonly notify: boolean;
+  /** The label that starts it on an open issue or pull request; blank for none. */
+  readonly label: string;
   /** Preserves agent.options across edits while the agent and model selection stay unchanged. */
   readonly originalAgent?:
     | {
@@ -177,6 +180,7 @@ export function emptyBotDraft(initial: {
     dayUsd: "5",
     listen: true,
     notify: false,
+    label: "",
   };
 }
 
@@ -193,6 +197,7 @@ export function draftFromBotRecord(record: BotRecord): BotFormDraft {
     dayUsd: String(record.budget.dayUsd),
     listen: record.listen,
     notify: record.notify === true,
+    label: record.label ?? "",
     originalAgent: {
       instanceId: record.agent.instanceId,
       model: record.agent.model,
@@ -293,6 +298,10 @@ export function botDraftToRecordInput(
         "This bot opens pull requests on the machine it's pinned to, with that machine's accounts: turn on “Open pull requests from” that machine to say so, or pin it here.",
     };
   }
+  const label = draft.label.trim();
+  if (label.length > BOT_LABEL_MAX_CHARS) {
+    return { ok: false, error: `A label is up to ${BOT_LABEL_MAX_CHARS} characters.` };
+  }
   const preservedOptions =
     draft.originalAgent !== undefined &&
     draft.originalAgent.instanceId === instanceId &&
@@ -317,6 +326,7 @@ export function botDraftToRecordInput(
       budget: { taskUsd, dayUsd },
       listen: draft.listen,
       ...(draft.notify ? { notify: true } : {}),
+      ...(label === "" ? {} : { label }),
       ...(draft.tools !== undefined ? { tools: draft.tools } : {}),
       ...draft.placement,
     },

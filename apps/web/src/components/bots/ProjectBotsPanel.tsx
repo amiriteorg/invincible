@@ -142,6 +142,13 @@ function BotCard({
                       Notify
                     </Badge>
                   ) : null}
+                  {record.label ? (
+                    <Badge size="sm" variant="outline" className="max-w-full" title={record.label}>
+                      <span className="min-w-0 overflow-x-clip text-ellipsis">
+                        Label: {record.label}
+                      </span>
+                    </Badge>
+                  ) : null}
                 </>
               )
             ) : (
@@ -232,6 +239,9 @@ function BotCard({
             <li key={problem}>{problem}</li>
           ))}
         </ul>
+      ) : null}
+      {item.labelProblem ? (
+        <p className="mt-2 text-xs text-warning-foreground">{item.labelProblem}</p>
       ) : null}
 
       {activeRuns.length > 0 ? (
@@ -914,7 +924,7 @@ export function ProjectBotsPanel({
                   </Empty>
                 </div>
               ) : (
-                <div className="grid gap-3">
+                <div className="grid grid-cols-1 gap-3">
                   {data.bots.map((item) => (
                     <BotCard
                       key={item.name}

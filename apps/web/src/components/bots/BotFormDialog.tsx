@@ -646,6 +646,19 @@ export function BotFormDialog({
                         </div>
                       ) : null}
 
+                      <FormField
+                        id="bot-label"
+                        label="Start on label"
+                        hint="The bot takes each open issue or pull request this label is put on from now on. Use one no issue template or automation adds."
+                      >
+                        <Input
+                          id="bot-label"
+                          placeholder="None"
+                          value={draft.label}
+                          onChange={(event) => update({ label: event.target.value })}
+                        />
+                      </FormField>
+
                       <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                         <div className="min-w-0">
                           <Label htmlFor="bot-listen">Listen to room</Label>

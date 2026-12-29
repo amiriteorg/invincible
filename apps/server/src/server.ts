@@ -148,6 +148,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as SkillInstaller from "./fork/skillInstaller.ts";
 import * as ProjectMemory from "./fork/projectMemory.ts";
+import * as BotLabels from "./fork/botLabels.ts";
 import * as TurnCritic from "./fork/turnCritic.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -754,6 +755,13 @@ const layerTurnCritic = TurnCritic.layer.pipe(
   ),
 );
 
+// Fork: a bot's label starts it on the issues and pull requests it is put on (fork/botLabels.ts).
+const layerBotLabels = BotLabels.layer.pipe(
+  Layer.provide(layerIssueService),
+  Layer.provide(layerPullRequestService),
+  Layer.provide(RuntimeLayer.layerProjectService),
+);
+
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   Effect.gen(function* () {
     const orchestrator = yield* OrchestratorV2;
@@ -819,6 +827,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   layerTurnCritic,
+  layerBotLabels,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),

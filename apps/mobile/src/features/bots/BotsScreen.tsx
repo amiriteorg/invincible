@@ -109,6 +109,9 @@ function BotRow(props: {
       {bot.dayReached === null ? null : (
         <Text className="text-sm text-danger-foreground">Today's cap is reached.</Text>
       )}
+      {bot.labelProblem === undefined ? null : (
+        <Text className="text-sm text-danger-foreground">{bot.labelProblem}</Text>
+      )}
       {running === 0 ? null : (
         <Text className="text-sm text-foreground">
           {running === 1 ? "1 task running" : `${running} tasks running`}

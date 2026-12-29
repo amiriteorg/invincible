@@ -591,6 +591,12 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
                   value={current.dayUsd}
                   onChange={(value) => update({ dayUsd: value })}
                 />
+                <Field
+                  label="Start on label"
+                  hint="The bot takes each open issue or pull request this label is put on from now on. Use one no issue template or automation adds."
+                  value={current.label}
+                  onChange={(value) => update({ label: value })}
+                />
                 <ListSection title="Room">
                   <ListToggleRow
                     label="Listen to room"

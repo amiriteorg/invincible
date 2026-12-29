@@ -381,6 +381,9 @@ describe("a bot card's summary", () => {
     expect(botCardSummary({ ...record, notify: true })).toBe(
       "claude-opus-5-5 · Answers in the room · @mention\u00a0only · Notifies",
     );
+    expect(botCardSummary({ ...record, label: "docs-bot" })).toBe(
+      "claude-opus-5-5 · Answers in the room · @mention\u00a0only · Label: docs-bot",
+    );
   });
 });
 
