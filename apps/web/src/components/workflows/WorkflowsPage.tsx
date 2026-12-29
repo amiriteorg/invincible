@@ -32,7 +32,9 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { botTitle } from "@t3tools/client-runtime/bot-sides";
 import { OwnerMemoryPanel } from "../bots/OwnerMemoryPanel";
+import { BotPage } from "../bots/BotPage";
 import { BotsHome } from "../bots/BotsHome";
 import { ProjectBotsPanel } from "../bots/ProjectBotsPanel";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
@@ -62,6 +64,8 @@ export interface WorkflowsSearch extends WorkflowPaneState {
   readonly view?: "queue" | "bots" | "memory";
   /** Project workspace path selected in the Bots view. */
   readonly project?: string | undefined;
+  /** The bot of that project whose own page shows. */
+  readonly bot?: string | undefined;
   /** The Bots view, with the ready-made bots to add. */
   readonly add?: boolean;
   /** The picked question's run shows in place of the question. */
@@ -159,6 +163,7 @@ export function WorkflowsPage() {
   const { open: sidebarOpen, isMobile } = useSidebar();
   const viewsInSidebar = sidebarOpen && !isMobile;
   const allBots = bots && search.project === undefined;
+  const oneBot = bots && search.project !== undefined ? search.bot : undefined;
   const botsProject = useProjects().find(
     (project) =>
       project.workspaceRoot === search.project && project.environmentId === (asked ?? botsOn),
@@ -282,11 +287,33 @@ export function WorkflowsPage() {
                   <WorkspaceBreadcrumbSeparator>
                     <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
                   </WorkspaceBreadcrumbSeparator>
-                  <WorkspaceBreadcrumbItem current>
-                    <h1 className="truncate">{botsProject?.title ?? search.project}</h1>
+                  <WorkspaceBreadcrumbItem current={oneBot === undefined}>
+                    {oneBot === undefined ? (
+                      <h1 className="truncate">{botsProject?.title ?? search.project}</h1>
+                    ) : (
+                      <Link
+                        to="/workflows"
+                        search={{ ...env, view: "bots", project: search.project }}
+                        className="inline-flex min-w-0 max-w-full items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        <WorkspaceBreadcrumbText>
+                          {botsProject?.title ?? search.project}
+                        </WorkspaceBreadcrumbText>
+                      </Link>
+                    )}
                   </WorkspaceBreadcrumbItem>
                 </>
               ) : null}
+              {oneBot === undefined ? null : (
+                <>
+                  <WorkspaceBreadcrumbSeparator>
+                    <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+                  </WorkspaceBreadcrumbSeparator>
+                  <WorkspaceBreadcrumbItem current>
+                    <h1 className="truncate">{botTitle(oneBot)}</h1>
+                  </WorkspaceBreadcrumbItem>
+                </>
+              )}
               {editing ? (
                 <>
                   <WorkspaceBreadcrumbSeparator>
@@ -364,7 +391,10 @@ export function WorkflowsPage() {
             {search.file === undefined ? null : (
               <div ref={setFileActions} className="flex shrink-0 items-center gap-2" />
             )}
-            {environmentId === null || editing || viewsInSidebar ? null : (
+            {environmentId === null ||
+            editing ||
+            viewsInSidebar ||
+            (isMobile && bots && !allBots) ? null : (
               <ToggleGroup
                 aria-label={gt`How to show workflows`}
                 size="sm"
@@ -438,6 +468,14 @@ export function WorkflowsPage() {
             <WorkflowsEmpty
               title={gt`${{ name: away }} is not connected`}
               description={gt`Its workflows show again when it reconnects. Pick another environment to see its runs.`}
+            />
+          ) : oneBot !== undefined && search.project !== undefined && botsOn !== undefined ? (
+            <BotPage
+              key={`${botsOn}:${search.project}:${oneBot}`}
+              environmentId={botsOn}
+              project={search.project}
+              name={oneBot}
+              onGone={() => select({ env: botsOn, view: "bots", project: search.project })}
             />
           ) : bots && botsOn !== undefined ? (
             <ProjectBotsPanel

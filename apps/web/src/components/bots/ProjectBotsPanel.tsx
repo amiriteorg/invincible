@@ -58,6 +58,7 @@ import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import type { WorkflowsSearch } from "../workflows/WorkflowsPage";
 import { BotFormDialog } from "./BotFormDialog";
 import { BotsOff } from "./BotsOff";
 import { DeleteBotDialog } from "./DeleteBotDialog";
@@ -87,6 +88,7 @@ function runStatusVariant(status: string): "info" | "warning" | "outline" {
 
 function BotCard({
   item,
+  page,
   providers,
   canOperate,
   personal,
@@ -101,6 +103,8 @@ function BotCard({
   onOpenRun,
 }: {
   readonly item: BotListItem;
+  /** Its own page. */
+  readonly page: { readonly to: "/workflows"; readonly search: WorkflowsSearch };
   /** One of the owner's own, which works in its chat alone: no branch, no room and no cap to show. */
   readonly personal: boolean;
   readonly openingChat: boolean;
@@ -131,7 +135,12 @@ function BotCard({
         <BotAvatar name={name} />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-semibold text-foreground">{botTitle(name)}</span>
+            <Link
+              {...page}
+              className="rounded-sm text-sm font-semibold text-foreground underline-offset-2 outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              {botTitle(name)}
+            </Link>
             {record ? (
               personal ? null : (
                 <>
@@ -964,6 +973,15 @@ export function ProjectBotsPanel({
                         void chat.open({ environmentId, project: selectedProject, name })
                       }
                       stopping={stoppingTarget === item.name || stoppingTarget === "__all__"}
+                      page={{
+                        to: "/workflows",
+                        search: {
+                          env: environmentId,
+                          view: "bots",
+                          project: selectedProject,
+                          bot: item.name,
+                        },
+                      }}
                       pauses={data.pauses === true}
                       onPause={(name, paused) =>
                         void pauseBot({

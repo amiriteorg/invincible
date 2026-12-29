@@ -8,7 +8,7 @@ import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/s
 import { BotFormDialog } from "./BotFormDialog";
 import { DeleteBotDialog } from "./DeleteBotDialog";
 
-/** The form for one of the owner's own bots, over whichever page asks for it. */
+/** The form for one bot, over whichever page asks for it. */
 export function BotEditor({
   environmentId,
   project,
@@ -57,7 +57,7 @@ export function BotEditor({
       key={opened?.revision ?? "new"}
       environmentId={environmentId}
       project={project}
-      personal
+      personal={list.data.personal === true}
       providers={providers}
       ceilingInstanceIds={list.data.ceilingInstanceIds}
       existing={opened?.record ?? null}

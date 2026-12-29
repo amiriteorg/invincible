@@ -32,6 +32,14 @@ export function botOfRun(run: Pick<WorkflowRun, "workflow" | "tags">): string | 
 export const botRunFoldsSteps = (run: Pick<WorkflowRun, "workflow" | "status">): boolean =>
   run.workflow === "bot" && run.status !== "paused";
 
+/** What a bot's ended task cost, as far as it could be priced; null when it doesn't say. */
+export function botRunCost(run: Pick<WorkflowRun, "result">) {
+  const cost = fieldsOf(fieldsOf(run.result)?.cost);
+  return typeof cost?.pricedUsd === "number"
+    ? { pricedUsd: cost.pricedUsd, unpriced: cost.unpriced === true }
+    : null;
+}
+
 /** A room's run that only passed a message on to its bots, whose own runs tell the rest. */
 export function isPassedOn(run: Pick<WorkflowRun, "workflow" | "status" | "result">): boolean {
   if (run.workflow !== "room" || run.status !== "completed") return false;

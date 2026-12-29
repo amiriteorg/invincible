@@ -10,8 +10,10 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
   type WorkflowQuestion,
+  type WorkflowRun,
 } from "@t3tools/contracts";
 
+import { botOutcome, botRunCost } from "./botRunEnd.ts";
 import { MORNING_BRIEF_INSTRUCTIONS, BRIEF_STARTER_NAME, type BotStarter } from "./botStarters.ts";
 import { readWorkflowQuestion, type WorkflowQuestionView } from "./workflows.ts";
 
@@ -337,14 +339,91 @@ export function formatBotUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
+export const formatBotSpend = ({
+  pricedUsd,
+  unpriced,
+}: Pick<BotSpentDay, "pricedUsd" | "unpriced">): string =>
+  unpriced ? `${formatBotUsd(pricedUsd)} + unpriced` : formatBotUsd(pricedUsd);
+
 export function botSpendSummary(spent: BotSpentDay | null, dayUsd: number): string {
-  const spentLabel =
-    spent === null
-      ? "$0.00"
-      : spent.unpriced
-        ? `${formatBotUsd(spent.pricedUsd)} + unpriced`
-        : formatBotUsd(spent.pricedUsd);
-  return `${spentLabel} / ${formatBotUsd(dayUsd)}`;
+  return `${spent === null ? "$0.00" : formatBotSpend(spent)} / ${formatBotUsd(dayUsd)}`;
+}
+
+/** The agent and model a bot works with, by the names their pickers use. */
+export function botAgentLabel(
+  { agent: { instanceId, model } }: Pick<BotRecord, "agent">,
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "displayName" | "models">>,
+): string {
+  const provider = providers.find((one) => one.instanceId === instanceId);
+  const from = provider?.displayName ?? instanceId;
+  const name = provider?.models.find(({ slug }) => slug === model)?.name ?? model;
+  return name.startsWith(from) ? name : `${from}, ${name}`;
+}
+
+/** One of a bot's tasks as its own page lists it, where naming the bot again says nothing. */
+export function botTaskRow(run: WorkflowRun, bot: string) {
+  const outcome = botOutcome(run);
+  const cost = botRunCost(run);
+  const named = `@${bot}: `;
+  return {
+    title: run.title.startsWith(named) ? run.title.slice(named.length) : run.title,
+    said: outcome === null ? (run.endedAt === null ? null : run.detail) : outcome.said,
+    cost: cost === null ? null : formatBotSpend(cost),
+    sentPr: outcome?.facts.some(({ label }) => label === "Pull request") === true,
+  };
+}
+
+/** What a bot is set to do, as its page lists it. One of the owner's own works in its chat, so has only its tools. */
+export function botFacts(
+  record: BotRecord,
+  { personal }: { readonly personal: boolean },
+): ReadonlyArray<{ readonly label: string; readonly value: string }> {
+  const { name, listen, label, deliver, base, budget, tools, machine, runsOn, notify } = record;
+  const mcp = tools?.mcp;
+  const reaches =
+    mcp === undefined
+      ? []
+      : [{ label: "Tools", value: mcp.length === 0 ? "No servers" : `Only ${mcp.join(", ")}` }];
+  if (personal) return reaches;
+  return [
+    {
+      label: "Takes",
+      value: listen ? "Any message in the room" : `What names @${name} in the room`,
+    },
+    ...(label === undefined
+      ? []
+      : [{ label: "Label", value: `${label}, on an issue or pull request` }]),
+    {
+      label: "Sends",
+      value:
+        deliver === "answer"
+          ? "Its answer, to the room"
+          : deliver === "branch"
+            ? `A branch made from ${base}`
+            : `A pull request into ${base}`,
+    },
+    {
+      label: "Limits",
+      value: `${budget.taskUsd === "none" ? "No cap a task" : `${formatBotUsd(budget.taskUsd)} a task`}, ${formatBotUsd(budget.dayUsd)} a day`,
+    },
+    ...reaches,
+    ...(machine === undefined && runsOn === undefined
+      ? []
+      : [
+          {
+            label: "Runs on",
+            value:
+              machine === "here"
+                ? "This server"
+                : machine !== undefined
+                  ? "The machine you picked"
+                  : runsOn === "macos"
+                    ? "A Mac"
+                    : "A Linux machine",
+          },
+        ]),
+    ...(notify === true ? [{ label: "Tells", value: "Your phone, when it answers" }] : []),
+  ];
 }
 
 /** Formats a room stop command routed through `bots.send` → `room` → `parseStop`. */

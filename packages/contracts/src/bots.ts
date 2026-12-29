@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { PullRequestRef } from "./pullRequest.ts";
-import { WorkflowRunStatus } from "./workflow.ts";
+import { WorkflowRun, WorkflowRunStatus } from "./workflow.ts";
 
 const BOT_NAME_PATTERN = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const BOT_BASE_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
@@ -278,6 +278,24 @@ export type BotsPauseInput = typeof BotsPauseInput.Type;
 
 export const BotsPauseResult = Schema.Struct({ paused: Schema.Boolean });
 export type BotsPauseResult = typeof BotsPauseResult.Type;
+
+export const BotsHistoryInput = Schema.Struct({ project: BotProjectPath, name: BotName });
+export type BotsHistoryInput = typeof BotsHistoryInput.Type;
+
+export const BotsHistoryResult = Schema.Struct({
+  /** Newest first. A result holds what the task came to, its answer only by its start. */
+  tasks: Schema.Array(WorkflowRun),
+  /** Older tasks were left out. */
+  more: Schema.Boolean,
+  /** What the last 30 days' tasks cost, today included. */
+  month: Schema.Struct({
+    pricedUsd: Schema.Number,
+    /** Some of it couldn't be priced, so it cost more. */
+    unpriced: Schema.Boolean,
+    tasks: Schema.Number,
+  }),
+});
+export type BotsHistoryResult = typeof BotsHistoryResult.Type;
 
 export const BotsOpenRoomInput = Schema.Struct({
   project: BotProjectPath,

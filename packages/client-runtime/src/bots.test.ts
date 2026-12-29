@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type WorkflowRun } from "@t3tools/contracts";
 
 import {
   BOT_STARTERS,
+  botAgentLabel,
   botDraftToRecordInput,
+  botFacts,
   botMachineChoices,
   botPlacementForm,
   botPlacementFromForm,
@@ -14,6 +16,7 @@ import {
   botStarterDraft,
   botStartersOf,
   botsUnsupportedByServer,
+  botTaskRow,
   briefServers,
   defaultRoomPrompt,
   draftFromBotRecord,
@@ -379,6 +382,106 @@ describe("client-runtime bots helpers", () => {
       ],
     });
     expect(afterAccounting).not.toBe(before);
+  });
+});
+
+describe("a bot's own page", () => {
+  const saved = {
+    name: "docs",
+    project: "/repos/web",
+    agent: { instanceId: "claudeAgent", model: "claude-haiku-5-5" },
+    instructions: "Keep the docs right.",
+    base: "main",
+    deliver: "pr" as const,
+    budget: { taskUsd: "none" as const, dayUsd: 5 },
+    listen: false,
+  };
+
+  it("lists what a bot is set to do, and of one of the owner's own only its tools", () => {
+    const told = (record: Parameters<typeof botFacts>[0], personal = false) =>
+      botFacts(record, { personal }).map(({ label, value }) => `${label}: ${value}`);
+    expect(told(saved)).toEqual([
+      "Takes: What names @docs in the room",
+      "Sends: A pull request into main",
+      "Limits: No cap a task, $5.00 a day",
+    ]);
+    const full = {
+      ...saved,
+      listen: true,
+      label: "docs-bot",
+      tools: { mcp: [] },
+      machine: "environment-ultra",
+      notify: true,
+    };
+    expect(told(full)).toEqual([
+      "Takes: Any message in the room",
+      "Label: docs-bot, on an issue or pull request",
+      "Sends: A pull request into main",
+      "Limits: No cap a task, $5.00 a day",
+      "Tools: No servers",
+      "Runs on: The machine you picked",
+      "Tells: Your phone, when it answers",
+    ]);
+    expect(told({ ...full, tools: { mcp: ["github", "linear"] } }, true)).toEqual([
+      "Tools: Only github, linear",
+    ]);
+  });
+
+  it("names its model as the picker does, and as the record has it once the agent is gone", () => {
+    const provider = (displayName: string) => ({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      displayName,
+      models: [
+        { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCustom: false, capabilities: null },
+      ],
+    });
+    expect(botAgentLabel(saved, [provider("Claude")])).toBe("Claude Haiku 5.5");
+    expect(botAgentLabel(saved, [provider("Work account")])).toBe("Work account, Claude Haiku 5.5");
+    expect(botAgentLabel(saved, [])).toBe("claudeAgent, claude-haiku-5-5");
+  });
+
+  it("tells a task by what it came to, whether it answered, was held back or was cancelled", () => {
+    const row = (over: Partial<WorkflowRun>) =>
+      botTaskRow(
+        {
+          runId: "run",
+          workflow: "bot",
+          version: 4,
+          title: "@docs: Check the setup",
+          status: "completed",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          startedAt: "2026-12-29T06:00:00.000Z",
+          updatedAt: "2026-12-29T06:01:00.000Z",
+          endedAt: "2026-12-29T06:01:00.000Z",
+          ...over,
+        },
+        "docs",
+      );
+    const pr = "https://forge.invalid/acme/web/pull/9";
+    const cost = { pricedUsd: 0.12, unpriced: true };
+    expect(
+      row({ result: { status: "answered", answer: "Fixed it.", reason: "", pr, cost } }),
+    ).toEqual({
+      title: "Check the setup",
+      said: "Fixed it.",
+      cost: "$0.12 + unpriced",
+      sentPr: true,
+    });
+    expect(
+      row({ result: { status: "stopped", answer: null, reason: "It is paused.", cost: null } }),
+    ).toMatchObject({ said: "It is paused.", cost: null, sentPr: false });
+    expect(row({ status: "cancelled", detail: "Stopped from the room" }).said).toBe(
+      "Stopped from the room",
+    );
+    // What a task under way waits on is its page's to say.
+    expect(row({ status: "waiting", detail: "agent work", endedAt: null }).said).toBeNull();
+    expect(row({ title: "@docs (from @fix): Check it" }).title).toBe("@docs (from @fix): Check it");
   });
 });
 

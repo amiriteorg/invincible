@@ -10,6 +10,8 @@ import {
   type BotSpentDay,
   type BotsDeleteInput,
   type BotsDeleteResult,
+  type BotsHistoryInput,
+  type BotsHistoryResult,
   type BotsGiveInput,
   type BotsGiveResult,
   type BotsPauseInput,
@@ -66,6 +68,7 @@ import {
   dayOf,
   dayReached,
   parseStop,
+  projectBotTag,
   projectTag,
   pushReportKey,
   readBot,
@@ -83,6 +86,7 @@ import {
   parseBotChat,
   parseBotHome,
 } from "./botChat.ts";
+import { listedTask } from "./botHistory.ts";
 import { BOT_ROOM_THREAD_PREFIX } from "./keeperlessRoomGuard.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -244,6 +248,9 @@ const modelSelectionOf = (agent: BotAgent): ModelSelection => ({
 const pausedAtOf = (stored: unknown): Pick<BotListItem, "pausedAt"> =>
   isRecord(stored) && typeof stored.at === "string" ? { pausedAt: stored.at } : {};
 
+/** How many of a bot's tasks its page lists. */
+const HISTORY_TASKS = 50;
+
 const ABOUT_CHARS = 140;
 /** The first sentence of a bot's instructions, cut where a list has no more room. */
 function aboutOf(instructions: string): string {
@@ -261,6 +268,10 @@ export class BotsService extends Context.Service<
   BotsService,
   {
     readonly list: (input: BotsListInput) => Effect.Effect<BotsListResult, BotsRequestError>;
+    /** A bot's newest tasks by what they came to, and what the last 30 days cost. */
+    readonly history: (
+      input: BotsHistoryInput,
+    ) => Effect.Effect<BotsHistoryResult, BotsRequestError>;
     readonly set: (input: BotsSetInput) => Effect.Effect<BotsSetResult, BotsRequestError>;
     readonly delete: (input: BotsDeleteInput) => Effect.Effect<BotsDeleteResult, BotsRequestError>;
     /** Pauses a project's bot, or resumes it: a paused one takes no new task (fork/workflows/BOTS.md, "Pausing one"). */
@@ -840,6 +851,39 @@ const make = Effect.gen(function* () {
           );
       }
       return { deleted: outcome.deleted };
+    },
+  );
+
+  const history: BotsService["Service"]["history"] = Effect.fn("BotsService.history")(
+    function* (input) {
+      const project = yield* resolveRegisteredProject(input.project);
+      const { bot } = readBot(input.name, parseJson((yield* kvGet(botKey(input.name))) ?? "null"));
+      if (
+        bot === null ||
+        normalizeProjectPathForComparison(bot.project) !==
+          normalizeProjectPathForComparison(project.workspaceRoot)
+      ) {
+        return yield* new BotsRequestError({ message: `This project has no bot @${input.name}.` });
+      }
+      const runs = yield* workflows
+        .list({ tag: projectBotTag(project.workspaceRoot, input.name), limit: HISTORY_TASKS + 1 })
+        .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.message })));
+      const since = dayOf(DateTime.toEpochMillis(yield* DateTime.now) - 29 * 86_400_000);
+      const spentKey = `${botKey(input.name)}/spent/`;
+      const spent = yield* sql<{ readonly value_json: string }>`
+        SELECT value_json FROM workflow_store
+        WHERE key >= ${`${spentKey}${since}`} AND key < ${prefixUpperBound(spentKey) ?? spentKey}
+      `.pipe(Effect.orDie);
+      const days = spent.flatMap((row) => parseSpentDay(parseJson(row.value_json)) ?? []);
+      return {
+        tasks: runs.slice(0, HISTORY_TASKS).map(listedTask),
+        more: runs.length > HISTORY_TASKS,
+        month: {
+          pricedUsd: days.reduce((sum, day) => sum + day.pricedUsd, 0),
+          unpriced: days.some((day) => day.unpriced),
+          tasks: days.reduce((sum, day) => sum + day.runs.length, 0),
+        },
+      };
     },
   );
 
@@ -1442,6 +1486,7 @@ const make = Effect.gen(function* () {
     overview,
     send,
     give,
+    history,
     pause,
     memoryList: Effect.fn("BotsService.memoryList")(function* (input) {
       return yield* inMemory(
@@ -1484,6 +1529,7 @@ export const disabled = BotsService.of({
   overview: refuseUnavailable(),
   send: refuseUnavailable,
   give: refuseUnavailable,
+  history: refuseUnavailable,
   pause: refuseUnavailable,
   memoryList: refuseUnavailable,
   memoryUpdate: refuseUnavailable,

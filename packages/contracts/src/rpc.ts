@@ -491,6 +491,8 @@ import {
   BotsRequestError,
   BotsGiveInput,
   BotsGiveResult,
+  BotsHistoryInput,
+  BotsHistoryResult,
   BotsPauseInput,
   BotsPauseResult,
   BotsSendInput,
@@ -804,6 +806,7 @@ export const WS_METHODS = {
   botsSend: "bots.send",
   botsGive: "bots.give",
   botsPause: "bots.pause",
+  botsHistory: "bots.history",
   botsMemoryList: "bots.memory.list",
   botsMemoryUpdate: "bots.memory.update",
   botsMemoryDelete: "bots.memory.delete",
@@ -2936,6 +2939,12 @@ const WsBotsSendRpc = Rpc.make(WS_METHODS.botsSend, {
   error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsBotsHistoryRpc = Rpc.make(WS_METHODS.botsHistory, {
+  payload: BotsHistoryInput,
+  success: BotsHistoryResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsBotsPauseRpc = Rpc.make(WS_METHODS.botsPause, {
   payload: BotsPauseInput,
   success: BotsPauseResult,
@@ -3181,6 +3190,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotsSendRpc,
   WsBotsGiveRpc,
   WsBotsPauseRpc,
+  WsBotsHistoryRpc,
   WsBotsMemoryListRpc,
   WsBotsMemoryUpdateRpc,
   WsBotsMemoryDeleteRpc,

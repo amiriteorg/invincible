@@ -505,11 +505,21 @@ project on it, with a line of your own if you add one. The page then lists the r
 
 A label does the same without you there: see the next section.
 
+## A bot's page
+
+ⓘ beside a bot on the Bots page, or its name in its project's Bots panel, opens its page, on the web and on the phone. It
+shows what the bot is told and what it may do and spend, and, for a project's bot, its 50 newest tasks: how each ended,
+how its answer starts and what it cost, with the last 30 days' cost over them (`bots.history`). Chat, Pause, Edit and
+Delete are there too.
+
+The tasks are the workflow runs tagged `project:<12-hex>/<name>`, so they outlast the bot: one made again under a deleted
+one's name shows that one's tasks as well.
+
 ## Pausing one
 
-**Pause** on a bot's card, or on the phone's Bots screen, holds it until you press **Resume** (`bots.pause`). It takes no
-new task by any route: a message in the room, `@all`, a schedule, a label, an item given from its page, or another bot's
-hand-off. Its record, memory and chat stay, and its chat still answers.
+**Pause** on a bot's card or page, or on the phone's Bots screen, holds it until you press **Resume** (`bots.pause`). It
+takes no new task by any route: a message in the room, `@all`, a schedule, a label, an item given from its page, or
+another bot's hand-off. Its record, memory and chat stay, and its chat still answers.
 
 - **Tasks under way go on.** Pausing isn't stopping: say `stop @name` in the room for that.
 - **The room says so when you meant it.** A message that names a paused bot, or reaches only paused ones, gets

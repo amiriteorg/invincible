@@ -4085,6 +4085,7 @@ const layerWsRpc = (
           [WS_METHODS.botsOverview]: () => bots.overview,
           [WS_METHODS.botsSend]: (input) => bots.send(input),
           [WS_METHODS.botsPause]: (input) => bots.pause(input),
+          [WS_METHODS.botsHistory]: (input) => bots.history(input),
           [WS_METHODS.botsGive]: ({ item, ...input }) =>
             readBotItem({ issues, pullRequests }, item).pipe(
               Effect.flatMap((read) => bots.give({ ...input, ...read, projectId: item.projectId })),

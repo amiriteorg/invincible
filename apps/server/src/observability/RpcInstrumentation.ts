@@ -313,6 +313,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.botsSend]: "bots",
   [WS_METHODS.botsGive]: "bots",
   [WS_METHODS.botsPause]: "bots",
+  [WS_METHODS.botsHistory]: "bots",
   [WS_METHODS.skillInstallsList]: "skillInstalls",
   [WS_METHODS.skillInstallsInstall]: "skillInstalls",
   [WS_METHODS.skillInstallsUpdate]: "skillInstalls",
