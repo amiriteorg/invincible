@@ -53,6 +53,7 @@ const DEV_HOME: ReadonlyArray<Rule> = [
   ['path.join(home, ".t3"', 'path.join(home, ".invincible-app"'],
   ['"/home/user/.t3"', '"/home/user/.invincible-app"'],
   ['homeFor("~/.t3")', 'homeFor("~/.invincible-app")'],
+  ['homeFor("~/.t3/")', 'homeFor("~/.invincible-app/")'],
   ['homeFor("/home/dev/.t3/")', 'homeFor("/home/dev/.invincible-app/")'],
 ];
 const SERVER_PORT: ReadonlyArray<Rule> = [[/\b3773\b/g, "7480"]];
