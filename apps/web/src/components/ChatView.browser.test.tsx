@@ -310,6 +310,8 @@ it("reports a first send that stopped because the user left, and keeps the draft
 });
 
 it("a waiting send follows Auto balance to another machine, but not a project switch", async () => {
+  // Chromium is offline where a sandbox has no network, and then no second machine connects.
+  using _online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
   const other = EnvironmentId.make("environment-render-other");
   using _environment = installFakeEnvironment([], {
     extraProjects: [{ id: ProjectId.make("project-docs"), title: "docs" }],
@@ -375,10 +377,7 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
     }),
   );
   const draft = () => useComposerDraftStore.getState().getDraftSession(draftId);
-  // All CPU work: 0.2 s on a fast machine, past the default second on a slow one.
-  await vi.waitFor(() => expect(draft()?.loadBalancedEnvironmentId).toBe(ENVIRONMENT_ID), {
-    timeout: 5_000,
-  });
+  await vi.waitFor(() => expect(draft()?.loadBalancedEnvironmentId).toBe(ENVIRONMENT_ID));
   const editor = page.getByTestId("composer-editor");
   await userEvent.click(editor);
   await insertText("run where there is room");
