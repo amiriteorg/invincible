@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { WorkflowRun } from "@t3tools/contracts/workflow";
+import * as DateTime from "effect/DateTime";
 
 import {
   BOT_STARTERS,
+  botChatTurnsSignature,
   botDayCapHint,
   botDraftToRecordInput,
   botFacts,
@@ -384,6 +387,19 @@ describe("client-runtime bots helpers", () => {
       ],
     });
     expect(afterAccounting).not.toBe(before);
+  });
+
+  it("reads the bots again as a bot's chat ends a turn, and not for any other thread", () => {
+    const at = (time: string) => DateTime.makeUnsafe(`2026-12-29T${time}Z`);
+    const [chat, other] = [ThreadId.make("bot-chat:docs"), ThreadId.make("thread-1")];
+    const signature = (chatEnded: string, otherEnded: string) =>
+      botChatTurnsSignature([
+        { id: chat, latestRunCompletedAt: at(chatEnded) },
+        { id: other, latestRunCompletedAt: at(otherEnded) },
+      ]);
+    const before = signature("10:00:00", "10:00:00");
+    expect(signature("10:05:00", "10:00:00")).not.toBe(before);
+    expect(signature("10:00:00", "10:05:00")).toBe(before);
   });
 });
 

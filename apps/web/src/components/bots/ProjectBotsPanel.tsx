@@ -2,7 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   botsCeilingSignature,
-  botSpendSummary,
+  botTodaySummary,
   botsUnsupportedByServer,
   formatBotUsd,
   MORNING_BRIEF_PROMPT,
@@ -119,7 +119,7 @@ function BotCard({
   readonly onStop: (name: string) => void;
   readonly onOpenRun: (runId: string) => void;
 }) {
-  const { name, record, problems, spentToday, dayReached, activeRuns } = item;
+  const { name, record, problems, dayReached, activeRuns } = item;
   const paused = item.pausedAt !== undefined;
   const taskCap =
     record === null
@@ -196,7 +196,7 @@ function BotCard({
                     dayReached !== null ? "font-medium text-warning-foreground" : undefined
                   }
                 >
-                  Today: {botSpendSummary(spentToday, record.budget.dayUsd)}
+                  Today: {botTodaySummary(item, { dayUsd: record.budget.dayUsd, personal })}
                 </span>
               )}
             </div>

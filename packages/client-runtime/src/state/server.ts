@@ -1,4 +1,4 @@
-import { botsListRefreshSignature } from "../bots.ts";
+import { botChatTurnsSignature, botsListRefreshSignature } from "../bots.ts";
 import {
   errorI18nMessage,
   type MarkedText,
@@ -96,6 +96,8 @@ import type { M } from "gt-i18n";
 import { bumpMcpGatewayRevision, mcpGatewayRevision } from "./mcpGatewayRevision.ts";
 
 import * as EnvironmentServers from "./environmentServers.ts";
+import type * as EnvironmentShells from "./environmentShells.ts";
+import { createEnvironmentShellAtoms } from "./shell.ts";
 import {
   EMPTY_SERVER_LIFECYCLE_STATE,
   type EnvironmentServerLifecycleState,
@@ -1082,6 +1084,7 @@ export function createServerEnvironmentAtoms<R, E>(
     | EnvironmentRegistry.EnvironmentRegistry
     | Persistence.EnvironmentCacheStore
     | EnvironmentServers.EnvironmentServers
+    | EnvironmentShells.EnvironmentShells
     | R,
     E
   >,
@@ -1515,6 +1518,16 @@ export function createServerEnvironmentAtoms<R, E>(
       sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
     ).pipe(Atom.withLabel(`environment-data:server:workflows:live-across:${environmentIdsKey}`));
   });
+  // Fork: a bot's chat runs no workflow, so its thread alone says that a turn ended and the bot's day grew.
+  const shells = createEnvironmentShellAtoms(runtime);
+  const botChatTurns = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      Option.match(get(shells.stateValueAtom(environmentId)).snapshot, {
+        onNone: () => "",
+        onSome: ({ threads }) => botChatTurnsSignature(threads),
+      }),
+    ),
+  );
   // Fork: every bot on a server, read again as its bots or their tasks change (fork/workflows/BOTS.md, "A bot's chat").
   const botsOverview = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:server:bots:overview",
@@ -1874,7 +1887,7 @@ export function createServerEnvironmentAtoms<R, E>(
         const snapshot = liveWorkflowSnapshot(environmentId);
         return Atom.make((get) => {
           const live = snapshot(get);
-          return `${get(botChangesAtom(environmentId))}:${live === undefined ? "" : botsListRefreshSignature(live)}`;
+          return `${get(botChangesAtom(environmentId))}:${get(botChatTurns(environmentId))}:${live === undefined ? "" : botsListRefreshSignature(live)}`;
         });
       },
     }),

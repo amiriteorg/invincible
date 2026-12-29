@@ -7,10 +7,13 @@ import {
   type BotRecordInput,
   type BotSpentDay,
 } from "@t3tools/contracts/bots";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
+import * as DateTime from "effect/DateTime";
 
+import { isBotChatThreadId } from "./botRoom.ts";
 import { botOutcome, botRunCost } from "./botRunEnd.ts";
 import { MORNING_BRIEF_INSTRUCTIONS, BRIEF_STARTER_NAME, type BotStarter } from "./botStarters.ts";
 import { readWorkflowQuestion, type WorkflowQuestionView } from "./workflows.ts";
@@ -343,7 +346,7 @@ export const formatBotSpend = ({
 }: Pick<BotSpentDay, "pricedUsd" | "unpriced">): string =>
   unpriced ? `${formatBotUsd(pricedUsd)} + unpriced` : formatBotUsd(pricedUsd);
 
-export function botSpendSummary(spent: BotSpentDay | null, dayUsd: number): string {
+function botSpendSummary(spent: BotSpentDay | null, dayUsd: number): string {
   return `${spent === null ? "$0.00" : formatBotSpend(spent)} / ${formatBotUsd(dayUsd)}`;
 }
 
@@ -478,6 +481,15 @@ export function botsListRefreshSignature(live: {
     .join("|");
   return `${live.definition?.revision ?? 0}:${activeSignature}`;
 }
+
+/** Moves as a bot's chat starts a turn, and as it ends one: the turn's cost joins the bot's day then. */
+export const botChatTurnsSignature = (
+  threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id" | "latestRunCompletedAt">>,
+): string =>
+  threads
+    .filter(({ id }) => isBotChatThreadId(id))
+    .map(({ id, latestRunCompletedAt: at }) => `${id}:${at ? DateTime.toEpochMillis(at) : ""}`)
+    .join("|");
 
 /**
  * Whether a failed `bots.list` means the server predates the Bots RPC. Its auth layer refuses an unknown method

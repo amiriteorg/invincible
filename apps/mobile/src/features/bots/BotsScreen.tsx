@@ -2,7 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { type PendingRoomSendKey } from "@t3tools/client-runtime/bot-room";
 import {
-  botSpendSummary,
+  botTodaySummary,
   defaultRoomPrompt,
   formatBotUsd,
   stopBotCommand,
@@ -109,7 +109,7 @@ function BotRow(props: {
               : `Task ${formatBotUsd(record.budget.taskUsd)}`,
           personal && !props.countsChats
             ? null
-            : `Today ${botSpendSummary(bot.spentToday, record.budget.dayUsd)}`,
+            : `Today ${botTodaySummary(bot, { dayUsd: record.budget.dayUsd, personal })}`,
         ]
           .filter((cap) => cap !== null)
           .join(" · ");
