@@ -26,8 +26,12 @@ export const EDITS = [
   // In the server's archive, as the installer may hold 80 loose files and the workflows alone are over 40.
   {
     file: "scripts/build-desktop-artifact.ts",
-    from: 'yield* fs.copy(input.serverDistDir, path.join(serverStageDir, "apps/server/dist"));\n',
-    to: `yield* fs.copy(input.serverDistDir, path.join(serverStageDir, "apps/server", "dist"));
+    from: `    path.join(serverStageDir, "apps/server/dist"),
+    input.asarPath,
+  );\n`,
+    to: `    path.join(serverStageDir, "apps/server", "dist"),
+    input.asarPath,
+  );
   yield* Effect.promise(async () =>
     (await import("../fork/bundled-workflows.cjs")).default(path.join(serverStageDir, "fork/workflows")),
   );\n`,
