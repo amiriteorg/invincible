@@ -2,6 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   BOT_SENDS,
+  botHeldBack,
   botsOverviewUnsupported,
   botsToGive,
   botTitle,
@@ -131,7 +132,7 @@ function GiveToBotDialog({
         ? ({ state: "outdated" } as const)
         : null;
   const bots = toGive?.state === "ready" ? toGive.bots : [];
-  const free = bots.filter(({ dayReached }) => !dayReached);
+  const free = bots.filter((candidate) => botHeldBack(candidate) === null);
   const bot = free.find(({ name }) => name === chosen) ?? free[0];
 
   const submit = async () => {
@@ -213,32 +214,35 @@ function GiveToBotDialog({
                   setPress(randomUUID());
                 }}
               >
-                {bots.map(({ name, about, deliver, dayReached }) => (
-                  <label
-                    key={name}
-                    className={cn(
-                      "flex items-center gap-3 rounded-lg border px-3 py-2.5 text-sm",
-                      name === bot?.name ? "border-ring/60 bg-accent/40" : "border-border",
-                      dayReached ? "opacity-64" : "cursor-pointer",
-                    )}
-                  >
-                    <BotAvatar name={name} size="sm" />
-                    <span className="grid min-w-0 flex-1 gap-0.5">
-                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-foreground">
-                        {botTitle(name)}
-                        {sends(deliver) === null ? null : (
-                          <Badge size="sm" variant="outline">
-                            {sends(deliver)}
-                          </Badge>
-                        )}
+                {bots.map(({ name, about, deliver, paused, dayReached }) => {
+                  const heldBack = botHeldBack({ paused, dayReached });
+                  return (
+                    <label
+                      key={name}
+                      className={cn(
+                        "flex items-center gap-3 rounded-lg border px-3 py-2.5 text-sm",
+                        name === bot?.name ? "border-ring/60 bg-accent/40" : "border-border",
+                        heldBack === null ? "cursor-pointer" : "opacity-64",
+                      )}
+                    >
+                      <BotAvatar name={name} size="sm" />
+                      <span className="grid min-w-0 flex-1 gap-0.5">
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-foreground">
+                          {botTitle(name)}
+                          {sends(deliver) === null ? null : (
+                            <Badge size="sm" variant="outline">
+                              {sends(deliver)}
+                            </Badge>
+                          )}
+                        </span>
+                        <span className="line-clamp-2 text-muted-foreground text-xs">
+                          {heldBack ?? about}
+                        </span>
                       </span>
-                      <span className="line-clamp-2 text-muted-foreground text-xs">
-                        {dayReached ? "Today's cap is reached" : about}
-                      </span>
-                    </span>
-                    <Radio value={name} disabled={dayReached} />
-                  </label>
-                ))}
+                      <Radio value={name} disabled={heldBack !== null} />
+                    </label>
+                  );
+                })}
               </RadioGroup>
               <div className="grid gap-1.5">
                 <Label htmlFor={`${id}-note`}>Anything to add?</Label>

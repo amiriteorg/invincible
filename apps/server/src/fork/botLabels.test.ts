@@ -201,6 +201,25 @@ it.layer(SqlitePersistence.layerMemory)("a bot's label", (it) => {
     }),
   );
 
+  it.effect("takes nothing while the bot is paused, and what was labelled meanwhile after", () =>
+    Effect.gen(function* () {
+      const { world, look } = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      yield* look;
+      yield* sql`
+        INSERT INTO workflow_store (key, value_json, updated_at)
+        VALUES (${BotLabels.botPausedKey("docs")}, ${JSON.stringify({ at: at(1) })}, ${at(1)})
+      `;
+      world.issues.push({ number: 12, labels: ["docs-bot"] });
+      yield* look;
+      yield* look;
+      assert.deepEqual(taken(world), []);
+      yield* sql`DELETE FROM workflow_store WHERE key = ${BotLabels.botPausedKey("docs")}`;
+      yield* look;
+      assert.deepEqual(taken(world), ["acme/web#12"]);
+    }),
+  );
+
   it.effect("passes over an issue whose own author labelled it, until someone else does", () =>
     Effect.gen(function* () {
       const { world, look, problem } = yield* setup;

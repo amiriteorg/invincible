@@ -30,7 +30,9 @@ import {
   ExternalLinkIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
+  PauseIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
   SendIcon,
@@ -89,6 +91,8 @@ function BotCard({
   canOperate,
   personal,
   stopping,
+  pauses,
+  onPause,
   openingChat,
   onChat,
   onEdit,
@@ -104,12 +108,16 @@ function BotCard({
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly canOperate: boolean;
   readonly stopping: boolean;
+  /** Whether this server can pause it. */
+  readonly pauses: boolean;
+  readonly onPause: (name: string, paused: boolean) => void;
   readonly onEdit: (record: BotRecord) => void;
   readonly onDelete: (name: string) => void;
   readonly onStop: (name: string) => void;
   readonly onOpenRun: (runId: string) => void;
 }) {
   const { name, record, problems, spentToday, dayReached, activeRuns } = item;
+  const paused = item.pausedAt !== undefined;
   const taskCap =
     record === null
       ? null
@@ -156,6 +164,11 @@ function BotCard({
                 Invalid record
               </Badge>
             )}
+            {paused ? (
+              <Badge size="sm" variant="warning">
+                Paused
+              </Badge>
+            ) : null}
             {dayReached !== null ? (
               <Badge size="sm" variant="warning">
                 {dayReached.unknown ? "Unpriced spend today" : "Daily cap reached"}
@@ -215,6 +228,19 @@ function BotCard({
             >
               <PencilIcon />
               Edit
+            </Button>
+          ) : null}
+          {pauses && record ? (
+            <Button
+              size="xs"
+              variant={paused ? "outline" : "ghost"}
+              disabled={!canOperate}
+              aria-label={paused ? `Resume @${name}` : `Pause @${name}`}
+              title={paused ? undefined : "Pause: it takes no new task until you resume it"}
+              onClick={() => onPause(name, !paused)}
+            >
+              {paused ? <PlayIcon /> : <PauseIcon />}
+              {paused ? "Resume" : null}
             </Button>
           ) : null}
           <Button
@@ -332,6 +358,7 @@ export function ProjectBotsPanel({
 
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom);
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage);
+  const pauseBot = useAtomCommand(serverEnvironment.pauseBot);
 
   const [dialogTarget, setDialogTarget] = useState<
     | { readonly mode: "add" }
@@ -937,6 +964,13 @@ export function ProjectBotsPanel({
                         void chat.open({ environmentId, project: selectedProject, name })
                       }
                       stopping={stoppingTarget === item.name || stoppingTarget === "__all__"}
+                      pauses={data.pauses === true}
+                      onPause={(name, paused) =>
+                        void pauseBot({
+                          environmentId,
+                          input: { project: selectedProject, name, paused },
+                        })
+                      }
                       onEdit={(record) =>
                         setDialogTarget({ mode: "edit", record, revision: item.revision })
                       }

@@ -90,6 +90,8 @@ export interface ReadBotResult {
 export interface RosterEntry {
   readonly name: string;
   readonly listen: boolean;
+  /** The owner paused it: it takes no new task (BOTS.md, "Pausing one"). */
+  readonly paused?: boolean;
   /** Whether a posted answer pushes to the owner's phone (OwnPush, FORK.md "Push"). */
   readonly notify?: boolean;
 }

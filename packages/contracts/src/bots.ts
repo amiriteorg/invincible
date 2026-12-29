@@ -205,6 +205,8 @@ export const BotListItem = Schema.Struct({
   revision: Schema.optional(Schema.String),
   /** Why its label isn't starting it, or didn't on the last item it was put on. */
   labelProblem: Schema.optional(Schema.String),
+  /** Since when the owner has it paused: it takes no new task until it is resumed. */
+  pausedAt: Schema.optional(Schema.String),
 });
 export type BotListItem = typeof BotListItem.Type;
 
@@ -235,6 +237,8 @@ export const BotsListResult = Schema.Struct({
   bots: Schema.Array(BotListItem),
   /** The owner's own project rather than a repository's (`bots.openHome`). Absent from an older server. */
   personal: Schema.optional(Schema.Boolean),
+  /** Whether its bots can be paused (`bots.pause`). Absent from an older server. */
+  pauses: Schema.optional(Schema.Boolean),
   /** Why the list is empty when the path isn't a registered project; read from the registry alone, never the disk. */
   unregistered: Schema.optional(Schema.String),
 });
@@ -263,6 +267,17 @@ export const BotsDeleteResult = Schema.Struct({
   deleted: Schema.Boolean,
 });
 export type BotsDeleteResult = typeof BotsDeleteResult.Type;
+
+/** Pauses a project's bot, or resumes it. A paused bot takes no new task; what it has under way goes on. */
+export const BotsPauseInput = Schema.Struct({
+  project: BotProjectPath,
+  name: BotName,
+  paused: Schema.Boolean,
+});
+export type BotsPauseInput = typeof BotsPauseInput.Type;
+
+export const BotsPauseResult = Schema.Struct({ paused: Schema.Boolean });
+export type BotsPauseResult = typeof BotsPauseResult.Type;
 
 export const BotsOpenRoomInput = Schema.Struct({
   project: BotProjectPath,
@@ -295,6 +310,7 @@ export const BotOverviewItem = Schema.Struct({
   /** The first sentence of its instructions, for a list to say what it is for. */
   about: Schema.String,
   deliver: Schema.optional(BotDeliver),
+  paused: Schema.optional(Schema.Boolean),
   dayReached: Schema.Boolean,
   activeRuns: Schema.Array(BotActiveRun),
   chatThreadId: Schema.NullOr(Schema.String),

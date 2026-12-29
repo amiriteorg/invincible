@@ -2134,6 +2134,75 @@ describe("BotsService", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("a paused bot stays paused through an edit, takes nothing given, and is resumed", () =>
+    Effect.gen(function* () {
+      const { fullLayer, startedWorkflows } = yield* setup();
+      yield* Effect.gen(function* () {
+        const bots = yield* BotsService.BotsService;
+        yield* bots.set(helper(PROJECT_A, "Keep the docs right."));
+        const here = { project: PROJECT_A, name: "helper" };
+        const listed = Effect.map(bots.list({ project: PROJECT_A }), (list) => ({
+          pauses: list.pauses,
+          pausedAt: list.bots[0]?.pausedAt,
+        }));
+        const shown = Effect.map(bots.overview, ({ projects }) => projects[0]?.bots[0]?.paused);
+        assert.deepEqual(yield* listed, { pauses: true, pausedAt: undefined });
+
+        assert.deepEqual(yield* bots.pause({ ...here, paused: true }), { paused: true });
+        const { pausedAt } = yield* listed;
+        assert.isString(pausedAt);
+        yield* TestClock.adjust("1 hour");
+        yield* bots.pause({ ...here, paused: true });
+        yield* bots.set(helper(PROJECT_A, "Keep the docs right, and short."));
+        assert.deepEqual(yield* listed, { pauses: true, pausedAt }, "since when it was first");
+        assert.equal(yield* shown, true);
+
+        const given = {
+          name: "helper",
+          projectId: ProjectId.make("proj-a"),
+          item: {
+            kind: "issue" as const,
+            name: "acme/web#12",
+            url: "https://forge.invalid/acme/web/issues/12",
+            title: "Setup is out of date",
+            author: null,
+            body: "",
+          },
+          subject: issueReference({
+            projectId: ProjectId.make("proj-a"),
+            tracker: IssueTrackerKind.make("github"),
+            scope: "acme/web",
+            key: "12",
+          }),
+        };
+        assert.equal(
+          (yield* Effect.flip(bots.give(given))).message,
+          "@helper is paused: resume it first.",
+        );
+        assert.lengthOf(startedWorkflows, 0);
+        for (const elsewhere of [
+          { project: PROJECT_B, name: "helper" },
+          { project: PROJECT_A, name: "nobody" },
+        ]) {
+          const refused = yield* Effect.flip(bots.pause({ ...elsewhere, paused: false }));
+          assert.equal(refused.message, `This project has no bot @${elsewhere.name}.`);
+        }
+
+        yield* bots.pause({ ...here, paused: false });
+        assert.deepEqual(yield* listed, { pauses: true, pausedAt: undefined });
+        assert.equal(yield* shown, undefined);
+        yield* bots.give(given);
+        assert.lengthOf(startedWorkflows, 1);
+
+        // One made again under the name isn't born paused.
+        yield* bots.pause({ ...here, paused: true });
+        yield* bots.delete(here);
+        yield* bots.set(helper(PROJECT_A, "Another one."));
+        assert.deepEqual(yield* listed, { pauses: true, pausedAt: undefined });
+      }).pipe(Effect.provide(fullLayer));
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("a pull request is given as read by the account its page showed", () =>
     Effect.gen(function* () {
       const read: Array<string> = [];

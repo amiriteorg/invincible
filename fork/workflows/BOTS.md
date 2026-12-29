@@ -76,14 +76,15 @@ instances, and unknown instances are refused.
 
 Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), each day's spend,
 `bots/<name>/spent/<YYYY-MM-DD>`, the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
-has counted its spend, and its generation, `bots/<name>/generation` (see "Memory").
+has counted its spend, its generation, `bots/<name>/generation` (see "Memory"), and, while it is paused,
+`bots/<name>/paused` (see "Pausing one").
 
 Set a record with the Bots panel (`bots.set`, which requires `source-control:write` in addition to
 `orchestration:operate` when `deliver` is `"branch"` or `"pr"`). `t3_workflow` `store_set` and `store_delete` refuse
 `rooms/` and `bots/` keys so agents cannot alter bot records or mark arbitrary threads keeper-less; workflows' own store
 API and the `bots.*` RPCs are the writers, while `invapp workflow store list bots/docs/` remains readable. A change
 reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes `bots/<name>`,
-`bots/<name>/memory`, `bots/<name>/label` and `bots/<name>/generation` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset
+`bots/<name>/memory`, `bots/<name>/label`, `bots/<name>/paused` and `bots/<name>/generation` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset
 the daily cap.
 
 **Ready-made bots.** The Bots panel and the phone's Bots screen offer some (`packages/client-runtime/src/botStarters.ts`).
@@ -190,6 +191,7 @@ The `room` workflow (version 2) decides what a message does, in plain code:
     `me@example.com` names nobody.
   - `@all`, or no mention, reaches every bot of the project that listens.
   - A name the project has no bot for is reported back to the room. The message still reaches the bots it did name.
+  - A paused bot takes nothing (see "Pausing one").
 
 It starts one `bot` run for each bot reached, keyed `<room run>/<name>`, so a step run again starts no second. When the
 message named a bot that isn't there, or reached nobody, it tells the room: `[bot report] room: … · <run link>`.
@@ -499,9 +501,24 @@ project on it, with a line of your own if you add one. The page then lists the r
   are. What you add stands outside the fence, and the bot follows it as it does a message in the room.
 - **One task a press.** A press again after a lost answer is the same task. Closed and merged items can be given too.
 - **It waits for nothing.** Unlike a label's items, it starts beside the bot's other tasks. A bot whose day's cap is
-  reached can't be picked.
+  reached, or that is paused, can't be picked.
 
 A label does the same without you there: see the next section.
+
+## Pausing one
+
+**Pause** on a bot's card, or on the phone's Bots screen, holds it until you press **Resume** (`bots.pause`). It takes no
+new task by any route: a message in the room, `@all`, a schedule, a label, an item given from its page, or another bot's
+hand-off. Its record, memory and chat stay, and its chat still answers.
+
+- **Tasks under way go on.** Pausing isn't stopping: say `stop @name` in the room for that.
+- **The room says so when you meant it.** A message that names a paused bot, or reaches only paused ones, gets
+  `[bot report] room: @docs is paused and didn't take this: …`. One for everyone goes to the others and says nothing.
+  Nothing waits for it: send the message again once it is resumed.
+- **Labels wait.** What is labelled meanwhile is taken after you resume it, one at a time as always.
+- **An edit doesn't resume it.** The pause is beside the record, which an edit replaces. Deleting the bot clears it.
+
+Your own bots, outside any project, take no tasks, so they have no such button.
 
 ## A label that starts it
 
