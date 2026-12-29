@@ -50,7 +50,11 @@ if [ "${1:-}" != --check ]; then
     echo
     echo "conflicts:"
     git diff --name-only --diff-filter=U | while read -r file; do
-      why=$(edited_table | grep -F "| \`$file\` |" | sed -n 's/^| *`[^`]*` *| *\(.*\) *|$/\1/p' | head -1)
+      # awk, not grep: a row's columns are padded, and a file with no row is no failure (set -e would end the list there).
+      why=$(edited_table | file=$file awk '
+        BEGIN {name = "`" ENVIRON["file"] "`"}
+        {sub(/^\| */, "")}
+        index($0, name) == 1 && sub(/^`[^`]*` *\| */, "") {sub(/ *\|$/, ""); if (!n++) print}')
       echo "  $file${why:+  (in the fork: $why)}"
     done
     echo

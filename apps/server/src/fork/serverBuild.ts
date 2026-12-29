@@ -7,7 +7,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { ServerBuild } from "@t3tools/contracts";
+import { ServerBuild } from "@t3tools/contracts/serverBuild";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

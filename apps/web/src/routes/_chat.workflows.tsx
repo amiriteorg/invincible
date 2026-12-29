@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { createFileRoute } from "@tanstack/react-router";
 
@@ -5,18 +6,12 @@ import { readWorkflowPane } from "../components/workflows/workflowPane.logic";
 import { WorkflowsPage, type WorkflowsSearch } from "../components/workflows/WorkflowsPage";
 
 const PARAM_MAX = 200;
-const paramGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const sliceParam = (value: unknown) => {
   if (typeof value !== "string") return undefined;
   let sliced = value;
   if (value.length > PARAM_MAX) {
-    // Cut between grapheme clusters so a flag or joined emoji is never left half drawn.
-    let end = 0;
-    for (const { index, segment } of paramGraphemes.segment(value)) {
-      if (index + segment.length > PARAM_MAX) break;
-      end = index + segment.length;
-    }
+    let end = graphemePrefix(value, PARAM_MAX).length;
     // A blank whole-cluster prefix falls back to the code-point cut, so a nonblank explicit env stays explicit.
     if (!value.slice(0, end).trim()) {
       end = splitsSurrogatePair(value, PARAM_MAX) ? PARAM_MAX - 1 : PARAM_MAX;
@@ -38,7 +33,11 @@ export const Route = createFileRoute("/_chat/workflows")({
     ...(raw.view === "bots" && raw.add === true ? { add: true } : {}),
     bot: raw.view === "bots" && typeof raw.bot === "string" && raw.bot.trim() ? raw.bot : undefined,
     ...(raw.view === "queue" && raw.detail === "run" ? { detail: "run" as const } : {}),
-    ...(raw.definitions === true || raw.definitions === "true" ? { definitions: true } : {}),
+    ...(raw.definitions === "all"
+      ? { definitions: "all" as const }
+      : raw.definitions === true || raw.definitions === "true"
+        ? { definitions: true }
+        : {}),
     // Kept whole: a cut name or path would open, and save over, a different file or project.
     file: typeof raw.file === "string" && raw.file.trim() ? raw.file : undefined,
     project: typeof raw.project === "string" && raw.project.trim() ? raw.project : undefined,

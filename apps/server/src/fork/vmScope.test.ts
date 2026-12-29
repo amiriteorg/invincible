@@ -5,17 +5,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
-import {
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  type ServerProvider,
-  type TextGenerationError,
-  WorkspaceFoldersError,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { WorkspaceFoldersError } from "@t3tools/contracts/workspaceFolders";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import {
   AgentScope,
@@ -734,10 +730,10 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  // The ACP runtime asks the scope for each launch but one it contains itself (`ownDescendantProcessGroups`, on Linux), or
-  // one through a shell (Windows'), which would run a routed agent on the host with no refusal: nothing the server runs
-  // may set it.
-  it("every agent launch reaches the scope: no code outside tests sets ownDescendantProcessGroups", () => {
+  // The ACP runtime asks the scope for every launch. Upstream once let a caller contain one itself
+  // (`ownDescendantProcessGroups`), which would run a routed agent on the host with no refusal: no such way out may
+  // come back. (One through a shell, Windows', keeps its own command line.)
+  it("every agent launch reaches the scope: the ACP runtime wraps each, and nothing sets ownDescendantProcessGroups", () => {
     const setting = [
       "apps/server/src",
       ...NodeFS.readdirSync(NodePath.join(REPO, "packages")).map((name) => `packages/${name}/src`),
@@ -753,7 +749,21 @@ describe("a project's agents in its microVM", () => {
           "ownDescendantProcessGroups",
         ),
       );
-    assert.deepStrictEqual(setting, ["packages/provider-acp/src/server/AcpSessionRuntime.ts"]);
+    assert.deepStrictEqual(setting, []);
+    const runtime = NodeFS.readFileSync(
+      NodePath.join(REPO, "packages/provider-acp/src/server/AcpSessionRuntime.ts"),
+      "utf8",
+    );
+    assert.include(runtime, "  const scopedLaunch = yield* agentScope.wrap({\n");
+    assert.include(
+      runtime,
+      "  const scopedSpawnCommand = spawnCommand.shell ? spawnCommand : { ...scopedLaunch, shell: false };\n",
+    );
+    assert.strictEqual(runtime.split("ChildProcess.make(").length, 2);
+    assert.include(
+      runtime,
+      "ChildProcess.make(scopedSpawnCommand.command, scopedSpawnCommand.args, {",
+    );
   });
 
   // The one provider whose sessions open in a routed project is the ACP registry's, Invincible-Agent's: vmScope.ts names

@@ -1,14 +1,8 @@
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -38,6 +32,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -443,6 +438,9 @@ const moveThread = (toolOverrides: ThreadToolOverrides | undefined) =>
             Layer.mock(Projects.ProjectService)({}),
             Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
             Layer.mock(PeerForwarding.PeerForwarding)({}),
+            Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({
+              getByCommandId: () => Effect.succeedNone,
+            }),
             Layer.mock(HandoffGit.HandoffGit)({}),
             Layer.mock(TaskFolders.TaskFolders)({}),
             Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({

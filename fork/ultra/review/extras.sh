@@ -14,7 +14,8 @@
 #   health timer stays on, so the owner hears if it goes down;
 # - /etc/invz-inv2r/review-agent.sh, root's: the agent's launcher, which gives it the run's token file, never the token;
 # - the zone's settings, as its user: the launcher as its one agent, the built-in Codex and Claude off, guest links,
-#   linked servers, the MCP gateway, workflows and prompt suggestions off (fork/ultra/zone-policy.json's inv2r).
+#   workflows and prompt suggestions off (fork/ultra/zone-policy.json's inv2r). Linked servers and the MCP gateway are
+#   set off for a release that still has those settings; a newer one takes it from the managed policy alone (README.md).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=fork/ultra/review/vars.sh

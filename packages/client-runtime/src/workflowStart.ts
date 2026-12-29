@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Start run copy stays English until its words join the catalogs (FORK.md) */
 // Fork: starting a workflow run by hand from a client, shared by web and the phone.
-import type { ServerProvider, WorkflowField, WorkflowSummary } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { WorkflowField, WorkflowSummary } from "@t3tools/contracts/workflow";
 
 export type WorkflowStartInput =
   | { readonly ok: true; readonly input: unknown }

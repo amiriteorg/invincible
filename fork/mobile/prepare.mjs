@@ -7,7 +7,7 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import { DISPLAY_NAME, PRODUCT } from "../ids.ts";
-import { rekeyCatalog, rekeyMapFor } from "../rebrand.ts";
+import { rebrand, rekeyCatalog, rekeyMapFor, WRAPPED_RANK } from "../rebrand.ts";
 import { leftIn, readInside } from "./check-native.mjs";
 
 const require = NodeModule.createRequire(import.meta.url);
@@ -28,9 +28,9 @@ export const EDITS = [
     to: '\nimport { withFork } from "../../fork/mobile/config.ts";\nexport default withFork(config);\n',
   },
   {
-    file: "apps/mobile/metro.config.js",
-    from: "    withUniwindConfig(config, {",
-    to: '    withUniwindConfig(require("../../fork/mobile/metro.cjs").withFork(config), {',
+    file: "apps/mobile/metro.base.js",
+    from: "module.exports = withUniwindConfig(config, {",
+    to: 'module.exports = withUniwindConfig(require("../../fork/mobile/metro.cjs").withFork(config), {',
   },
   // The stock theme's accent is ice, as the web's (fork/rebrand.ts, ACCENT): focus, the primary action, its
   // text, a switch that's on and an update's badge. Light, a steel ice that takes white text; dark, a pale ice that takes dark text. Other themes keep theirs.
@@ -146,6 +146,16 @@ export async function preparedTranslations(root, read) {
     });
 }
 
+/** Wrapped's page for the phone's WebView: upstream's web code and its words, built once into JSON the wording never sees. */
+export const WRAPPED = "apps/mobile/src/features/wrapped/wrappedWebBundle.generated.json";
+
+/** WRAPPED with T3's name and mark replaced, and nothing else: it is minified code, where the wording would find more. */
+export function preparedWrapped(text) {
+  return WRAPPED_RANK.reduce((out, [pattern, to]) => out.replace(pattern, to), text)
+    .replaceAll("T3 Code", PRODUCT)
+    .replace(/M33\.4509 93V47\.56H15\.5309[A-Za-z\d. -]*/g, (mark) => rebrand(mark));
+}
+
 export function prepared(text, { file, from, to }) {
   const parts = text.split(from);
   if (parts.length !== 2)
@@ -216,6 +226,7 @@ if (import.meta.main) {
   const files = preparedFiles(read);
   // The translations are made before anything is written too, and the native code is checked as it will be built.
   const translations = await preparedTranslations(ROOT, read);
+  const wrapped = [WRAPPED, preparedWrapped(read(WRAPPED))];
   const left = leftIn(ROOT, files);
   if (left.length > 0) {
     console.error(
@@ -223,7 +234,7 @@ if (import.meta.main) {
     );
     process.exit(1);
   }
-  writeInside(ROOT, inWriteOrder([...files, ...translations]));
+  writeInside(ROOT, inWriteOrder([...files, ...translations, wrapped]));
   for (const file of files.keys()) console.log(`${file}: the fork's`);
-  console.log(`${TRANSLATIONS}: no T3`);
+  for (const folder of [TRANSLATIONS, WRAPPED]) console.log(`${folder}: no T3`);
 }

@@ -3,26 +3,26 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
   NodeId,
-  type OrchestrationV2ThreadProjection,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
-  type ServerProvider,
   ThreadId,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -121,8 +121,13 @@ const service = (toolOverrides: ThreadToolOverrides | undefined) => {
       Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
+        SqlitePersistence.layerMemory,
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-wall-agents-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           hasReceipt: () => Effect.succeed(false),
+          hasAcceptedReceipt: () => Effect.succeed(false),
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
           getThreadRecords: () => Effect.succeed(parent),

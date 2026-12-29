@@ -16,9 +16,10 @@ import {
   workflowStartHint,
   workflowValuesOf,
 } from "@t3tools/client-runtime/workflow-start";
-import type { EnvironmentId, WorkflowField, WorkflowSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowField, WorkflowSummary } from "@t3tools/contracts/workflow";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ChevronRightIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";
 

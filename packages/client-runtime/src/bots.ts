@@ -6,12 +6,10 @@ import {
   type BotRecord,
   type BotRecordInput,
   type BotSpentDay,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-  type ServerProvider,
-  type WorkflowQuestion,
-  type WorkflowRun,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 
 import { botOutcome, botRunCost } from "./botRunEnd.ts";
 import { MORNING_BRIEF_INSTRUCTIONS, BRIEF_STARTER_NAME, type BotStarter } from "./botStarters.ts";

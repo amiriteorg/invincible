@@ -10,7 +10,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
+import { GitCommandError } from "@t3tools/contracts/git";
+import { VcsProcessExitError } from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";

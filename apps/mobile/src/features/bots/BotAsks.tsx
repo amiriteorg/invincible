@@ -3,8 +3,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { BOT_STOP_ANSWER, botAnswer, botAsks, type BotAsk } from "@t3tools/client-runtime/bots";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { workflowQuestionKey, type BotsListResult, type EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotsListResult } from "@t3tools/contracts/bots";
+import { workflowQuestionKey } from "@t3tools/contracts/workflow";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useState } from "react";
 import { ScrollView, View } from "react-native";
 

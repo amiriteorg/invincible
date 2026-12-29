@@ -5,14 +5,14 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import { attemptChanges, lastRunMs } from "@t3tools/client-runtime/thread-compare";
 import { threadSpend } from "@t3tools/client-runtime/thread-spend";
-import type { ThreadGroup } from "@t3tools/contracts";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import { Link } from "@tanstack/react-router";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { useGT } from "gt-react";
 import { Columns2Icon } from "lucide-react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { create } from "zustand";
 
 import { useFormattingLocale } from "../../i18n/I18nProvider";

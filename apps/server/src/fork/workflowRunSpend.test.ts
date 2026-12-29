@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import type { ThreadUsage } from "@t3tools/contracts";
+import type { ThreadUsage } from "@t3tools/contracts/threadUsage";
 import * as Effect from "effect/Effect";
 
 import * as WorkflowRunSpend from "./workflowRunSpend.ts";

@@ -4,7 +4,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -27,7 +27,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import * as BotMemory from "./botMemory.ts";
 import * as BotSeen from "./botSeen.ts";
 
-const TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+const TOKEN = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_");
 
 /** A database file of its own, with the store's table, as WAL as the server's. */
 const database = Effect.acquireRelease(

@@ -1,11 +1,8 @@
 // oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English, outside upstream's catalogs (fork/AGENTS.md)
 import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
-import {
-  type EnvironmentId,
-  type MachineRoute,
-  WS_METHODS,
-  type YourMachine,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { MachineRoute, YourMachine } from "@t3tools/contracts/yourMachines";
 import * as DateTime from "effect/DateTime";
 
 import { connectionAtomRuntime } from "../../connection/runtime";

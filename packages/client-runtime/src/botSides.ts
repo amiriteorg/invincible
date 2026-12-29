@@ -1,15 +1,15 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 // The app has two sides: code, with its threads, and bots, with their chats and rooms. Both clients draw them from here.
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   BotDeliver,
   BotOverviewItem,
   BotOverviewProject,
   BotsOverviewResult,
-  EnvironmentId,
-  WorkflowQuestion,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 
-export { botTitle } from "@t3tools/contracts";
+export { botTitle } from "@t3tools/contracts/bots";
 
 import { isBotChatThreadId } from "./botRoom.ts";
 import { botStarter } from "./botStarters.ts";

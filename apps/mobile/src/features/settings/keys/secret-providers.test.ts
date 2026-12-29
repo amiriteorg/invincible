@@ -1,10 +1,10 @@
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
-  ProviderDriverKind,
-  SecretProviderId,
-  SecretProviderKind,
   type SecretProviderConfig,
+  SecretProviderKind,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

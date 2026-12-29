@@ -1,10 +1,8 @@
-import {
-  findAgentProfile,
-  type ModelSelection,
-  OrchestratorMcpFailure,
-  type RuntimeMode,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+import { findAgentProfile } from "@t3tools/contracts/agentProfiles";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 
 import { resolveRuntimeMode } from "../mcp/delegatedTaskModes.ts";

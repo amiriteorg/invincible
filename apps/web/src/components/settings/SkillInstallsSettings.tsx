@@ -2,19 +2,21 @@
 // Settings → Tools › Skills: skills installed once for every agent on a server (apps/server/src/fork/skillInstaller.ts).
 // A skill's name and description come from its source, so they're shown as plain text.
 import { useAtomValue } from "@effect/atom-react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, InstalledSkill, SkillInstallFolder } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { InstalledSkill, SkillInstallFolder } from "@t3tools/contracts/skillInstalls";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { mSource } from "gt-react";
 import { DownloadIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type FormEvent } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -158,7 +160,8 @@ export function SkillInstallsSettings({
             description={
               <span className="flex min-w-0 flex-col break-all">
                 <span>
-                  {sourceLabel(skill)} · {formatRelativeTimeLabel(skill.installedAt, nowMs)}
+                  {sourceLabel(skill)} ·{" "}
+                  {formatRelativeTimeLabel(skill.installedAt, mSource, nowMs)}
                 </span>
                 <span>{foldersLabel(skill)}</span>
               </span>

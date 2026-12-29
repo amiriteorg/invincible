@@ -1,8 +1,5 @@
-import {
-  SecretProviderId,
-  SecretProviderKind,
-  type SecretProviderConfig,
-} from "@t3tools/contracts";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import { type SecretProviderConfig, SecretProviderKind } from "@t3tools/contracts/settings";
 import * as Result from "effect/Result";
 import { describe, expect, it } from "vite-plus/test";
 

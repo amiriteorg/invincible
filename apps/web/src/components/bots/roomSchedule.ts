@@ -2,12 +2,12 @@
 // that opens its editor already bound to the room's thread, continuing it, with the message as its prompt. The server
 // sends a keeper-less room's runs through bots.send (apps/server/src/fork/scheduledRoomSend.ts).
 import {
-  BOT_MESSAGE_MAX_CHARS,
   type EnvironmentId,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { BOT_MESSAGE_MAX_CHARS } from "@t3tools/contracts/bots";
 import { roomScheduleTitle } from "@t3tools/client-runtime/bots";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

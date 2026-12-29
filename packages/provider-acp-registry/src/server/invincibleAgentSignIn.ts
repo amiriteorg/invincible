@@ -3,17 +3,15 @@
  * variables once a session starts with them. The agent names its endpoints in ACP's `env_var` methods, but ACP v1
  * readers drop those methods' variables. From 0.8.0 it takes several models: each sign-in then adds one to its list.
  */
+import { AGENT_PRICE_VARIABLE as PRICE, parseAgentPrice } from "@t3tools/contracts/agentPrice";
 import {
-  AGENT_PRICE_VARIABLE as PRICE,
   AGENT_ROUTES_VARIABLE as ROUTES,
   agentRouteId,
   MAX_AGENT_ROUTES,
-  parseAgentPrice,
   parseAgentRoutes,
   type AgentRoute,
-  type ProviderAuthMethod,
-  type ProviderSetupError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentRoutes";
+import type { ProviderAuthMethod, ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ProviderAuthFlowContext } from "@t3tools/provider-core/server/providerAuthFlow";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Deferred from "effect/Deferred";

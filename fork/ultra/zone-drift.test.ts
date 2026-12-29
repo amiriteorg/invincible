@@ -242,6 +242,37 @@ NodeTest.test("a key whose name says secret is only ever set or unset, in the po
   }
 });
 
+NodeTest.test("holds the machine's managed policy to what the zone's policy says of it", () => {
+  const wanted = { value: false, locked: true };
+  const fixture = zone({}, undefined, { managed: { "settings.mcpGatewayEnabled": wanted } });
+  const managed = NodePath.join(NodePath.dirname(fixture.policy), "managed.json");
+  const line = (written?: string) => {
+    if (written !== undefined) NodeFS.writeFileSync(managed, written);
+    const result = drift(fixture, "--managed-policy", managed);
+    NodeAssert.equal(result.stderr, "");
+    return result.stdout.split("\n")[0];
+  };
+  const says = 'the policy says {"value": false, "locked": true}';
+  try {
+    NodeAssert.equal(line(), `drift  managed settings.mcpGatewayEnabled is unset; ${says}`);
+    NodeAssert.equal(
+      line(JSON.stringify({ settings: { mcpGatewayEnabled: wanted } })),
+      'ok     managed settings.mcpGatewayEnabled = {"value": false, "locked": true}',
+    );
+    // Not locked, the server leaves the gateway on.
+    NodeAssert.equal(
+      line(JSON.stringify({ settings: { mcpGatewayEnabled: { value: false, locked: false } } })),
+      `drift  managed settings.mcpGatewayEnabled = an object; ${says}`,
+    );
+    NodeAssert.equal(
+      line(`{ "${SECRET}": `),
+      `drift  managed settings.mcpGatewayEnabled: the managed policy can't be read; ${says}`,
+    );
+  } finally {
+    fixture.done();
+  }
+});
+
 NodeTest.test("the shipped policy names only settings the server has", () => {
   const policy = JSON.parse(NodeFS.readFileSync(POLICY, "utf8")) as Record<
     string,

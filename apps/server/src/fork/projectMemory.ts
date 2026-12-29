@@ -2,8 +2,8 @@
 // Settings, and given to every agent that works there. Kept in the workflow store under `project-memory/`, one entry a
 // note, scanned for secrets as the owner's memory is (botMemory.ts): a secret is redacted, a note that would be mostly
 // redaction isn't kept, and a delete leaves the note's text in neither the database file nor its log.
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  type ProjectId,
   type ProjectMemoryDeleteResult,
   ProjectMemoryError,
   ProjectMemoryKind,
@@ -11,7 +11,7 @@ import {
   type ProjectMemoryNote,
   type ProjectMemorySaveInput,
   type ProjectMemorySaveResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

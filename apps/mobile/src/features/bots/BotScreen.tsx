@@ -11,7 +11,8 @@ import {
 } from "@t3tools/client-runtime/bots";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { workflowRunState } from "@t3tools/client-runtime/workflows";
-import { EnvironmentId, type WorkflowQuestion, type WorkflowRun } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 import {
   StackActions,
   useIsFocused,
@@ -19,7 +20,7 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { useMessages } from "gt-react-native";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

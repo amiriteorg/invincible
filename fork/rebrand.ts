@@ -62,6 +62,27 @@ const ARTICLE_RULE: readonly [RegExp, string] = [
 const NON_ENGLISH_CATALOG =
   /[\\/]apps[\\/](?:web|mobile|desktop)[\\/]src[\\/]i18n[\\/]translations[\\/](?!en\.json$)[^\\/]+\.json$/;
 
+/**
+ * The monogram (fork/brand/brand.mjs's MARK_PATH) as wide as T3's mark, standing where it stands: for what draws the mark's
+ * path itself, by numbers of its own (Wrapped, on the web and the phone). T3Wordmark has a stand-in (STAND_INS).
+ */
+const MONOGRAM_AS_T3 =
+  "M15.53 50.09L30.55 50.09L30.55 82.7L50.93 50.09L70.24 50.09L70.24 82.7L90.62 50.09L109.92 50.09L83.11 93L55.22 93L55.22 74.12L43.42 93L15.53 93Z";
+
+/**
+ * Wrapped looks a person's spending up in a table of T3 Code's users that ships with the app (wrappedEveryone.ts), so the
+ * fork's name there would be untrue. The sentence says "of people", as Wrapped's others do, in each language it has.
+ */
+export const WRAPPED_RANK: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /(?<=of people|der Leute|de la gente|des gens|osób|das pessoas|людей|av alla)\s+(?:in|en|dans|w|no|в|i)\s+T3 Code(?=\.)/g,
+    "",
+  ],
+  [/T3 Code での(?=利用額は[^\]]{0,120}の人を上回りました)/g, ""],
+  [/T3 Code에서(?=[^\]]{0,120}의 사람들보다 많이 썼습니다)/g, ""],
+  [/在 T3 Code 的(?=花费超过了)/g, "的"],
+];
+
 /** In order: hosts and ids first (they contain the shorter names), then names, then what is left of "T3". */
 export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   // Hosts. `t3.chat`/`t3.codes`/`t3.tools` in any form, and upstream's repository as a live address.
@@ -214,7 +235,12 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     DISPLAY_NAME,
   ],
 
+  // T3's mark by its path, and by the box around it.
+  [/M33\.4509 93V47\.56H15\.5309[A-Za-z\d. -]*/g, MONOGRAM_AS_T3],
+  [/(?<![\d.])15\.5309 37 94\.3941 56\.96(?!\d)/g, "15.5 37 94.4 57"],
+
   // The product.
+  ...WRAPPED_RANK,
   [PRODUCT_NAME, PRODUCT],
   [/<strong>T3<\/strong> Code/g, `<strong>${PRODUCT}</strong>`],
   [/\bT3\s+Connect\b/g, "cloud connect"],

@@ -1,12 +1,9 @@
 // An agent step naming its MCP servers (`mcpServers`) launches its new thread with every other server the project has
 // turned off (apps/server/src/fork/botTools.ts), on an agent whose MCP wall holds; on any other it's refused before
 // launch. One that names none launches as before.
-import {
-  DEFAULT_SERVER_SETTINGS,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

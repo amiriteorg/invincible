@@ -2,12 +2,14 @@
 // A project's memory (apps/server/src/fork/projectMemory.ts): what agents and people saved for every agent working in
 // the project. Each checkout's server keeps its own. A note's text came from an agent, so it is shown as plain text.
 import { useAtomValue } from "@effect/atom-react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { ProjectMemoryKind, ProjectMemoryNote } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { ProjectMemoryKind, ProjectMemoryNote } from "@t3tools/contracts/projectMemory";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { mSource } from "gt-react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type FormEvent } from "react";
 
@@ -15,7 +17,6 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -164,7 +165,7 @@ function CheckoutMemory({
             }
             description={[
               note.threadId === null ? "Saved by a person" : "Saved by an agent",
-              formatRelativeTimeLabel(note.at, nowMs),
+              formatRelativeTimeLabel(note.at, mSource, nowMs),
               ...(note.redacted ? ["a secret was taken out"] : []),
             ].join(" · ")}
             control={

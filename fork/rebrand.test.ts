@@ -9,7 +9,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { MARK_PATH } from "./brand/brand.mjs";
-
 import {
   DESKTOP_ID,
   DISPLAY_NAME,
@@ -19,6 +18,7 @@ import {
   SCHEME,
   SERVER_PORT,
 } from "./ids.ts";
+import { preparedWrapped, WRAPPED } from "./mobile/prepare.mjs";
 import {
   isRebranded,
   isServerStatusFile,
@@ -271,7 +271,7 @@ NodeTest.test(
     for (const [file, text] of [
       // Where the server gives it to each file it loads, and the file the editor's New file starts from.
       ["apps/server/src/workflows/WorkflowRuntime.ts", "T3: { ...t3, workflow },"],
-      ["apps/web/src/components/workflows/WorkflowDefinitionEditor.tsx", "} = T3;"],
+      ["apps/web/src/components/workflows/newWorkflow.js.template", "} = T3;"],
     ] as const) {
       const path = NodePath.join(root, file);
       const source = NodeFS.readFileSync(path, "utf8");
@@ -319,10 +319,21 @@ NodeTest.test(
       for (const [index, line] of before.entries()) {
         if (line === after[index]) continue;
         lines += 1;
+        // A tag whose options stand on lines of their own (`gt({ … })`) is read with the template it tags.
+        const opened = /^\s*\}\)`/.test(line)
+          ? before.slice(0, index).findLastIndex((above) => /\b(?:gt|msg|part)\(\{$/.test(above))
+          : -1;
+        const from = opened === -1 ? index : opened;
         for (const kept of keptPatterns)
           NodeAssert.deepEqual(
-            after[index]!.match(kept) ?? [],
-            line.match(kept) ?? [],
+            after
+              .slice(from, index + 1)
+              .join(" ")
+              .match(kept) ?? [],
+            before
+              .slice(from, index + 1)
+              .join(" ")
+              .match(kept) ?? [],
             `${file}:${index + 1}`,
           );
       }
@@ -422,7 +433,8 @@ const HOLDS: ReadonlyArray<readonly [string, string]> = [
   ["packages/shared/src/desktopAppControl.ts", "`invapp-${userKey}`"],
   ["packages/shared/src/managedPolicyFile.ts", '"/etc/invincible-app/policy.json"'],
   ["packages/shared/src/git.ts", 'WORKTREE_BRANCH_PREFIX = "inv";'],
-  ["apps/server/src/telemetry/AnalyticsService.ts", "FORK_USAGE_DATA_BY_DEFAULT: boolean = false;"],
+  ["packages/contracts/src/settings.ts", "FORK_USAGE_DATA_BY_DEFAULT: boolean = false;"],
+  ["packages/contracts/src/settings.ts", "FORK_AGENT_FEEDBACK: boolean = false;"],
   ["apps/web/src/components/chat/useComposerSend.ts", "FORK_STAR_PROMPT: boolean = false;"],
   ["apps/web/src/components/settings/SettingsPanels.tsx", "FORK_STORE_LINKS: boolean = false;"],
   [
@@ -445,6 +457,8 @@ NodeTest.test("no source default names T3 Code's home, and no bundle an SSH host
     "apps/server/src/cli/browser.ts",
     "apps/desktop/src/app/DesktopStatePaths.ts",
     "apps/server/src/device/sshDeviceScript.ts",
+    "apps/server/src/device/sshDevice.raw.cjs",
+    "packages/shared/src/managedPolicyFile.ts",
   ])
     NodeAssert.doesNotMatch(read(file), /["/']\.t3["/']/, file);
   NodeAssert.doesNotMatch(
@@ -744,6 +758,77 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "what draws T3's mark by its path draws the monogram, as wide and standing in the same place",
+  () => {
+    const read = (file: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
+    const points = (path: string) =>
+      [...path.matchAll(/([\d.]+) ([\d.]+)/g)].map((found) => [Number(found[1]), Number(found[2])]);
+    const scale = 94.3941 / 220;
+    const monogram = points(MARK_PATH).map(([x, y]) => [
+      15.5309 + x! * scale,
+      93 + (y! - 100) * scale,
+    ]);
+    for (const file of [
+      "apps/web/src/components/t3WordmarkPath.ts",
+      "packages/client-runtime/src/state/wrapped.ts",
+    ]) {
+      const built = rebrand(read(file), file);
+      NodeAssert.doesNotMatch(built, /M33\.4509/, file);
+      const drawn = points(/T3_WORDMARK_PATH =\s*"([^"]+)";/.exec(built)![1]!);
+      NodeAssert.equal(drawn.length, monogram.length, file);
+      for (const [index, [x, y]] of drawn.entries())
+        NodeAssert.ok(
+          Math.abs(x! - monogram[index]![0]!) < 0.01 && Math.abs(y! - monogram[index]![1]!) < 0.01,
+          `${file}: point ${index}`,
+        );
+    }
+  },
+);
+
+NodeTest.test(
+  "Wrapped ranks a person among people, never the fork's: the table is T3 Code's users",
+  () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(root, file), "utf8");
+    const slides = "apps/web/src/components/wrapped/slides.tsx";
+    NodeAssert.match(read(slides), /You outspent[\s\S]{0,160}of people in T3 Code\./);
+    NodeAssert.match(rebrand(read(slides), slides), /You outspent[\s\S]{0,160}of people\.\s*<\/T>/);
+
+    // Upstream's hash of the sentence, by which every language's catalog holds it.
+    const key = "43f77ac1986763a8";
+    const said = (entry: unknown) =>
+      (entry as ReadonlyArray<unknown>)
+        .map((part) => (typeof part === "string" ? part : "93%"))
+        .join("");
+    const catalogs = "apps/web/src/i18n/translations";
+    const pages: Array<readonly [string, string, unknown]> = NodeFS.readdirSync(
+      NodePath.join(root, catalogs),
+    )
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => {
+        const file = `${catalogs}/${name}`;
+        return [
+          name,
+          said(JSON.parse(read(file))[key]),
+          JSON.parse(rebrand(read(file), file))[key],
+        ];
+      });
+    NodeAssert.ok(pages.length >= 11);
+    for (const [name, before, after] of pages) {
+      NodeAssert.match(before, /T3 Code/, name);
+      // Korean named the product first, so its sentence opens with the space that followed, which a page doesn't draw.
+      NodeAssert.doesNotMatch(said(after).trimStart(), new RegExp(`T3|${PRODUCT}| {2}| \\.`), name);
+    }
+
+    const phone = JSON.parse(preparedWrapped(read(WRAPPED))) as { readonly js: string };
+    NodeAssert.match(phone.js, /"You outspent"/);
+    NodeAssert.match(phone.js, /"of people\."/);
+    NodeAssert.doesNotMatch(phone.js, new RegExp(`of people in ${PRODUCT}`));
+  },
+);
+
+NodeTest.test(
   "a bundle that still draws T3's mark fails the dist check; the monogram passes",
   () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-dist-"));
@@ -756,16 +841,23 @@ NodeTest.test(
       );
     };
     try {
-      const drawn = (file: string) =>
-        /<path\s+d="([^"]+)"/.exec(NodeFS.readFileSync(file, "utf8"))?.[1] ??
-        /const MONOGRAM =\s*"([^"]+)";/.exec(NodeFS.readFileSync(file, "utf8"))![1]!;
-      const t3 = check(
-        drawn(NodePath.join(import.meta.dirname, "../apps/web/src/components/T3Wordmark.tsx")),
+      const drawn = (source: string) =>
+        /const (?:T3_WORDMARK_PATH|MONOGRAM) =\s*"([^"]+)";/.exec(source)![1]!;
+      const upstream = NodePath.join(
+        import.meta.dirname,
+        "../apps/web/src/components/t3WordmarkPath.ts",
       );
+      const source = NodeFS.readFileSync(upstream, "utf8");
+      const t3 = check(drawn(source));
       NodeAssert.equal(t3.status, 1, t3.stdout);
       NodeAssert.match(t3.stdout, /^mark\t/m);
-      const ours = check(drawn(NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx")));
-      NodeAssert.equal(ours.status, 0, ours.stdout);
+      for (const own of [
+        NodeFS.readFileSync(NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx"), "utf8"),
+        rebrand(source, upstream),
+      ]) {
+        const ours = check(drawn(own));
+        NodeAssert.equal(ours.status, 0, ours.stdout);
+      }
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }

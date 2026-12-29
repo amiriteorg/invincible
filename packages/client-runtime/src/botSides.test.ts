@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { type BotOverviewItem, type BotOverviewProject, EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotOverviewItem, BotOverviewProject } from "@t3tools/contracts/bots";
 
 import { isBotThreadId } from "./botRoom.ts";
 import { botStarter } from "./botStarters.ts";

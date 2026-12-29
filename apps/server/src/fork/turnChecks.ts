@@ -1,6 +1,7 @@
 // What the critic (turnCritic.ts) has besides the request, reply and diff: Alchemi's static checks of the turn, where
 // that tool is installed, and the issues linked to the thread. Neither stops a review: one that fails says so.
-import type { CheckpointRef, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { CheckpointRef } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

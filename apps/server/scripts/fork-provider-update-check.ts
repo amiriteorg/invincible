@@ -7,17 +7,17 @@ import * as NodeUtil from "node:util";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Socket } from "effect/socket";
-import { RpcClient, RpcSerialization } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import { AuthOrchestrationReadScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationReadScope,
-  AuthProvidersManageScope,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION,
-  WsRpcGroup,
-  type ServerProvider,
-} from "@t3tools/contracts";
-import { scrubFeedbackText } from "../src/feedback/scrubFeedback.ts";
+} from "@t3tools/contracts/environment";
+import { WsRpcGroup } from "@t3tools/contracts/rpc";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { scrubFeedbackText } from "@t3tools/shared/telemetryScrub";
 
 const { values } = NodeUtil.parseArgs({
   options: {

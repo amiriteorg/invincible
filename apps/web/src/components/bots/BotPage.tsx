@@ -9,7 +9,8 @@ import {
   botTaskRow,
   formatBotSpend,
 } from "@t3tools/client-runtime/bots";
-import type { EnvironmentId, WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 import { Link } from "@tanstack/react-router";
 import {
   BotIcon,

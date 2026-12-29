@@ -1,15 +1,14 @@
 import { configuredSecretSources } from "@t3tools/client-runtime/secret-request";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import {
   ProviderDriverKind,
-  ProviderInstanceId,
-  SecretProviderId,
-  SecretProviderKind,
-  type ManagedPolicySummary,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { SecretProviderKind, type ServerSettings } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -469,7 +468,7 @@ describe("keySources", () => {
 describe("keySuggestions", () => {
   it("offers the driver's own variables that are not set yet", () => {
     expect(keySuggestions(driver("kiro"), [])).toEqual([
-      { name: "KIRO_API_KEY", label: "Kiro API key", sensitive: true },
+      { name: "KIRO_API_KEY", label: "API key", sensitive: true },
     ]);
     expect(
       keySuggestions(driver("kiro"), [{ name: "KIRO_API_KEY", value: "", sensitive: true }]),

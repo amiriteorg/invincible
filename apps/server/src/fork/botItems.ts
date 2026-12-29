@@ -1,13 +1,8 @@
 // The issue or pull request a bot is given, by its label (botLabels.ts) or by hand from the item's page (`bots.give`):
 // what this server reads of it, for the run's brief to fence as data (fork/workflows/lib/bot.mjs, `itemBlock`).
-import {
-  type BotItemRef,
-  BotsRequestError,
-  type IssueDetail,
-  type IssueRef,
-  type PullRequestDetail,
-  type PullRequestRef,
-} from "@t3tools/contracts";
+import { type BotItemRef, BotsRequestError } from "@t3tools/contracts/bots";
+import type { IssueDetail, IssueRef } from "@t3tools/contracts/issue";
+import type { PullRequestDetail, PullRequestRef } from "@t3tools/contracts/pullRequest";
 import * as Effect from "effect/Effect";
 
 import type * as IssueService from "../issue/IssueService.ts";

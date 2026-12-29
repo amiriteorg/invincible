@@ -2,12 +2,9 @@
  * Invincible-Agent is there from the start, as Codex and Claude are (FORK.md, 11.): each server adds it to its agents
  * once, before its first list of them. Nothing of it is fetched until someone presses Install (invincibleAgentInstall.ts).
  */
-import {
-  isManagedDriverAllowed,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerSettings,
-} from "@t3tools/contracts";
+import { isManagedDriverAllowed } from "@t3tools/contracts/managedPolicy";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

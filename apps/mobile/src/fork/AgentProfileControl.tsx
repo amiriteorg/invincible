@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English until its words join the catalogs (FORK.md) */
-import type { AgentProfile } from "@t3tools/contracts";
+import type { AgentProfile } from "@t3tools/contracts/agentProfiles";
 
 import { ComposerInlineControl } from "../components/ComposerToolbar";
 import * as Dialog from "../components/ui/Dialog";

@@ -1,4 +1,6 @@
-import type { AgentProfile, ServerSettings, ThreadToolOverrides } from "@t3tools/contracts";
+import type { AgentProfile } from "@t3tools/contracts/agentProfiles";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 
 import { narrowed, onlyMcpServers } from "./botTools.ts";
 

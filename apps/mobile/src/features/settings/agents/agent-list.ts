@@ -6,22 +6,28 @@ import {
   deriveInstanceId,
 } from "@t3tools/client-runtime/provider-instance-ids";
 import {
-  defaultInstanceIdForDriver,
+  type AcpRegistrySearchAgent,
+  resolveOfficialAcpRegistryIconUrl,
+} from "@t3tools/contracts/acpRegistry";
+import {
   isManagedDriverAllowed,
   isManagedSettingPath,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  providerInstanceConfigEnabledFlag,
-  resolveOfficialAcpRegistryIconUrl,
-  resolveProviderInstanceEnabled,
-  withProviderUsageAccess,
-  type AcpRegistrySearchAgent,
   type ManagedPolicySummary,
+} from "@t3tools/contracts/managedPolicy";
+import {
+  defaultInstanceIdForDriver,
+  ProviderDriverKind,
   type ProviderInstanceConfig,
+  ProviderInstanceId,
   type ProviderInstanceMutation,
-  type ServerProvider,
+  withProviderUsageAccess,
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import {
+  providerInstanceConfigEnabledFlag,
+  resolveProviderInstanceEnabled,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 
 import type { MessageResolver } from "../../../i18n/messages";
 

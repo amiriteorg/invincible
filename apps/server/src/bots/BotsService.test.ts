@@ -8,29 +8,30 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
+} from "@t3tools/contracts/auth";
+import {
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   GuestMessageId,
   GuestShareId,
-  IssueTrackerKind,
   MessageId,
   NodeId,
-  type OrchestrationV2ServerCommand,
   PositiveInt,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type PullRequestDetail,
-  PullRequestOperationError,
   RunId,
   RuntimeRequestId,
-  type ServerProvider,
-  type ServerSettings as ServerSettingsType,
   ThreadId,
   TurnItemId,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type PullRequestDetail, PullRequestOperationError } from "@t3tools/contracts/pullRequest";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings as ServerSettingsType,
+} from "@t3tools/contracts/settings";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -64,6 +65,7 @@ import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowR
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -129,6 +131,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
       Effect.andThen(WorkflowOpenedRunReceiptsMigration),
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
+      Effect.andThen(WorkflowStepMessageMigration),
     ),
     database,
   );
@@ -1463,7 +1466,7 @@ describe("BotsService", () => {
                 title: "Room",
                 continuation: {
                   messageId: MessageId.make("msg-cont"),
-                  text: "sneak turn start",
+                  resumeRunId: RunId.make("run-cont"),
                 },
               },
             },

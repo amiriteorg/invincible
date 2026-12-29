@@ -4,16 +4,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProviderInstanceId,
-  ThreadId,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import * as ServerConfig from "../config.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -83,6 +81,9 @@ const callFrom = (
         Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(ServerSettings.ServerSettingsService)({ managedPolicy: undefined }),
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-wall-forge-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
         NodeServices.layer,
         NodeCrypto.layer,
       ),

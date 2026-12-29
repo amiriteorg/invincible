@@ -1,7 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { botOfRun, botOutcome } from "@t3tools/client-runtime/bot-run-end";
 import { botTitle } from "@t3tools/client-runtime/bot-sides";
-import { EnvironmentId, type WorkflowRun } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import { ArrowUpRightIcon } from "lucide-react";
 
 import ChatMarkdown from "../ChatMarkdown";

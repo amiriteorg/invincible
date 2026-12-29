@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ServerProvider, WorkflowField } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { WorkflowField } from "@t3tools/contracts/workflow";
 
 import {
   initialWorkflowValues,

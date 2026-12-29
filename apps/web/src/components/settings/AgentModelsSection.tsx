@@ -5,7 +5,8 @@ import {
   moveAgentModel,
   withAgentModels,
 } from "@t3tools/client-runtime/invincible-agent";
-import { agentRouteId, type AgentRoute, type ProviderInstanceConfig } from "@t3tools/contracts";
+import { agentRouteId, type AgentRoute } from "@t3tools/contracts/agentRoutes";
+import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
 import { ArrowDownIcon, ArrowUpIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 

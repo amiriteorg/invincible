@@ -5,10 +5,15 @@
 #   runuser -u invz-<zone> -- python3 -I fork/ultra/zone-drift.py <zone> [--strict]
 #
 # It reads, of the zone, the listed keys alone: of its settings.json (~/.invincible-app/userdata), of its unit's environment
-# (systemctl show invz-<zone>), and of its user's global git config. It prints nothing else of them. It only reports: the
+# (systemctl show invz-<zone>), and of its user's global git config; and of the machine, those of the managed policy
+# (/etc/invincible-app/policy.json, root's, one for every zone). It prints nothing else of them. It only reports: the
 # exit is 0 whatever drifts, unless --strict, which exits 1 on any drift. A settings key the file leaves out is drift too,
-# with the server's default in force, since pinning a value is what the policy is for. --policy, --settings, --gitconfig
-# and --unit-environment stand in for the real ones, as the test does (fork/ultra/zone-drift.test.ts).
+# with the server's default in force, since pinning a value is what the policy is for. --policy, --settings, --gitconfig,
+# --managed-policy and --unit-environment stand in for the real ones, as the test does (fork/ultra/zone-drift.test.ts).
+#
+# The MCP gateway is pinned there because its setting is gone: a server has it on unless the managed policy turns it off.
+# The policy says so in the older way, a lock of mcpGatewayEnabled, which every release takes. The newer
+# "limits": {"mcpGateway": false} stops a release from before the setting went: it refuses a policy it can't enforce.
 #
 # A key or variable whose name says secret (SECRET_NAME) is only ever "set" or "unset", in the policy and in what this
 # prints: the policy may hold nothing else for it, and its value is never printed. Of the unit's environment it prints the
@@ -130,6 +135,7 @@ def main():
     parser.add_argument("--policy", default=str(pathlib.Path(__file__).with_name("zone-policy.json")))
     parser.add_argument("--settings")
     parser.add_argument("--gitconfig")
+    parser.add_argument("--managed-policy", default="/etc/invincible-app/policy.json")
     parser.add_argument("--unit-environment")
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
@@ -141,7 +147,7 @@ def main():
         fail(f"the policy can't be read: {error}")
     except KeyError:
         fail(f"no zone {args.zone} in {args.policy}")
-    for section in ("settings", "unit", "git"):
+    for section in ("settings", "managed", "unit", "git"):
         for name, wanted in policy.get(section, {}).items():
             if SECRET_NAME.search(name) and wanted not in PRESENCE:
                 fail(f'the policy\'s {section} {name} names a secret: write "set" or "unset", never a value')
@@ -198,6 +204,27 @@ def main():
             report(True, f"settings {key} = {json.dumps(value)}")
         else:
             report(False, f"settings {key} = {shown(value)}; the policy says {json.dumps(wanted)}")
+
+    managed, managed_error = {}, None
+    if policy.get("managed"):
+        try:
+            managed = json.loads(pathlib.Path(args.managed_policy).read_text())
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            managed_error = "the managed policy can't be read"
+    for key, wanted in policy.get("managed", {}).items():
+        value = setting(managed, key)
+        if managed_error is not None:
+            report(False, f"managed {key}: {managed_error}; the policy says {json.dumps(wanted)}")
+        elif SECRET_NAME.search(key):
+            presence("managed", key, value not in (MISSING, None, ""), wanted)
+        elif value is MISSING:
+            report(False, f"managed {key} is unset; the policy says {json.dumps(wanted)}")
+        elif same(value, wanted):
+            report(True, f"managed {key} = {json.dumps(value)}")
+        else:
+            report(False, f"managed {key} = {shown(value)}; the policy says {json.dumps(wanted)}")
 
     for name, wanted in policy.get("unit", {}).items():
         if SECRET_NAME.search(name):

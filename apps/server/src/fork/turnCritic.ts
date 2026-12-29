@@ -2,21 +2,21 @@
 // agent's final reply, the turn's diff, and what turnChecks.ts has on it. Its verdict is a notice in the thread; on "revise" its feedback goes back to
 // the agent as Invincible's message, up to the rounds set per message of the person's. Settings live in the workflow
 // store under `turn-critic/`, one entry a thread.
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
-  CommandId,
   isProviderAvailable,
   isProviderTextGenerationCapable,
-  MessageId,
-  type ModelSelection,
-  type OrchestrationV2Run,
-  type ProviderDriverKind,
   type ServerProvider,
-  type ServerSettings as ServerSettingsValue,
-  type ThreadId,
+} from "@t3tools/contracts/server";
+import type { ServerSettings as ServerSettingsValue } from "@t3tools/contracts/settings";
+import {
   type TurnCriticConfig,
   TurnCriticError,
   type TurnCriticState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/turnCritic";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";

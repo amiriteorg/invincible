@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { WorkflowEngine } from "effect/workflow";
+import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
 import * as ServerConfig from "../config.ts";
 

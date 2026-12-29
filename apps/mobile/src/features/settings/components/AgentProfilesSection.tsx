@@ -1,10 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English until its words join the catalogs (FORK.md) */
-import type {
-  AgentProfile,
-  AgentProfiles,
-  RuntimeMode,
-  ServerSettingsPatch,
-} from "@t3tools/contracts";
+import type { AgentProfile, AgentProfiles } from "@t3tools/contracts/agentProfiles";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";

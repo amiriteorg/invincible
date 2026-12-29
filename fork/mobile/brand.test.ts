@@ -17,12 +17,13 @@ import { findings, bundlesAt } from "./check-bundle.mjs";
 import { ICON_DIR, withFork as withForkConfig } from "./config.ts";
 import { MARK_PATH, MARK_SCALE, MARK_VIEWBOX } from "../brand/brand.mjs";
 import { DIR, ICONS, decode, draw } from "./icons.mjs";
-import { TRANSLATIONS, withoutT3 } from "./prepare.mjs";
+import { preparedWrapped, TRANSLATIONS, withoutT3, WRAPPED } from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const COMPONENTS = NodePath.join(ROOT, "apps/mobile/src/components");
 const STUBS = NodePath.join(import.meta.dirname, "stubs");
 const require = NodeModule.createRequire(import.meta.url);
+const { phoneWords } = require("./words.cjs");
 const { BRAND, brandStandIn, withFork } = require("./metro.cjs");
 
 const read = (file: string) => NodeFS.readFileSync(file, "utf8");
@@ -282,6 +283,25 @@ NodeTest.test(
           NodeAssert.deepEqual(after[key], value, `${name} ${key}`);
       NodeAssert.equal(withoutT3(out), out);
     }
+  },
+);
+
+NodeTest.test(
+  "Wrapped, on its screens and in its page's bundle, draws the monogram and no T3 name",
+  () => {
+    const page = read(NodePath.join(ROOT, WRAPPED));
+    const before = JSON.parse(page) as Record<string, unknown>;
+    NodeAssert.ok(findings(page).length > 0);
+    const out = preparedWrapped(page);
+    NodeAssert.deepEqual(findings(out), []);
+    NodeAssert.deepEqual(Object.keys(JSON.parse(out) as object), Object.keys(before));
+    NodeAssert.equal(preparedWrapped(out), out);
+    for (const file of [
+      "apps/mobile/src/features/wrapped/WrappedHorizonVisuals.tsx",
+      "apps/mobile/src/features/wrapped/WrappedRouteScreen.tsx",
+      "packages/client-runtime/src/state/wrapped.ts",
+    ])
+      NodeAssert.deepEqual(findings(phoneWords(read(NodePath.join(ROOT, file)), file)), [], file);
   },
 );
 

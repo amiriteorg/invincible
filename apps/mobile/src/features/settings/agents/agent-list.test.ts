@@ -1,12 +1,12 @@
+import type { AcpRegistrySearchAgent } from "@t3tools/contracts/acpRegistry";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import {
   ProviderDriverKind,
-  ProviderInstanceId,
-  type AcpRegistrySearchAgent,
-  type ManagedPolicySummary,
   type ProviderInstanceConfig,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { MessageResolver } from "../../../i18n/messages";
