@@ -143,8 +143,10 @@ function BotCard({
                     </Badge>
                   ) : null}
                   {record.label ? (
-                    <Badge size="sm" variant="outline">
-                      Label: {record.label}
+                    <Badge size="sm" variant="outline" className="max-w-full" title={record.label}>
+                      <span className="min-w-0 overflow-x-clip text-ellipsis">
+                        Label: {record.label}
+                      </span>
                     </Badge>
                   ) : null}
                 </>
@@ -922,7 +924,7 @@ export function ProjectBotsPanel({
                   </Empty>
                 </div>
               ) : (
-                <div className="grid gap-3">
+                <div className="grid grid-cols-1 gap-3">
                   {data.bots.map((item) => (
                     <BotCard
                       key={item.name}
