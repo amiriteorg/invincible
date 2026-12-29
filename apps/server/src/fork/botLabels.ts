@@ -73,7 +73,7 @@ const withoutStop = (message: string) => message.trim().replace(/\.+$/u, "");
  * Whether the issue's own author put the label on, someone else than the account this server is signed in as. A tracker
  * that names neither the account nor who labelled it says nothing, and the label counts.
  */
-export function labelledByStranger(
+function labelledByStranger(
   detail: Pick<IssueDetail, "author" | "events" | "viewer">,
   label: string,
 ): boolean {
