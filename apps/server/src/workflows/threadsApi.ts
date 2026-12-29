@@ -10,12 +10,19 @@ const noMemory = () =>
 
 /** A thread as an agent step returned it. For inside `step` or `onEnd`. */
 export const threads = {
-  /** The tokens its turns have used so far, and what those that can be priced cost. */
-  usage: (thread: { readonly threadId: string; readonly environment?: string | undefined }) => {
+  /**
+   * The tokens its turns have used so far, and what those that can be priced cost. With `day`, a UTC date, only of the
+   * turns that began on it and ended; a linked machine's thread is read whole.
+   */
+  usage: (thread: {
+    readonly threadId: string;
+    readonly environment?: string | undefined;
+    readonly day?: string | undefined;
+  }) => {
     const environment = thread.environment;
     return Effect.flatMap(WorkflowThreads, (all) =>
       environment === undefined
-        ? all.usage(thread.threadId)
+        ? all.usage(thread.threadId, thread.day)
         : all.peerUsage !== undefined
           ? all.peerUsage(environment, thread.threadId)
           : Effect.fail(

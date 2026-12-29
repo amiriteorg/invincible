@@ -177,6 +177,10 @@ export const BotSpentDay = Schema.Struct({
 });
 export type BotSpentDay = typeof BotSpentDay.Type;
 
+/** What a bot's chat cost today, already in the day's spend; `unpriced` when some of it has no price, which isn't. */
+export const BotChatDay = Schema.Struct({ pricedUsd: Schema.Number, unpriced: Schema.Boolean });
+export type BotChatDay = typeof BotChatDay.Type;
+
 export const BotDayReached = Schema.Struct({
   spentUsd: Schema.Number,
   dayUsd: Schema.Number,
@@ -198,7 +202,10 @@ export const BotListItem = Schema.Struct({
   name: Schema.String,
   record: Schema.NullOr(BotRecord),
   problems: Schema.Array(Schema.String),
+  /** Its tasks', and its chat's where the server `countsChats`. */
   spentToday: Schema.NullOr(BotSpentDay),
+  /** The chat's part of it. Absent without a chat. */
+  chatToday: Schema.optional(BotChatDay),
   dayReached: Schema.NullOr(BotDayReached),
   activeRuns: Schema.Array(BotActiveRun),
   /** The stored record as listed: an editor hands it back to `bots.set` so a save made from an older one is refused. */
@@ -239,6 +246,8 @@ export const BotsListResult = Schema.Struct({
   personal: Schema.optional(Schema.Boolean),
   /** Whether its bots can be paused (`bots.pause`). Absent from an older server. */
   pauses: Schema.optional(Schema.Boolean),
+  /** Whether a bot's chat counts in its day's cap, which then holds its schedules. Absent from an older server. */
+  countsChats: Schema.optional(Schema.Boolean),
   /** Why the list is empty when the path isn't a registered project; read from the registry alone, never the disk. */
   unregistered: Schema.optional(Schema.String),
 });

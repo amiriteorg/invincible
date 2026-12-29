@@ -184,6 +184,15 @@ export function dayReached(
   spent: SpentDayRecord | null | undefined,
   dayUsd: number,
 ): DayReachedResult | null;
+export function withChat(
+  spent: SpentDayRecord | null | undefined,
+  chat: { readonly pricedUsd: number } | null | undefined,
+): SpentDayRecord | null;
+export function heldMessage(input: {
+  readonly name: string;
+  readonly text: string;
+  readonly reached: DayReachedResult;
+}): { readonly said: string; readonly reason: string };
 export function roomThread(entry: unknown): RoomThreadRecord | null;
 export function claimRoom(
   current: unknown,

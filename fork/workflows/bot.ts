@@ -65,6 +65,7 @@ import {
   taskCeiling,
   taskSources,
   validateHandoffPayload,
+  withChat,
 } from "./lib/bot.mjs";
 import { repositoryOf } from "./lib/loop.mjs";
 import { ceilingStop, isCodex, modelFor, spentOf } from "./lib/team.mjs";
@@ -246,6 +247,9 @@ const readGeneration = (raw: Option.Option<unknown>) => {
 // Set by the server while the owner has the bot paused (BOTS.md, "Pausing one"), beside the record, which an edit replaces.
 const pausedKey = (name: string) => `bots/${name}/paused`;
 const dayKey = (name: string, day: string) => `bots/${name}/spent/${day}`;
+// The bot's own chat, whose cost the day's cap counts too (BOTS.md, "Spend").
+const Chat = Schema.Struct({ threadId: Schema.String });
+const chatKey = (name: string) => `bots/${name}/chat`;
 const listedKey = (name: string, runId: string) => `bots/${name}/threads/${runId}`;
 // A task's worktree, beside the workflows folder as the PR loop's and the team's are: in the home, by default.
 /** Where the bot's run goes, from the machines it could go to (BOTS.md, "Placement"): never here by default. */
@@ -604,7 +608,15 @@ const bot = workflow(
       { returns: Schema.Struct({ day: Schema.String, spent: Schema.NullOr(Day) }) },
       Effect.gen(function* () {
         const day = dayOf(Date.now());
-        return { day, spent: Option.getOrNull(yield* store.entry(dayKey(name, day), Day).get) };
+        const tasks = Option.getOrNull(yield* store.entry(dayKey(name, day), Day).get);
+        const chat = Option.getOrNull(yield* store.entry(chatKey(name), Chat).get);
+        const said =
+          chat === null
+            ? null
+            : yield* threads
+                .usage({ threadId: chat.threadId, day })
+                .pipe(Effect.orElseSucceed(() => null));
+        return { day, spent: withChat(tasks, said) };
       }),
     );
     const reached = dayReached(today.spent, own.budget.dayUsd);

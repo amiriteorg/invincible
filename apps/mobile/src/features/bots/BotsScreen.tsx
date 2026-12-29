@@ -2,7 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { type PendingRoomSendKey } from "@t3tools/client-runtime/bot-room";
 import {
-  botSpendSummary,
+  botTodaySummary,
   defaultRoomPrompt,
   formatBotUsd,
   stopBotCommand,
@@ -82,6 +82,10 @@ const failureText = (result: AsyncResult.AsyncResult<unknown, unknown>) => {
 
 function BotRow(props: {
   readonly bot: BotListItem;
+  /** One of the owner's own, which works in its chat alone: no room, no branch and no task to cap. */
+  readonly personal: boolean;
+  /** Whether what its chat spends is in its day (`bots.list`). */
+  readonly countsChats: boolean;
   readonly readOnly: boolean;
   readonly canStop: boolean;
   readonly stopping: boolean;
@@ -92,12 +96,23 @@ function BotRow(props: {
   readonly onEdit: () => void;
   readonly onStop: () => void;
 }) {
-  const { bot } = props;
+  const { bot, personal } = props;
   const record = bot.record;
   const caps =
     record === null
       ? null
-      : `${record.budget.taskUsd === "none" ? "No per-task cap" : `Task ${formatBotUsd(record.budget.taskUsd)}`} · ${botSpendSummary(bot.spentToday, record.budget.dayUsd)}`;
+      : [
+          personal
+            ? null
+            : record.budget.taskUsd === "none"
+              ? "No per-task cap"
+              : `Task ${formatBotUsd(record.budget.taskUsd)}`,
+          personal && !props.countsChats
+            ? null
+            : `Today ${botTodaySummary(bot, { dayUsd: record.budget.dayUsd, personal })}`,
+        ]
+          .filter((cap) => cap !== null)
+          .join(" · ");
   const running = bot.activeRuns.length;
   const paused = bot.pausedAt !== undefined;
   const { onPause } = props;
@@ -123,8 +138,10 @@ function BotRow(props: {
         <Text className="text-sm text-danger-foreground">{bot.problems.join(" ")}</Text>
       ) : (
         <>
-          <Text className="text-sm text-foreground-muted">{botCardSummary(record)}</Text>
-          {caps === null ? null : <Text className="text-sm text-foreground-muted">{caps}</Text>}
+          <Text className="text-sm text-foreground-muted">
+            {personal ? record.agent.model : botCardSummary(record)}
+          </Text>
+          {caps ? <Text className="text-sm text-foreground-muted">{caps}</Text> : null}
         </>
       )}
       {paused ? (
@@ -487,6 +504,7 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
         );
       case "ready": {
         const { list } = state;
+        const personal = list.personal === true;
         const running = list.bots.reduce((total, bot) => total + bot.activeRuns.length, 0);
         const starters = startersToAdd(state);
         return (
@@ -507,55 +525,65 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
               </Text>
             )}
             <BotAsks environmentId={environmentId} bots={list.bots} />
-            <ListSection
-              title="Room"
-              footer={
-                list.room === null
-                  ? "Messages to the room reach its bots. Opening it adds a pinned Room thread."
-                  : list.room.keeper
-                    ? "An agent reads each message and passes it to the right bot."
-                    : "Your messages go straight to the bots, and they answer in the room."
-              }
-            >
-              {list.room === null ? (
-                <ListActionRow
-                  label={list.roomClaimedBy === null ? "Open room" : "The room is being opened…"}
-                  icon="plus"
-                  loading={opening}
-                  disabled={!state.roomCanOpen}
-                  onPress={openRoom}
-                />
-              ) : (
-                <>
+            {personal && list.room === null ? null : (
+              <ListSection
+                title="Room"
+                footer={
+                  list.room === null
+                    ? "Messages to the room reach its bots. Opening it adds a pinned Room thread."
+                    : list.room.keeper
+                      ? "An agent reads each message and passes it to the right bot."
+                      : "Your messages go straight to the bots, and they answer in the room."
+                }
+              >
+                {list.room === null ? (
                   <ListActionRow
-                    label="Open the Room thread"
-                    icon="bubble.left"
-                    onPress={() => openThread({ environmentId, threadId: list.room!.threadId })}
+                    label={list.roomClaimedBy === null ? "Open room" : "The room is being opened…"}
+                    icon="plus"
+                    loading={opening}
+                    disabled={!state.roomCanOpen}
+                    onPress={openRoom}
                   />
-                  <ListActionRow
-                    label="Schedule a message"
-                    icon="calendar.badge.clock"
-                    disabled={state.readOnly || state.offline || projectId === null}
-                    onPress={() =>
-                      scheduleMessage(
-                        list.room!.threadId,
-                        list.bots
-                          .filter((bot) => bot.record?.listen === true)
-                          .map((bot) => bot.name),
-                      )
-                    }
-                  />
-                </>
-              )}
-            </ListSection>
+                ) : (
+                  <>
+                    <ListActionRow
+                      label="Open the Room thread"
+                      icon="bubble.left"
+                      onPress={() => openThread({ environmentId, threadId: list.room!.threadId })}
+                    />
+                    <ListActionRow
+                      label="Schedule a message"
+                      icon="calendar.badge.clock"
+                      disabled={state.readOnly || state.offline || projectId === null}
+                      onPress={() =>
+                        scheduleMessage(
+                          list.room!.threadId,
+                          list.bots
+                            .filter((bot) => bot.record?.listen === true)
+                            .map((bot) => bot.name),
+                        )
+                      }
+                    />
+                  </>
+                )}
+              </ListSection>
+            )}
             <ListSection
               title="Bots"
-              footer={list.bots.length === 0 ? "No bots in this project yet." : undefined}
+              footer={
+                list.bots.length > 0
+                  ? undefined
+                  : personal
+                    ? "No bots of your own yet."
+                    : "No bots in this project yet."
+              }
             >
               {list.bots.map((bot) => (
                 <BotRow
                   key={bot.name}
                   bot={bot}
+                  personal={personal}
+                  countsChats={list.countsChats === true}
                   readOnly={state.readOnly || state.offline}
                   canStop={state.canSend}
                   stopping={stopping.has(bot.name)}

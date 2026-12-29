@@ -25,12 +25,15 @@ export class ScheduledRoomSend extends Context.Service<
   {
     /**
      * Sends `text` to the bots of the keeper-less room whose thread is `threadId`, once per `idempotencyKey`, and
-     * says whether it did: `false` for any other thread. A room the store no longer names is refused.
+     * says whether it did: `false` for any other thread. A room the store no longer names is refused, and so is a bot's
+     * chat at its day's cap, unless a person pressed Run now (`by` is "manual").
      */
     readonly send: (input: {
       readonly threadId: ThreadId;
       readonly text: string;
       readonly idempotencyKey: string;
+      readonly taskId: string;
+      readonly by: "scheduled" | "manual" | "webhook";
     }) => Effect.Effect<boolean, BotsRequestError>;
   }
 >()("t3/fork/scheduledRoomSend") {}
@@ -67,7 +70,14 @@ const make = Effect.gen(function* () {
     function* (input) {
       const project = yield* projectOfRoom(input.threadId);
       if (project === null) {
-        if (!input.threadId.startsWith(BOT_ROOM_THREAD_PREFIX)) return false;
+        if (!input.threadId.startsWith(BOT_ROOM_THREAD_PREFIX)) {
+          // Nobody is there to ask whether to go on past the cap (BOTS.md, "Spend").
+          const { threadId, text, taskId: key } = input;
+          const held =
+            input.by === "manual" ? null : yield* bots.heldInChat({ threadId, text, key });
+          if (held !== null) return yield* new BotsRequestError({ message: held });
+          return false;
+        }
         return yield* new BotsRequestError({
           message:
             "This bots room is no longer its project's room: open the room again in the Bots panel and point the task at it.",

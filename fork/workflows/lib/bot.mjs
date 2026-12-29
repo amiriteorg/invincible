@@ -1441,6 +1441,26 @@ export function addSpent(current, { run, spent }) {
   };
 }
 
+/**
+ * The day's spend with its chat's added (BOTS.md, "Spend"). What of the chat nothing prices is left out, not unknown: a
+ * reply the owner stopped halfway is one, and would have every task of the day ask.
+ */
+export function withChat(spent, chat) {
+  if (!(chat?.pricedUsd > 0)) return spent ?? null;
+  const { pricedUsd, unpriced, runs } = spent ?? { pricedUsd: 0, unpriced: false, runs: [] };
+  return { pricedUsd: pricedUsd + chat.pricedUsd, unpriced, runs };
+}
+
+/** Of a schedule's message held at the day's cap: what the bot's chat says, and the `reason` the schedule's row shows. */
+export function heldMessage({ name, text, reached }) {
+  const spent = `spent ${usd(reached.spentUsd)} today (UTC), at or past`;
+  const until = "so nothing runs in this chat on its own until tomorrow";
+  return {
+    said: `Not run: ${JSON.stringify(cut(firstLine(text), 80))}. I have ${spent} my daily cap of ${usd(reached.dayUsd)}, ${until}. Write to me, or raise the cap, to go on today.`,
+    reason: `@${name} has ${spent} its daily cap of ${usd(reached.dayUsd)}, ${until}.`,
+  };
+}
+
 /** The question a bot at its day's cap asks before the task starts (kind `spend`). */
 export function dayQuestion({ name, text, reached }) {
   const task = JSON.stringify(cut(firstLine(text), 80));

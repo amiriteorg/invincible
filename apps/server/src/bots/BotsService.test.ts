@@ -105,6 +105,11 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
     { readonly deletedAt: DateTime.Utc | null } | null,
     Orchestrator.OrchestratorProjectionError
   >;
+  /** What a thread cost on a day; every other can't be read. */
+  readonly usage?: (
+    threadId: string,
+    day: string | undefined,
+  ) => { readonly pricedUsd: number; readonly costUsd: number | null } | null;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly providerInstances?: ServerSettingsType["providerInstances"];
   readonly activeRuns?: ReadonlyArray<{
@@ -178,7 +183,22 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   const mockWorkflowThreads = Layer.succeed(
     WorkflowThreads.WorkflowThreads,
     WorkflowThreads.WorkflowThreads.of({
-      usage: () => Effect.die("unused"),
+      usage: (threadId, day) => {
+        const used = options?.usage?.(threadId, day) ?? null;
+        return used === null
+          ? Effect.fail(new WorkflowThreads.WorkflowThreadError({ reason: "no such thread" }))
+          : Effect.succeed({
+              turns: 1,
+              inputTokens: 0,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+              outputTokens: 0,
+              reasoningTokens: 0,
+              incompleteTurns: 0,
+              unpricedTokens: 0,
+              ...used,
+            });
+      },
       post: (input) =>
         options?.failOnPost
           ? Effect.fail(new WorkflowThreads.WorkflowThreadError({ reason: "post failed" }))
@@ -536,6 +556,85 @@ describe("BotsService", () => {
         assert.strictEqual(refused._tag, "Failure");
       }).pipe(Effect.provide(fullLayer));
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "a bot's chat counts in its day, and holds what no person sent once that is spent",
+    () =>
+      Effect.gen(function* () {
+        const today = dayOf(DateTime.toEpochMillis(yield* DateTime.now));
+        let chatCost: { pricedUsd: number; costUsd: number | null } | null = null;
+        let chatThread = "";
+        const { fullLayer, postedMessages } = yield* setup({
+          usage: (threadId, day) => (threadId === chatThread && day === today ? chatCost : null),
+        });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+          yield* bots.set(helper(PROJECT_A, "Reads the code."));
+          const { threadId } = yield* bots.openChat({ project: PROJECT_A, name: "helper" });
+          chatThread = threadId;
+          const listed = Effect.map(bots.list({ project: PROJECT_A }), ({ bots }) => bots[0]);
+          const send = (key: string, thread = threadId) =>
+            bots.heldInChat({
+              threadId: ThreadId.make(thread),
+              text: "Morning brief\nFor today.",
+              key,
+            });
+
+          // A chat that can't be read, and one that cost nothing yet, leave the day as the tasks have it.
+          const unread = yield* listed;
+          assert.isNull(unread?.spentToday);
+          assert.notProperty(unread, "chatToday");
+          chatCost = { pricedUsd: 0, costUsd: 0 };
+          assert.deepInclude(yield* listed, {
+            spentToday: null,
+            chatToday: { pricedUsd: 0, unpriced: false },
+          });
+
+          // Under the cap with the tasks', and unpriced in part, which neither asks of a task nor holds a schedule.
+          yield* sql`INSERT INTO workflow_store (key, value_json, updated_at) VALUES (
+          ${`bots/helper/spent/${today}`},
+          ${JSON.stringify({ pricedUsd: 3, unpriced: false, runs: ["r1"] })},
+          ${"2026-12-29T10:00:00.000Z"})`;
+          chatCost = { pricedUsd: 1.5, costUsd: null };
+          assert.deepInclude(yield* listed, {
+            spentToday: { pricedUsd: 4.5, unpriced: false, runs: ["r1"] },
+            chatToday: { pricedUsd: 1.5, unpriced: true },
+            dayReached: null,
+          });
+          assert.isNull(yield* send("brief"));
+
+          chatCost = { pricedUsd: 2.25, costUsd: 2.25 };
+          assert.deepInclude(yield* listed, {
+            dayReached: { spentUsd: 5.25, dayUsd: 5, unknown: false },
+          });
+          assert.isTrue((yield* bots.overview).projects[0]?.bots[0]?.dayReached);
+          const why =
+            "@helper has spent $5.25 today (UTC), at or past its daily cap of $5.00, so nothing runs in this chat on its own until tomorrow.";
+          assert.strictEqual(yield* send("brief"), why);
+          assert.isNull(yield* send("brief", "bot-chat:of-no-bot"));
+          assert.isNull(yield* send("brief", "thread:another"));
+          assert.deepEqual(postedMessages, [
+            {
+              threadId,
+              key: `held/${today}/brief`,
+              text: 'Not run: "Morning brief". I have spent $5.25 today (UTC), at or past my daily cap of $5.00, so nothing runs in this chat on its own until tomorrow. Write to me, or raise the cap, to go on today.',
+              role: "assistant",
+            },
+          ]);
+
+          // A task nothing priced has the next one ask. With nobody to ask, only what is known to be spent holds.
+          chatCost = { pricedUsd: 0.1, costUsd: 0.1 };
+          yield* sql`UPDATE workflow_store
+          SET value_json = ${JSON.stringify({ pricedUsd: 3, unpriced: true, runs: ["r1"] })}
+          WHERE key = ${`bots/helper/spent/${today}`}`;
+          assert.deepInclude(yield* listed, {
+            dayReached: { spentUsd: 3.1, dayUsd: 5, unknown: true },
+          });
+          assert.isNull(yield* send("brief"));
+        }).pipe(Effect.provide(fullLayer));
+      }).pipe(Effect.scoped),
   );
 
   it.effect("the overview lists the personal project first, and only projects with bots", () =>

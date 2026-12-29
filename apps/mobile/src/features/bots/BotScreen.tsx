@@ -4,7 +4,7 @@ import { botHeldBack, botTitle } from "@t3tools/client-runtime/bot-sides";
 import {
   botAgentLabel,
   botFacts,
-  botSpendSummary,
+  botTodaySummary,
   botsUnsupportedByServer,
   botTaskRow,
   formatBotSpend,
@@ -322,12 +322,12 @@ function BotPage(props: BotParams & { readonly project: string }) {
             <Settings
               facts={[
                 ...botFacts(record, { personal }),
-                ...(personal
+                ...(personal && data.countsChats !== true
                   ? []
                   : [
                       {
                         label: "Today",
-                        value: botSpendSummary(item.spentToday, record.budget.dayUsd),
+                        value: botTodaySummary(item, { dayUsd: record.budget.dayUsd, personal }),
                       },
                     ]),
               ]}

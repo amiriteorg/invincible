@@ -65,6 +65,7 @@ import {
   claimRoom,
   dayOf,
   dayReached,
+  heldMessage,
   parseStop,
   projectBotTag,
   projectTag,
@@ -75,14 +76,17 @@ import {
   rosterOf,
   settleRoom,
   STALE_RPC_CLAIM_MS,
+  withChat,
 } from "../../../../fork/workflows/lib/bot.mjs";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
   BOT_CHAT_THREAD_PREFIX,
   BOT_HOME_KEY,
   botChatKey,
+  botOfChat,
   parseBotChat,
   parseBotHome,
+  storedChat,
 } from "./botChat.ts";
 import { listedTask } from "./botHistory.ts";
 import { BOT_ROOM_THREAD_PREFIX } from "./keeperlessRoomGuard.ts";
@@ -281,6 +285,15 @@ export class BotsService extends Context.Service<
     readonly openChat: (
       input: BotsOpenChatInput,
     ) => Effect.Effect<BotsOpenChatResult, BotsRequestError>;
+    /**
+     * Why a schedule's message may not run in the bot's chat whose thread this is: its day's cap is spent, which the
+     * chat then says too, once per `key`. Null where it may, any other thread among them.
+     */
+    readonly heldInChat: (input: {
+      readonly threadId: ThreadId;
+      readonly text: string;
+      readonly key: string;
+    }) => Effect.Effect<string | null>;
     /** The project the owner's personal bots live in, made the first time. */
     readonly openHome: Effect.Effect<BotsOpenHomeResult, BotsRequestError>;
     readonly overview: Effect.Effect<BotsOverviewResult, BotsRequestError>;
@@ -371,6 +384,16 @@ const make = Effect.gen(function* () {
     return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
   };
 
+  /** What a bot's chat cost on a UTC day: null without a chat, or with one that can't be read. */
+  const chatDay = Effect.fn("BotsService.chatDay")(function* (stored: unknown, day: string) {
+    const chat = storedChat(stored);
+    if (chat === null) return null;
+    const used = yield* workflowThreads
+      .usage(chat.threadId, day)
+      .pipe(Effect.orElseSucceed(() => null));
+    return used === null ? null : { pricedUsd: used.pricedUsd, unpriced: used.costUsd === null };
+  });
+
   const kvListBotsForDay = Effect.fnUntraced(function* (day: string) {
     const todaySpendPattern = `bots/%/spent/${day}`;
     const rows = yield* sql<{ readonly key: string; readonly value_json: string }>`
@@ -378,7 +401,7 @@ const make = Effect.gen(function* () {
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation' OR key LIKE 'bots/%/label' OR key LIKE 'bots/%/paused')`,
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation' OR key LIKE 'bots/%/label' OR key LIKE 'bots/%/paused' OR key LIKE 'bots/%/chat')`,
       ])}
       ORDER BY key
     `.pipe(Effect.orDie);
@@ -695,10 +718,18 @@ const make = Effect.gen(function* () {
       ? yield* activeRunsByBot(tag)
       : new Map<string, Array<BotActiveRun>>();
 
+    const chats = new Map(
+      yield* Effect.forEach(rawBots, ({ name }) =>
+        chatDay(stored.get(botChatKey(name)), day).pipe(
+          Effect.map((spent) => [name, spent] as const),
+        ),
+      ),
+    );
     const bots: Array<BotListItem> = rawBots.map(({ name, value, revision }) => {
       const parsed = readBot(name, value);
       const record = parsed.bot === null ? null : toContractBotRecord(parsed.bot);
-      const spentToday = spentByName.get(name) ?? null;
+      const chatToday = chats.get(name) ?? null;
+      const spentToday = withChat(spentByName.get(name), chatToday);
       const reached = record === null ? null : dayReached(spentToday, record.budget.dayUsd);
       const labelProblem = labelProblemOf(stored.get(botLabelKey(name)), record?.label);
       return {
@@ -706,6 +737,7 @@ const make = Effect.gen(function* () {
         record,
         problems: parsed.problems,
         spentToday,
+        ...(chatToday === null ? {} : { chatToday }),
         dayReached: reached,
         activeRuns: activeByBot.get(name) ?? [],
         revision,
@@ -728,6 +760,7 @@ const make = Effect.gen(function* () {
       personal,
       // The owner's own bots have no tasks to hold back: they work in their chat alone.
       pauses: !personal,
+      countsChats: true,
       bots,
     };
   });
@@ -1252,7 +1285,10 @@ const make = Effect.gen(function* () {
           dayReached:
             record !== null &&
             dayReached(
-              parseSpentDay(parseJson(stored.get(`bots/${name}/spent/${day}`))),
+              withChat(
+                parseSpentDay(parseJson(stored.get(`bots/${name}/spent/${day}`))),
+                yield* chatDay(parseJson(stored.get(botChatKey(name))), day),
+              ),
               record.budget.dayUsd,
             ) !== null,
           activeRuns: active.get(name) ?? [],
@@ -1292,6 +1328,45 @@ const make = Effect.gen(function* () {
       ],
     };
   }).pipe(Effect.withSpan("BotsService.overview"));
+
+  const heldInChat = Effect.fn("BotsService.heldInChat")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly text: string;
+    readonly key: string;
+  }) {
+    const name = yield* botOfChat(sql, input.threadId).pipe(Effect.orDie);
+    if (name === undefined) return null;
+    const { bot } = readBot(name, parseJson(yield* kvGet(botKey(name))));
+    if (bot === null) return null;
+    const day = dayOf(DateTime.toEpochMillis(yield* DateTime.now));
+    const spent = withChat(
+      parseSpentDay(parseJson(yield* kvGet(`bots/${name}/spent/${day}`))),
+      yield* chatDay(parseJson(yield* kvGet(botChatKey(name))), day),
+    );
+    // Only what is known to be spent holds it: with nobody to ask, a model without a price would stop it for good.
+    const reached = dayReached(
+      spent === null ? null : { ...spent, unpriced: false },
+      bot.budget.dayUsd,
+    );
+    if (reached === null) return null;
+    const { said, reason } = heldMessage({ name, text: input.text, reached });
+    yield* workflowThreads
+      .post({
+        threadId: input.threadId,
+        key: `held/${day}/${input.key}`,
+        text: said,
+        role: "assistant",
+      })
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("A bot's chat couldn't say what its day's cap held", {
+            bot: name,
+            reason: error.reason,
+          }),
+        ),
+      );
+    return reason;
+  });
 
   const send: BotsService["Service"]["send"] = Effect.fn("BotsService.send")(function* (input) {
     const project = yield* resolveRegisteredProject(input.project);
@@ -1484,6 +1559,7 @@ const make = Effect.gen(function* () {
     delete: remove,
     openRoom,
     openChat,
+    heldInChat,
     openHome,
     overview,
     send,
@@ -1527,6 +1603,9 @@ export const disabled = BotsService.of({
   delete: refuseUnavailable,
   openRoom: refuseUnavailable,
   openChat: refuseUnavailable,
+  heldInChat: Effect.fn("BotsService.heldInChat")(function* () {
+    return yield* Effect.succeed(null);
+  }),
   openHome: refuseUnavailable(),
   overview: refuseUnavailable(),
   send: refuseUnavailable,

@@ -66,6 +66,14 @@ const used = (
     outputTokens,
     ...more,
   }) as NonNullable<OrchestrationV2ProviderTurn["turnTokenUsage"]>;
+const began = (startedAt: string, completedAt: string | null, inputTokens: number) =>
+  turn({
+    model: "priced",
+    turnTokenUsage: used(inputTokens, 1),
+    startedAt: DateTime.makeUnsafe(startedAt),
+    completedAt: completedAt === null ? null : DateTime.makeUnsafe(completedAt),
+    status: completedAt === null ? "running" : "completed",
+  });
 // A dollar a token for "priced", nothing listed for the rest.
 const price = (model: string, totals: { readonly uncachedInputTokens: number }) =>
   Effect.succeed(model === "priced" ? totals.uncachedInputTokens : null);
@@ -231,17 +239,34 @@ it.effect("reads a thread's turns through the server, and says so when it can't"
     assert.strictEqual(usage.costUsd, 2);
     const missing = yield* Effect.flip(service.usage("gone"));
     assert.include(missing.reason, "The thread can't be read");
+
+    // Of one UTC day: the turns that began on it and ended, whenever they did.
+    const day = yield* service.usage("days", "2026-12-29");
+    assert.include(day, { turns: 2, costUsd: 60 });
+    assert.include(yield* service.usage("days", "2026-12-31"), { turns: 0, costUsd: 0 });
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadRecords: (threadId: string) =>
-            threadId === "thread-1"
+            threadId === "days"
               ? Effect.succeed({
-                  providerTurns: [turn({ model: "priced", turnTokenUsage: used(2, 1) })],
+                  providerTurns: [
+                    began("2026-12-28T23:59:59.999Z", "2026-12-29T00:10:00.000Z", 100),
+                    began("2026-12-29T00:00:00.000Z", "2026-12-29T00:01:00.000Z", 20),
+                    began("2026-12-29T23:59:59.999Z", "2026-12-30T00:10:00.000Z", 40),
+                    began("2026-12-29T12:00:00.000Z", null, 80),
+                    began("2026-12-30T00:00:00.000Z", "2026-12-30T00:01:00.000Z", 1),
+                    turn({ model: "priced", turnTokenUsage: used(1, 1) }),
+                  ],
                   providerThreads: [{ id: "provider-thread", providerInstanceId: "an-agent" }],
                 } as never)
-              : Effect.fail(new Error("no such thread") as never),
+              : threadId === "thread-1"
+                ? Effect.succeed({
+                    providerTurns: [turn({ model: "priced", turnTokenUsage: used(2, 1) })],
+                    providerThreads: [{ id: "provider-thread", providerInstanceId: "an-agent" }],
+                  } as never)
+                : Effect.fail(new Error("no such thread") as never),
         }),
         Layer.mock(UsageService.UsageService)({
           // Asked for the agent that ran the turn, whose price may be its own.

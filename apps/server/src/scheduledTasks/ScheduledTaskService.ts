@@ -1893,11 +1893,16 @@ export const layer = Layer.effect(
             );
 
         // Fork: a bots room without a keeper takes the prompt through bots.send, once per run (fork/scheduledRoomSend.ts).
-        // Fork: a bots room without a keeper takes the prompt through bots.send, once per run (fork/scheduledRoomSend.ts).
         const sendBoundOrRoom = (threadId: ThreadId) =>
           (roomSend === undefined
             ? Effect.succeed(false)
-            : roomSend.send({ threadId, text: prompt, idempotencyKey: commandId })
+            : roomSend.send({
+                threadId,
+                text: prompt,
+                idempotencyKey: commandId,
+                taskId: active.id,
+                by: trigger,
+              })
           ).pipe(
             Effect.flatMap((sentToRoom) =>
               sentToRoom

@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import {
+  botDayCapHint,
   botDraftToRecordInput,
   type BotFormDraft,
   botMachineChoices,
@@ -346,7 +347,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
     if (name === undefined) return;
     Dialog.confirm({
       title: `Delete @${name}?`,
-      message: "Its memory goes with it. Today's spend stays counted.",
+      message: "This removes what it's told and what it noted. Its chat is archived.",
       confirmText: "Delete",
       destructive: true,
       onConfirm: () => {
@@ -365,6 +366,18 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
       },
     });
   };
+
+  const dayCapHint = botDayCapHint({ personal, countsChats: list.data?.countsChats === true });
+  const dayCap =
+    dayCapHint === null ? null : (
+      <Field
+        label="Daily cap (USD)"
+        hint={dayCapHint}
+        keyboardType="decimal-pad"
+        value={current.dayUsd}
+        onChange={(value) => update({ dayUsd: value })}
+      />
+    );
 
   return (
     <View className="flex-1 bg-screen">
@@ -430,7 +443,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
           <>
             {personal ? (
               <Text className="text-sm text-foreground-muted">
-                It gets a chat of its own. What you say there isn't counted in a daily cap yet.
+                It gets a chat of its own, and works there.
               </Text>
             ) : null}
             {!isBrief && template?.note ? (
@@ -511,7 +524,9 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
               value={current.instructions}
               onChange={(value) => update({ instructions: value })}
             />
-            {personal ? null : (
+            {personal ? (
+              dayCap
+            ) : (
               <>
                 <ListSection title="Delivers">
                   {DELIVERIES.map((option) => (
@@ -585,12 +600,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
                     )
                   }
                 />
-                <Field
-                  label="Daily cap (USD)"
-                  keyboardType="decimal-pad"
-                  value={current.dayUsd}
-                  onChange={(value) => update({ dayUsd: value })}
-                />
+                {dayCap}
                 <Field
                   label="Start on label"
                   hint="The bot takes each open issue or pull request this label is put on from now on. Use one no issue template or automation adds."

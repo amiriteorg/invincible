@@ -84,8 +84,9 @@ Set a record with the Bots panel (`bots.set`, which requires `source-control:wri
 `rooms/` and `bots/` keys so agents cannot alter bot records or mark arbitrary threads keeper-less; workflows' own store
 API and the `bots.*` RPCs are the writers, while `invapp workflow store list bots/docs/` remains readable. A change
 reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes `bots/<name>`,
-`bots/<name>/memory`, `bots/<name>/label`, `bots/<name>/paused` and `bots/<name>/generation` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset
-the daily cap.
+`bots/<name>/memory`, `bots/<name>/label`, `bots/<name>/paused` and `bots/<name>/generation` while keeping
+`bots/<name>/spent/*`, so one made again under the name has what the tasks spent that day against its cap. What the chat
+spent goes with the chat.
 
 **Ready-made bots.** The Bots panel and the phone's Bots screen offer some (`packages/client-runtime/src/botStarters.ts`).
 Picking one fills in the form and saves nothing. Only `@guide` listens, so a message that names no bot doesn't start them
@@ -99,8 +100,10 @@ bot reaches its next message. As a thread it streams, takes files, asks and sche
 checkout, not in a worktree.
 
 - **The owner's own bots** belong to no repository. They live in Personal, a project the server makes for them
-  (`bots//home`), whose folder is theirs for notes. Such a bot has a chat, but no room, tasks, caps or placement.
-- **A chat isn't a task.** Its turns aren't counted in the day's cap, and `taskUsd` doesn't bound them.
+  (`bots//home`), whose folder is theirs for notes. Such a bot has a chat and a day's cap, but no room, tasks or
+  placement.
+- **A chat isn't a task.** `taskUsd` doesn't bound its turns. They count in the day's cap, which stops nothing you write:
+  only what the chat would run with nobody there (see "Spend").
 - **A task's question shows in the chat too,** above the composer, so a bot marked "Needs you" can be answered there.
 - **Deleting a bot archives its chat,** which then goes on as an ordinary thread. A new bot of that name starts another.
 - A chat moves to the bot's agent when the bot's is changed. An agent picked in the chat stays until then.
@@ -417,7 +420,7 @@ own worktree from `base`, and nothing is made here.
 ## Spend
 
 The day's cap is `budget.dayUsd`, $5 unless set; the task's cap, `budget.taskUsd`, $1 unless set. The day is the UTC
-date the task started.
+date the task started, or the chat's turn. A bot's day is all it did: its tasks and its chat.
 
 - **Counting.** A task's thread is listed in the store, `bots/<name>/threads/<run>`, with its day, as soon as its first
   turn has opened it, before its work starts. Its usage is read with `threads.usage` and priced, as `lib/spend.mjs`
@@ -432,6 +435,13 @@ date the task started.
   agent starts until then.
   - **Go on** runs this task, under its own cap alone; the day's cap isn't raised, and the next task asks again.
   - **Stop** ends the run `stopped`, and the room is told.
+- **The chat's part** is read from its thread when it is asked for, of the turns that began that day and have ended, and
+  added to `spent/<day>`'s, which stays the tasks' alone. What of it nothing prices is left out, not unknown: a reply you
+  stopped halfway is one, and would have every task of the day ask.
+- **At the cap the chat runs nothing on its own.** A scheduled task's or a webhook's message into it isn't sent: there is
+  nobody to ask. The chat says so, once a day for each scheduled task, and the task's row shows why. Its next time comes as
+  always, and is sent if the day is a new one; a one-time task's doesn't come again. What you write goes through, and so
+  does **Run now**. Only what is known to be spent holds it, so a day that is unknown doesn't.
 - **The task's cap** is held inside the task: its thread starts with a spend ceiling, the model option
   `spendCeilingUsd`, as the team's threads do (TEAM.md, "Spend"). The ceiling is `taskUsd`, or what the day's cap leaves
   when that is less, in whole cents down. A day at its cap or unknown asked a person first, and the task they let go on
@@ -510,9 +520,9 @@ A label does the same without you there: see the next section.
 ## A bot's page
 
 ⓘ beside a bot on the Bots page, or its name in its project's Bots panel, opens its page, on the web and on the phone. It
-shows what the bot is told and what it may do and spend, and, for a project's bot, its 50 newest tasks: how each ended,
-how its answer starts and what it cost, with the last 30 days' cost over them (`bots.history`). Chat, Pause, Edit and
-Delete are there too.
+shows what the bot is told, what it may do and spend, and what today came to. For a project's bot it shows its 50 newest
+tasks too: how each ended, how its answer starts and what it cost, with the last 30 days' cost over them
+(`bots.history`). Chat, Pause, Edit and Delete are there as well.
 
 The tasks are the workflow runs tagged `project:<12-hex>/<name>`, so they outlast the bot: one made again under a deleted
 one's name shows that one's tasks as well.
@@ -580,7 +590,9 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
   to that (see "Writes"). An author can also edit an issue or add comments after you label or give it: the brief has the text as
   first read, and the bot may read the rest itself. For a bot whose label goes on strangers' issues, name its `tools`, and
   read what it did before you merge it.
-- **A bot's chat has no spend cap.** The caps are a task's and a day's tasks'.
+- **A chat's own turn has no cap.** The day's is looked at before a scheduled message is sent, so one long turn can pass
+  it. A model with no price holds nothing: give it one (see "Spend"). What the chat's agent hands to other threads, and
+  the turns its own background work wakes, aren't held, and the other threads' cost isn't counted.
 - **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots enforce `taskUsd` with
   `ceiling: true`. Antigravity bots are allowed with `"taskUsd": "none"` (their adapter ignores the cap field and runs
   on Google sign-in), bounded by two hours per work turn and the day's cap between tasks.
