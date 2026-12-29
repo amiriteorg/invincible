@@ -3,12 +3,15 @@
 // servers and chose to keep, newest first, with the recording switch and what deleting can't reach. An item's text
 // can quote mail and web pages, so it is shown as plain text, never markdown or HTML.
 import { useAtomValue } from "@effect/atom-react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { BotMemoryItem, BotsMemoryListResult, EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotMemoryItem, BotsMemoryListResult } from "@t3tools/contracts/bots";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { mSource } from "gt-react";
 import { BrainIcon, PencilIcon, RefreshCwIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import {
   useEffect,
@@ -21,7 +24,7 @@ import {
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "~/hooks/useSettings";
-import { formatFullTimestamp, formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatFullTimestamp } from "../../timestampFormat";
 import { useProjects } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -167,7 +170,9 @@ function MemoryRow({
         />
         <SharedTooltipTrigger
           label={formatFullTimestamp(item.at, timestampFormat)}
-          render={<time dateTime={item.at}>{formatRelativeTimeLabel(item.at, nowMs)}</time>}
+          render={
+            <time dateTime={item.at}>{formatRelativeTimeLabel(item.at, mSource, nowMs)}</time>
+          }
         />
         {item.sources.map((source) => (
           <SourceChip key={source} source={source} />

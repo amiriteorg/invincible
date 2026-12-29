@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 // The phone's Memory screen (fork/workflows/BOTS.md, "The owner's memory"), in plain functions: what it shows for the
 // list as it stands, each item's labels, a page added to the last, and an item deleted from it.
-import type { BotMemoryItem, BotsMemoryListResult } from "@t3tools/contracts";
+import type { BotMemoryItem, BotsMemoryListResult } from "@t3tools/contracts/bots";
 
 /** Past this many characters or lines an item is shown collapsed, with "Show more". */
 const COLLAPSED_CHARS = 480;

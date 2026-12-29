@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { askedAgo, workflowStartedAgo } from "@t3tools/client-runtime/relative-time";
 import { botRunFoldsSteps } from "@t3tools/client-runtime/bot-run-end";
 import {
   allWorkflowRunNodes,
@@ -13,7 +14,8 @@ import {
   type WorkflowRunNode,
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
-import { EnvironmentId, type WorkflowQuestion } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { T, Var, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
@@ -104,12 +106,7 @@ function QuestionCard(props: {
             {gt({ context: "workflow run status: it waits on a person" })`Needs you`}
           </Text>
           <Text className="text-xs text-foreground-muted">
-            <T>
-              asked{" "}
-              <Var>
-                <RelativeTime timestamp={question.askedAt} />
-              </Var>
-            </T>
+            <RelativeTime timestamp={question.askedAt} sentence={askedAgo} />
           </Text>
         </View>
       )}
@@ -334,12 +331,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             <WorkflowChip name={run.workflow} />
           </RunMark>
           <Text className="text-xs text-foreground-muted">
-            <T>
-              <Var>{runOwner(run)}</Var> · started{" "}
-              <Var>
-                <RelativeTime timestamp={run.startedAt} />
-              </Var>
-            </T>
+            <RelativeTime timestamp={run.startedAt} sentence={workflowStartedAgo(runOwner(run))} />
           </Text>
         </View>
         {run.subject === undefined ? null : (
@@ -352,7 +344,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             <Text
               className={cn(
                 "text-sm",
-                openSubject === null ? "text-foreground-secondary" : "text-primary",
+                openSubject === null ? "text-foreground-secondary" : "text-primary-text",
               )}
               numberOfLines={1}
             >

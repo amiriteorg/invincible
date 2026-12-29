@@ -1,14 +1,14 @@
 import { mSource, msg } from "gt-react-native";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import {
-  isSecretReference,
-  SecretProviderId,
-  SecretProviderLabel,
   type SecretProviderConfig,
-  type ServerConfig,
+  SecretProviderLabel,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import * as Bitwarden from "@t3tools/secret-provider-bitwarden/shared/definition";
 import * as OnePassword from "@t3tools/secret-provider-onepassword/shared/definition";
 import { parseUrl } from "@t3tools/shared/url";

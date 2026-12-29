@@ -8,7 +8,9 @@ import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { projectLocationFlags, resolveCliAuthConfig } from "../cli/config.ts";
 import { jsonFlag, printJson, reportThreadErrors, ThreadUsageError } from "../cli/thread.ts";

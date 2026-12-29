@@ -2,12 +2,9 @@
 // thread-writing tool shares: a queue edit, an answer to a question, a switch of agent, as a message is. A target it
 // can't see (gone, deleted) is refused too, and so is a deletion of a saved task, which its launch never named.
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProviderInstanceId,
-  ThreadId,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

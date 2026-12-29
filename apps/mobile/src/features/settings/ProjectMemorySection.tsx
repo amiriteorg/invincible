@@ -2,13 +2,15 @@
 // A project's memory (apps/server/src/fork/projectMemory.ts): what agents and people saved for every agent working in
 // the project. Each checkout's server keeps its own, so each checkout gets its own section.
 import { useAtomValue } from "@effect/atom-react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { ProjectMemoryKind, ProjectMemoryNote } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { ProjectMemoryKind, ProjectMemoryNote } from "@t3tools/contracts/projectMemory";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { mSource } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
 import { Pressable } from "react-native";
 
@@ -16,7 +18,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
-import { relativeTime } from "../../lib/time";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "./components/SettingsSection";
@@ -125,7 +126,7 @@ export function ProjectMemorySection(props: {
             <Text textRole="footnote" className="text-foreground-muted">
               {[
                 note.threadId === null ? "Saved by a person" : "Saved by an agent",
-                relativeTime(note.at),
+                formatRelativeTimeLabel(note.at, mSource),
                 ...(note.redacted ? ["a secret was taken out"] : []),
               ].join(" · ")}
             </Text>

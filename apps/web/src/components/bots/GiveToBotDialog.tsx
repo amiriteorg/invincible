@@ -10,14 +10,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  BOT_NOTE_MAX_CHARS,
-  type BotDeliver,
-  type BotItemRef,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BOT_NOTE_MAX_CHARS, type BotDeliver, type BotItemRef } from "@t3tools/contracts/bots";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { BotIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 

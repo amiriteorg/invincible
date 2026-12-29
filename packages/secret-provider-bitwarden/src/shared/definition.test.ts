@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { isSecretSetting, secretSettingsFields } from "@t3tools/contracts";
+import { isSecretSetting, secretSettingsFields } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 
 import {

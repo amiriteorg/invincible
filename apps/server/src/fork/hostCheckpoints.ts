@@ -16,7 +16,7 @@ import {
   VcsProcessSpawnError,
   VcsProcessTimeoutError,
   VcsUnsupportedOperationError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -693,6 +693,27 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
         input.cwd,
         (place) => readBacks(place.gitDir).copyCheckpointRef(input),
         () => checkpoints.copyCheckpointRef(input),
+      ),
+    // A mark tells a start refused for its size apart from one never saved; a routed capture has no such refusal.
+    markCheckpointScope: (input) =>
+      routed(
+        "HostCheckpoints.markCheckpointScope",
+        input.cwd,
+        () => Effect.void,
+        () => checkpoints.markCheckpointScope(input),
+      ),
+    // Both ready a restore, which a routed project is refused, by reading its .git in place: neither runs there.
+    ...(checkpoints.prepareRestore === undefined
+      ? {}
+      : {
+          prepareRestore: (input: VcsDriver.VcsPrepareRestoreInput) =>
+            Effect.flatMap(routedProjectOf(input.cwd), (place) =>
+              place.kind === "unrouted" ? checkpoints.prepareRestore!(input) : Effect.undefined,
+            ),
+        }),
+    saveIndex: (cwd) =>
+      Effect.flatMap(routedProjectOf(cwd), (place) =>
+        place.kind === "unrouted" ? checkpoints.saveIndex(cwd) : Effect.succeed(Effect.void),
       ),
     restoreCheckpoint: (input) =>
       routed(

@@ -21,14 +21,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthSourceControlWriteScope,
-  type BotDeliver,
-  type BotRecord,
-  type EnvironmentId,
-  type ServerProvider,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotDeliver, BotRecord } from "@t3tools/contracts/bots";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ChevronDownIcon, InfoIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 

@@ -5,8 +5,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { workflowQuestionKey, type BotListItem, type EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotListItem } from "@t3tools/contracts/bots";
+import { workflowQuestionKey } from "@t3tools/contracts/workflow";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { BotIcon } from "lucide-react";
 import { useState } from "react";
 

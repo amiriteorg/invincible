@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */
-import type { ThreadUsage, WorkflowRunSpend } from "@t3tools/contracts";
+import type { ThreadUsage, WorkflowRunSpend } from "@t3tools/contracts/threadUsage";
 
 /**
  * A thread's spend as the server priced it (`threads.getUsage`): exact when every turn is complete

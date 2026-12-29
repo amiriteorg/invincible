@@ -1,6 +1,6 @@
 // What a bot's task saw through MCP servers: only calls to the servers it was given, named as each agent names them.
 import { assert, it } from "@effect/vitest";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -335,7 +335,7 @@ it.effect(
   "a linked machine's server list is read for its names alone: values shaped like secrets leave no trace",
   () =>
     Effect.gen(function* () {
-      const TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+      const TOKEN = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_");
       const BEARER = "Bearer sk-live-0123456789abcdefghijklmnopqrstuv";
       const call = JSON.stringify({
         toolName: "github.get_issue",

@@ -1,8 +1,10 @@
 // The owner's memory page: what bots kept, as plain text, with its count, filters, recording switch and what
 // deleting can't reach.
-import { EnvironmentId, ProjectId, type BotsMemoryListResult } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { BotsMemoryListResult } from "@t3tools/contracts/bots";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
@@ -336,7 +338,7 @@ describe("OwnerMemoryPanel", () => {
     };
     await screen
       .getByRole("textbox", { name: "Edit item" })
-      .fill("key ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+      .fill(`key ${["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_")}`);
     await screen.getByRole("button", { name: "Save" }).click();
     await expect
       .element(screen.getByText(/shaped like a secret, which memory never stores/))

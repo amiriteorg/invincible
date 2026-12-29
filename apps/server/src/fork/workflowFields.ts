@@ -1,5 +1,5 @@
 // Fork: what a workflow takes, read from its payload's schema, so a client can ask for it in a form (FORK.md).
-import type { WorkflowField } from "@t3tools/contracts";
+import type { WorkflowField } from "@t3tools/contracts/workflow";
 import type * as Schema from "effect/Schema";
 
 import { jsonSchemaOf } from "../workflows/workflow.ts";

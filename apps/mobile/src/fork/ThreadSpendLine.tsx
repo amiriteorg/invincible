@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */
 import { threadSpend, turnCount } from "@t3tools/client-runtime/thread-spend";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { AppText as Text } from "../components/ui/AppText";
 import { useFormattingLocale } from "../i18n/formattingLocale";

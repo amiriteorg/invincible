@@ -12,9 +12,9 @@ import {
   CheckpointScopeId,
   NodeId,
   ProjectId,
-  type OrchestrationV2CheckpointScope,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2CheckpointScope } from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -232,6 +232,8 @@ const checkpointServiceOver = (checkpoints: VcsDriver.VcsCheckpointOps, warnings
           isGitRepository: () => Effect.succeed(true),
           hasCheckpointRef: checkpoints.hasCheckpointRef,
           captureCheckpoint: checkpoints.captureCheckpoint,
+          saveIndex: checkpoints.saveIndex,
+          prepareRestore: (input) => checkpoints.prepareRestore?.(input) ?? Effect.undefined,
           restoreCheckpoint: checkpoints.restoreCheckpoint,
           deleteCheckpointRefs: checkpoints.deleteCheckpointRefs,
         }),
@@ -1443,11 +1445,15 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
     "the kind of repository to make",
   ],
   [
+    'packages/client-runtime/src/workspaceBasenameLookup.ts script.includes("git"',
+    "a client's reading of a shown command for the folder it names; runs no git",
+  ],
+  [
     'packages/provider-acp/src/server/clientTerminals.ts resolveExecutable("git"',
     "finds Git for Windows' bash for an agent's terminals; runs no git",
   ],
   [
-    'packages/provider-cursor/src/server/workspaceMcpServers.ts ChildProcess.make("git"',
+    'packages/provider-cursor/src/server/workspaceMcpServers.ts resolveSpawnCommand("git"',
     "Cursor's, in its turns: a routed project admits no Cursor session (vmScope.ts)",
   ],
   [
@@ -1469,6 +1475,10 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
   [
     "packages/shared/src/shell.ts const MACOS_GIT_SHIM",
     "the xcrun shim's path, which git's resolved path is compared with; runs no git",
+  ],
+  [
+    "packages/shared/src/shell.ts const MACOS_MISSING_GIT",
+    "a path with no file, which the xcrun shim's stands for where macOS has no git; runs no git",
   ],
   ["packages/source-control-testing/src/TestSourceControlHost.ts run(", "a test double"],
 ];

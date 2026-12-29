@@ -1,5 +1,5 @@
 import { runSpend } from "@t3tools/client-runtime/thread-spend";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { useEnvironmentQuery } from "../../state/query";

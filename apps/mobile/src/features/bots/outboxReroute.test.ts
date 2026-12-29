@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { KEEPERLESS_ROOM_GUARD_MESSAGE } from "@t3tools/contracts";
+import { KEEPERLESS_ROOM_GUARD_MESSAGE } from "@t3tools/contracts/bots";
 
 import { rerouteRejectedQueuedMessage } from "./outboxReroute";
 

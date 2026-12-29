@@ -1,4 +1,4 @@
-import type { BotMemoryItem, BotsMemoryListResult } from "@t3tools/contracts";
+import type { BotMemoryItem, BotsMemoryListResult } from "@t3tools/contracts/bots";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

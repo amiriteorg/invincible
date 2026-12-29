@@ -1,6 +1,6 @@
 // What a workflow run has cost (FORK.md): its steps' threads' usage summed, each thread once, a linked machine's
 // read from that machine. A thread that can't be read is counted, not guessed at, and leaves the total unpriced.
-import type { ThreadUsage, WorkflowRunSpend } from "@t3tools/contracts";
+import type { ThreadUsage, WorkflowRunSpend } from "@t3tools/contracts/threadUsage";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 

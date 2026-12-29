@@ -1,5 +1,5 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- path arithmetic on strings the resolver hands in. */
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   makeManualOnlyProviderMaintenanceCapabilities,
   makeProviderMaintenanceCapabilities,

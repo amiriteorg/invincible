@@ -1,10 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bitwarden form is in English until its words join the catalogs (FORK.md) */
-import type {
-  EnvironmentId,
-  SecretProviderConfig,
-  SecretProviderId,
-  ServerSettings,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { SecretProviderConfig, ServerSettings } from "@t3tools/contracts/settings";
 import * as Result from "effect/Result";
 import { useState, type ReactNode } from "react";
 

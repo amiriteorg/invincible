@@ -6,10 +6,10 @@ import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { attemptChanges, lastRunMs } from "@t3tools/client-runtime/thread-compare";
 import { threadSpend } from "@t3tools/client-runtime/thread-spend";
-import type { ThreadGroup } from "@t3tools/contracts";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useMessages } from "gt-react-native";
 import { Pressable, View } from "react-native";
 

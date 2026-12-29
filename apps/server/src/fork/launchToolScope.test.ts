@@ -4,21 +4,18 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ThreadId,
-  type Project as ProjectRecord,
-  ProviderInstanceId,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Project as ProjectRecord } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as ServerConfig from "../config.ts";
+import * as LaunchNotices from "../mcp/LaunchNotices.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -129,6 +126,7 @@ const machine = (launched: Array<ThreadLaunch.ThreadLaunchInput>) =>
           isScratchProject: () => Effect.succeed(false),
         }),
         Layer.mock(PeerForwarding.PeerForwarding)({}),
+        Layer.mock(LaunchNotices.LaunchNotices)({}),
         Layer.mock(ThreadImportService.ThreadImportService)({}),
         Layer.mock(HandoffImport.HandoffImport)({}),
         Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),

@@ -1,13 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  KEEPERLESS_ROOM_GUARD_MESSAGE,
-  ProjectId,
-  ProviderInstanceId,
-  ScheduledTaskId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { KEEPERLESS_ROOM_GUARD_MESSAGE } from "@t3tools/contracts/bots";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

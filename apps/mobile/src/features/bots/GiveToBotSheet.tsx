@@ -6,9 +6,10 @@ import {
   botTitle,
 } from "@t3tools/client-runtime/bot-sides";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { BOT_NOTE_MAX_CHARS, type BotItemRef, EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BOT_NOTE_MAX_CHARS, type BotItemRef } from "@t3tools/contracts/bots";
 import { StackActions, type StaticScreenProps, useNavigation } from "@react-navigation/native";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useState } from "react";
 import { View } from "react-native";
 

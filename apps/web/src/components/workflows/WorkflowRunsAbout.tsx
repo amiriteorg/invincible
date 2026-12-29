@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { botOfRun } from "@t3tools/client-runtime/bot-run-end";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
-import type { WorkflowRunsAboutInput } from "@t3tools/contracts";
+import type { WorkflowRunsAboutInput } from "@t3tools/contracts/workflow";
 import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 
@@ -39,9 +39,11 @@ export function WorkflowRunsAbout({ item }: { readonly item: WorkflowRunsAboutIn
                 ) : (
                   <BotAvatar name={bot} size="xs" />
                 )}
-                <span className="min-w-0 flex-1 truncate text-foreground">{node.run.title}</span>
+                <span dir="auto" className="min-w-0 flex-1 truncate text-foreground">
+                  {node.run.title}
+                </span>
                 {question === undefined ? null : (
-                  <span className="min-w-0 max-w-1/2 truncate text-muted-foreground">
+                  <span dir="auto" className="min-w-0 max-w-1/2 truncate text-muted-foreground">
                     {readWorkflowQuestion(question).title}
                   </span>
                 )}

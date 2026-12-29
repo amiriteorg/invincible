@@ -12,7 +12,7 @@ import { useId, useState } from "react";
 export { providerInstanceNameLabel } from "@t3tools/client-runtime/state/thread-provider-instance";
 import { I_BEAM_PATH, I_BEAM_VIEW_BOX } from "@t3tools/client-runtime/bot-mark";
 import { isInvincibleAgentIcon } from "@t3tools/client-runtime/invincible-agent";
-import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
+import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts/acpRegistry";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { AppText as Text } from "./ui/AppText";
 import {

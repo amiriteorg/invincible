@@ -1,8 +1,5 @@
-import {
-  SecretProviderId,
-  SecretProviderLabel,
-  type SecretProviderConfig,
-} from "@t3tools/contracts";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import { type SecretProviderConfig, SecretProviderLabel } from "@t3tools/contracts/settings";
 import {
   BITWARDEN_EU_SERVER_URL,
   BitwardenSecretsManagerConfig,

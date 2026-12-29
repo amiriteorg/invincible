@@ -1,5 +1,7 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import type { EnvironmentId, SecretProviderConfig, SecretProviderId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { SecretProviderConfig } from "@t3tools/contracts/settings";
 import { part, plural, T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

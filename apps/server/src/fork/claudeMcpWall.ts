@@ -1,7 +1,7 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- every wall check reads the host's managed MCP config without a service. */
 import * as NodeFS from "node:fs";
 import type { HookCallback, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
-import type { ThreadToolOverrides } from "@t3tools/contracts";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";

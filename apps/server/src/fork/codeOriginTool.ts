@@ -1,16 +1,14 @@
 // Fork: `code_history`, an agent's answer to "why is this code here?": the commits behind the lines (codeOrigin.ts), the
 // pull request each came in, and this server's threads linked to it, where the reasoning was written down (FORK.md).
-import {
-  OrchestratorMcpFailure,
-  type PullRequestDetail,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";

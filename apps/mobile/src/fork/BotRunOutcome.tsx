@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English, outside upstream's catalogs (fork/AGENTS.md) */
 import { botOfRun, botOutcome } from "@t3tools/client-runtime/bot-run-end";
 import { botTitle } from "@t3tools/client-runtime/bot-sides";
-import type { WorkflowRun } from "@t3tools/contracts";
+import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
 

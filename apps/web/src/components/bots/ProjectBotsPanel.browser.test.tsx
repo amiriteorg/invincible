@@ -1,18 +1,14 @@
-import {
-  AuthSourceControlWriteScope,
-  BotsRequestError,
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type BotsListResult,
-  type ServerProvider,
-  type WorkflowQuestion,
-} from "@t3tools/contracts";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type BotsListResult, BotsRequestError } from "@t3tools/contracts/bots";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import * as Cause from "effect/Cause";
 import { RegistryContext } from "@effect/atom-react";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
@@ -193,7 +189,7 @@ vi.mock(import("../../state/server"), async (original) => {
 
 vi.mock(import("~/hooks/useSettings"), async (original) => {
   const actual = await original();
-  const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts");
+  const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts/settings");
   return {
     ...actual,
     useEnvironmentSettings: ((_envId: unknown, selector?: (settings: unknown) => unknown) => {

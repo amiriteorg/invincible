@@ -6,7 +6,8 @@ import {
   botsUnsupportedByServer,
   roomScheduleTitle,
 } from "@t3tools/client-runtime/bots";
-import type { BotsListResult, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotsListResult } from "@t3tools/contracts/bots";
 
 import type { ScheduledTaskDraft } from "../settings/scheduledTaskDraft";
 

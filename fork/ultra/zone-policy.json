@@ -4,8 +4,10 @@
       "defaultRuntimeMode": "full-access",
       "workflowsEnabled": true,
       "guestSharingEnabled": false,
-      "promptSuggestionsEnabled": false,
-      "mcpGatewayEnabled": false
+      "promptSuggestionsEnabled": false
+    },
+    "managed": {
+      "settings.mcpGatewayEnabled": { "value": false, "locked": true }
     },
     "unit": {
       "INVAPP_FEATURE_FLAGS": ["secret_providers"]
@@ -19,8 +21,10 @@
       "defaultRuntimeMode": "full-access",
       "workflowsEnabled": false,
       "guestSharingEnabled": false,
-      "promptSuggestionsEnabled": false,
-      "mcpGatewayEnabled": false
+      "promptSuggestionsEnabled": false
+    },
+    "managed": {
+      "settings.mcpGatewayEnabled": { "value": false, "locked": true }
     },
     "unit": {
       "INVAPP_FEATURE_FLAGS": ["secret_providers"]

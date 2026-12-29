@@ -1,7 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { type BotItemRef, EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotItemRef } from "@t3tools/contracts/bots";
 
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { serverEnvironment } from "../../state/server";

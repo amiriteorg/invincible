@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
-import type { BotDeliver } from "@t3tools/contracts";
+import type { BotDeliver } from "@t3tools/contracts/bots";
 
 /** A ready-made bot: the form it fills in, for the owner to check and save. */
 export interface BotStarter {

@@ -3,13 +3,9 @@
  * machine says of itself. Read only, and it reaches no one but the linked machines, through the
  * links' own probes: nothing at all while a managed policy switches links off.
  */
-import type {
-  ExecutionEnvironmentDescriptor,
-  MachineRoute,
-  MachineRouteKind,
-  PeerLinkSummary,
-  YourMachine,
-} from "@t3tools/contracts";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
+import type { MachineRoute, MachineRouteKind, YourMachine } from "@t3tools/contracts/yourMachines";
 import {
   isLocalLoopbackHost,
   isPrivateNetworkHost,

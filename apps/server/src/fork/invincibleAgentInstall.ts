@@ -2,7 +2,8 @@
  * Invincible-Agent's Install, on every screen that installs Claude Code or Codex (FORK.md, 11.): it runs the ACP
  * catalog's own install (npm's pinned version, and Node.js where the computer has none) as one operation clients watch.
  */
-import { ProviderInstanceId, type ProviderInstallState } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Cause from "effect/Cause";

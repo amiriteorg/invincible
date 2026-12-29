@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { botSections, botsOverviewUnsupported } from "@t3tools/client-runtime/bot-sides";
 import { useMessages } from "gt-react";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { useEnvironments } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";

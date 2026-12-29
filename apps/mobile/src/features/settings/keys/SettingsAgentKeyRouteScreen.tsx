@@ -4,12 +4,9 @@ import {
   secretRequestReference,
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
-import type {
-  EnvironmentId,
-  ProviderInstanceId,
-  SecretProviderId,
-  SecretReference,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { SecretProviderId, SecretReference } from "@t3tools/contracts/secretReference";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

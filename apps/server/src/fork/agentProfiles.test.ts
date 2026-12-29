@@ -2,17 +2,13 @@
 // them, and its turns carry the profile's instructions while the profile has them, then the project's memory. The
 // Claude adapter's use of them is in claudeMcpWall.adapter.test.ts.
 import { assert, describe, it } from "@effect/vitest";
-import {
-  type AgentProfile,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  ThreadId,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+import type { AgentProfile } from "@t3tools/contracts/agentProfiles";
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

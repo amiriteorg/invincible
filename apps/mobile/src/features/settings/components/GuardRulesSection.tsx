@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's own copy stays plain English until its words join the catalogs (FORK.md) */
-import type { GuardRule, GuardRules, ServerSettingsPatch } from "@t3tools/contracts";
+import type { GuardRule, GuardRules } from "@t3tools/contracts/guardRules";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 

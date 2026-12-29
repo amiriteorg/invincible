@@ -1,5 +1,5 @@
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 const told = vi.hoisted(() => ({

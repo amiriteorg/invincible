@@ -1,4 +1,4 @@
-import type { WorkflowRun } from "@t3tools/contracts";
+import type { WorkflowRun } from "@t3tools/contracts/workflow";
 
 const ENDS = {
   failed: { word: "Failed", tone: "failed" },

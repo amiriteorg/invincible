@@ -2,12 +2,9 @@
 // newly carries a bot's label starts one task of that bot, one at a time. What already carries the label when it is set
 // starts nothing. A stranger can write an issue but not label one, so the label is the owner's word to take it; a label
 // an issue's own author put on (an issue template can) isn't.
-import type {
-  IssueDetail,
-  IssueListEntry,
-  ProjectId,
-  PullRequestListEntry,
-} from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { IssueDetail, IssueListEntry } from "@t3tools/contracts/issue";
+import type { PullRequestListEntry } from "@t3tools/contracts/pullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
