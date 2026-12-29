@@ -170,6 +170,7 @@ import {
   sourceControlClients,
 } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
+import { useGiveToBotMenu } from "../bots/useGiveToBotMenu";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 
 function usePullRequestActivityRows(params: PullRequestParams, filter: ActivityFilter) {
@@ -826,6 +827,11 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
     }
   };
   const verticalControls = usePullRequestVerticalControls();
+  const giveToBot = useGiveToBotMenu(
+    params.environmentId,
+    { ...requestTarget(params).input, kind: "pullRequest" },
+    `${params.repository}#${params.number}`,
+  );
   const pullRequestMenu: AppBarMenu = {
     title: gt`${select(
       { term: changeRequestTermKind(terminology) },
@@ -863,6 +869,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
             },
           ]
         : []),
+      ...giveToBot,
       ...(permissions.canEditChangeRequest
         ? [
             {

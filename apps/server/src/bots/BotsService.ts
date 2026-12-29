@@ -10,6 +10,8 @@ import {
   type BotSpentDay,
   type BotsDeleteInput,
   type BotsDeleteResult,
+  type BotsGiveInput,
+  type BotsGiveResult,
   type BotsMemoryDeleteAllInput,
   type BotsMemoryDeleteAllResult,
   type BotsMemoryDeleteInput,
@@ -37,6 +39,7 @@ import {
   isBotReportText,
   type BotAgent,
   type ModelSelection,
+  type ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -88,6 +91,7 @@ import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
 import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
+import type { ReadBotItem } from "../fork/botItems.ts";
 import { botLabelKey, labelProblemOf } from "../fork/botLabels.ts";
 import * as BotMemory from "../fork/botMemory.ts";
 import { onlyMcpServers } from "../fork/botTools.ts";
@@ -265,6 +269,10 @@ export class BotsService extends Context.Service<
     readonly openHome: Effect.Effect<BotsOpenHomeResult, BotsRequestError>;
     readonly overview: Effect.Effect<BotsOverviewResult, BotsRequestError>;
     readonly send: (input: BotsSendInput) => Effect.Effect<BotsSendResult, BotsRequestError>;
+    /** Starts one task of the bot on an issue or pull request the server has read (`fork/botItems.ts`). */
+    readonly give: (
+      input: Omit<BotsGiveInput, "item"> & ReadBotItem & { readonly projectId: ProjectId },
+    ) => Effect.Effect<BotsGiveResult, BotsRequestError>;
     /** The owner's memory (`apps/server/src/fork/botMemory.ts`). */
     readonly memoryList: (
       input: BotsMemoryListInput,
@@ -1154,6 +1162,7 @@ const make = Effect.gen(function* () {
           name,
           agent: record?.agent ?? null,
           about: record === null ? "" : aboutOf(record.instructions),
+          ...(record === null ? {} : { deliver: record.deliver }),
           dayReached:
             record !== null &&
             dayReached(
@@ -1190,6 +1199,7 @@ const make = Effect.gen(function* () {
     }
     return {
       workflowsEnabled,
+      gives: true,
       projects: [
         ...listed.filter(({ personal }) => personal),
         ...listed.filter(({ personal }) => !personal),
@@ -1313,6 +1323,54 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const give: BotsService["Service"]["give"] = Effect.fn("BotsService.give")(function* (input) {
+    const { name, item, note } = input;
+    const currentSettings = yield* settings.getSettings.pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("BotsService.give failed to read settings", { cause }),
+      ),
+      Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
+    );
+    if (!currentSettings.workflowsEnabled) {
+      return yield* new BotsRequestError({ message: Workflows.OFF });
+    }
+    const project = yield* projects.getById(input.projectId).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("BotsService.give failed to look up the project", { cause }),
+      ),
+      Effect.mapError(() => new BotsRequestError({ message: "Could not look up the project." })),
+    );
+    const raw = yield* kvGet(botKey(name));
+    const { bot } = raw === undefined ? { bot: null } : readBot(name, parseJson(raw));
+    if (
+      bot === null ||
+      Option.isNone(project) ||
+      normalizeProjectPathForComparison(bot.project) !==
+        normalizeProjectPathForComparison(project.value.workspaceRoot)
+    ) {
+      return yield* new BotsRequestError({ message: `This project has no bot @${name}.` });
+    }
+    const { runId } = yield* workflows
+      .start(
+        "bot",
+        {
+          name,
+          project: bot.project,
+          text:
+            note === undefined
+              ? `${item.name}, given from its page: ${item.url}`
+              : `${item.name}: ${note} (${item.url})`,
+          item: { ...item, ...(note === undefined ? {} : { note }) },
+        },
+        {
+          idempotencyKey: `give/${name}/${item.url}/${input.idempotencyKey ?? (yield* nextUuid())}`,
+          subject: input.subject,
+        },
+      )
+      .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.message })));
+    return { runId };
+  });
+
   // The owner's memory, on this server's database: its own refusals said as they are, the rest as unreadable.
   const inMemory = <A, E>(use: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     use.pipe(
@@ -1336,6 +1394,7 @@ const make = Effect.gen(function* () {
     openHome,
     overview,
     send,
+    give,
     memoryList: Effect.fn("BotsService.memoryList")(function* (input) {
       return yield* inMemory(
         Effect.gen(function* () {
@@ -1376,6 +1435,7 @@ export const disabled = BotsService.of({
   openHome: refuseUnavailable(),
   overview: refuseUnavailable(),
   send: refuseUnavailable,
+  give: refuseUnavailable,
   memoryList: refuseUnavailable,
   memoryUpdate: refuseUnavailable,
   memoryDelete: refuseUnavailable,

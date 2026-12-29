@@ -17,6 +17,7 @@ import type {
 import {
   ArrowUpRightIcon,
   BookOpenIcon,
+  BotIcon,
   CopyIcon,
   HammerIcon,
   LinkIcon,
@@ -35,6 +36,7 @@ import { shortcutLabelForCommand } from "~/keybindings";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useGiveToBot } from "../bots/GiveToBotDialog";
 import { Button } from "../ui/button";
 import {
   Menu,
@@ -170,6 +172,11 @@ export function PullRequestActionsMenu({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const inlineConfirm = useInlineActionConfirm(pullRequestKey);
   const actionPending = pendingAction !== null;
+  const giveToBot = useGiveToBot({
+    environmentId,
+    item: { ...reference, kind: "pullRequest" },
+    label: `${reference.repository}#${reference.number}`,
+  });
   const maintainerEditsHintId = useId();
   const updatePullRequest = useAtomCommand(pullRequestEnvironment.update, {
     reportFailure: false,
@@ -331,6 +338,13 @@ export function PullRequestActionsMenu({
           <HammerIcon className="size-3.5" />
           {handoff === "findings" ? gt`Preparing...` : handoffLabels.fixFindings}
         </MenuItem>
+        {giveToBot.allowed ? (
+          <MenuItem onClick={giveToBot.open}>
+            <BotIcon className="size-3.5" />
+            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */}
+            <span>Give to a bot</span>
+          </MenuItem>
+        ) : null}
         {canWriteGuide ? (
           <MenuItem disabled={guideRunning} onClick={writeGuide}>
             <ScrollTextIcon className="size-3.5" />
@@ -609,6 +623,7 @@ export function PullRequestActionsMenu({
           </>
         ) : null}
       </MenuPopup>
+      {giveToBot.dialog}
     </Menu>
   );
 }

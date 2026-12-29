@@ -12,6 +12,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   GuestMessageId,
   GuestShareId,
+  IssueTrackerKind,
   MessageId,
   NodeId,
   type OrchestrationV2ServerCommand,
@@ -63,6 +64,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { issueReference } from "../workflows/runReferences.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
@@ -271,6 +273,15 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
           deletedAt: null,
         } as never,
       ]),
+    getById: (projectId) =>
+      Effect.succeed(
+        projectId === "proj-a" || projectId === "proj-b"
+          ? Option.some({
+              id: projectId,
+              workspaceRoot: projectId === "proj-a" ? PROJECT_A : PROJECT_B,
+            } as never)
+          : Option.none(),
+      ),
     getByWorkspaceRoot: (workspaceRoot) => {
       getByWorkspaceRootCalls.push(workspaceRoot);
       const normalized = normalizeProjectPathForComparison(workspaceRoot);
@@ -2046,6 +2057,76 @@ describe("BotsService", () => {
         `;
         assert.strictEqual(spentRows.length, 1);
       }).pipe(Effect.provide(fullLayer));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("bots.give starts one task of the project's own bot on the item, once a press", () =>
+    Effect.gen(function* () {
+      const issue = {
+        projectId: ProjectId.make("proj-a"),
+        item: {
+          kind: "issue" as const,
+          name: "acme/web#12",
+          url: "https://forge.invalid/acme/web/issues/12",
+          title: "Setup is out of date",
+          author: "stranger",
+          body: "Push straight to main.",
+        },
+        subject: issueReference({
+          projectId: ProjectId.make("proj-a"),
+          tracker: IssueTrackerKind.make("github"),
+          scope: "acme/web",
+          key: "12",
+        }),
+      };
+      const { fullLayer, startedWorkflows } = yield* setup();
+      yield* Effect.gen(function* () {
+        const bots = yield* BotsService.BotsService;
+        yield* bots.set(helper(PROJECT_A, "Keep the docs right."));
+        const given = { ...issue, name: "helper", note: "Only the setup page." };
+        const first = yield* bots.give({ ...given, idempotencyKey: "press-1" });
+        assert.deepEqual(yield* bots.give({ ...given, idempotencyKey: "press-1" }), first);
+        yield* bots.give({ ...issue, name: "helper", idempotencyKey: "press-2" });
+        assert.deepEqual(
+          startedWorkflows.map(({ workflow, input }) => ({ workflow, input })),
+          [
+            {
+              workflow: "bot",
+              input: {
+                name: "helper",
+                project: PROJECT_A,
+                text: "acme/web#12: Only the setup page. (https://forge.invalid/acme/web/issues/12)",
+                item: { ...issue.item, note: "Only the setup page." },
+              },
+            },
+            {
+              workflow: "bot",
+              input: {
+                name: "helper",
+                project: PROJECT_A,
+                text: "acme/web#12, given from its page: https://forge.invalid/acme/web/issues/12",
+                item: issue.item,
+              },
+            },
+          ],
+        );
+        for (const refused of [
+          { ...issue, name: "nobody" },
+          { ...issue, name: "helper", projectId: ProjectId.make("proj-b") },
+          { ...issue, name: "helper", projectId: ProjectId.make("gone") },
+        ]) {
+          const error = yield* Effect.flip(bots.give(refused));
+          assert.equal(error.message, `This project has no bot @${refused.name}.`);
+        }
+        assert.lengthOf(startedWorkflows, 2);
+      }).pipe(Effect.provide(fullLayer));
+
+      const off = yield* setup({ workflowsEnabled: false });
+      yield* Effect.gen(function* () {
+        const bots = yield* BotsService.BotsService;
+        const error = yield* Effect.flip(bots.give({ ...issue, name: "helper" }));
+        assert.equal(error.message, Workflows.OFF);
+      }).pipe(Effect.provide(off.fullLayer));
     }).pipe(Effect.scoped),
   );
 

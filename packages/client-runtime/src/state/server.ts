@@ -2277,6 +2277,15 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:bots:send",
       tag: WS_METHODS.botsSend,
     }),
+    giveToBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:give",
+      tag: WS_METHODS.botsGive,
+      onSuccess: noteBotChange,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name, input.item]),
+      },
+    }),
     // Fork: the owner's memory (fork/workflows/BOTS.md, "The owner's memory"). Reading it is guarded as writing is
     // (it holds mail), so its list is a command a page runs, not a query any client may hold.
     listBotMemory: createEnvironmentRpcCommand(runtime, {

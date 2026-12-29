@@ -157,6 +157,7 @@ import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
 import { BotFormSheet } from "./features/bots/BotFormSheet";
+import { GiveToBotSheet } from "./features/bots/GiveToBotSheet";
 import { BotsScreen } from "./features/bots/BotsScreen";
 import { MemoryScreen } from "./features/bots/MemoryScreen";
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
@@ -857,6 +858,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     BotForm: createNativeStackScreen({
       screen: BotFormSheet,
       options: sheetRoute({ detent: 0.95, androidMaxDetent: 0.95 }),
+    }),
+    GiveToBot: createNativeStackScreen({
+      screen: GiveToBotSheet,
+      options: sheetRoute({ detent: 0.82, androidMaxDetent: 0.95 }),
     }),
     ThreadBackgroundWork: createNativeStackScreen({
       screen: ThreadBackgroundWorkSheet,

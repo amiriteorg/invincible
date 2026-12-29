@@ -110,6 +110,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.botsOpenChat]: AuthOrchestrationOperateScope,
   [WS_METHODS.botsOpenHome]: AuthOrchestrationOperateScope,
   [WS_METHODS.botsSend]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsGive]: AuthOrchestrationOperateScope,
   // The owner's memory holds what bots saw, mail and calendar included: reading it is as guarded as changing it.
   [WS_METHODS.botsMemoryList]: AuthOrchestrationOperateScope,
   [WS_METHODS.botsMemoryUpdate]: AuthOrchestrationOperateScope,

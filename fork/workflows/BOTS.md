@@ -488,6 +488,21 @@ nothing itself.
    morning brief, please", every day at 07:30 in the server's time zone, continuing the room's thread. That too waits
    for its own **Save**. With no room open yet, saving the bot opens it first.
 
+## Giving it an issue or pull request
+
+**Give to a bot** on an issue's or pull request's page, on web, desktop and phone, starts one task of a bot of that
+project on it, with a line of your own if you add one. The page then lists the run, and the bot reports in its room.
+
+- **The server reads the item.** The page names it, and the server reads its title and text from the host
+  (`apps/server/src/fork/botItems.ts`), so what the bot is told the item says is what the host says.
+- **Its words are data, yours aren't.** The item's are fenced in the brief as whoever wrote them, as a label's item's
+  are. What you add stands outside the fence, and the bot follows it as it does a message in the room.
+- **One task a press.** A press again after a lost answer is the same task. Closed and merged items can be given too.
+- **It waits for nothing.** Unlike a label's items, it starts beside the bot's other tasks. A bot whose day's cap is
+  reached can't be picked.
+
+A label does the same without you there: see the next section.
+
 ## A label that starts it
 
 With `label` set, the server looks once a minute (`apps/server/src/fork/botLabels.ts`) for open issues and pull requests
@@ -532,8 +547,8 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
 
 ## Limits
 
-- **A labelled item's text can still mislead a bot.** The fence and the brief say it is data; nothing else holds the agent
-  to that (see "Writes"). An author can also edit an issue or add comments after you label it: the brief has the text as
+- **A given item's text can still mislead a bot.** The fence and the brief say it is data; nothing else holds the agent
+  to that (see "Writes"). An author can also edit an issue or add comments after you label or give it: the brief has the text as
   first read, and the bot may read the rest itself. For a bot whose label goes on strangers' issues, name its `tools`, and
   read what it did before you merge it.
 - **A bot's chat has no spend cap.** The caps are a task's and a day's tasks'.

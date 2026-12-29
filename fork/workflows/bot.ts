@@ -210,12 +210,15 @@ const HandoffRef = Schema.Struct({
   branch: Schema.optional(BranchName),
   pr: Schema.optional(WebAddress),
 });
-// The issue or pull request a label gave (apps/server/src/fork/botLabels.ts), as it was read then.
-const LabelledItem = Schema.Struct({
+// The issue or pull request it was given, as the server read it then (apps/server/src/fork/botItems.ts).
+const GivenItem = Schema.Struct({
   kind: Schema.Literals(["issue", "pullRequest"]),
   name: Schema.String,
   url: WebAddress,
-  label: Schema.String,
+  /** The label that gave it. Absent, the owner did, from its page. */
+  label: Schema.optional(Schema.String),
+  /** What the owner added when they gave it. */
+  note: Schema.optional(Schema.String),
   title: Schema.String,
   author: Schema.NullOr(Schema.String),
   body: Schema.String,
@@ -288,7 +291,7 @@ const BotPayload = Schema.Struct({
   hop: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   chain: Schema.optional(Schema.Array(BotName)),
   ref: Schema.optional(HandoffRef),
-  item: Schema.optional(LabelledItem),
+  item: Schema.optional(GivenItem),
 });
 const BotResult = Schema.Struct({
   status: Schema.Literals(["answered", "refused", "stopped", "failed"]),
