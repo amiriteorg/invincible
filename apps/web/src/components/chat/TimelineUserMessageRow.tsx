@@ -98,6 +98,7 @@ import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../times
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
+import { readableRoomMessage } from "@t3tools/client-runtime/bot-room";
 import {
   MESSAGE_HEADING_LEVEL,
   MessageAuthorHeading,
@@ -1632,7 +1633,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   };
   return (
     <ChatMarkdown
-      text={text}
+      text={readableRoomMessage(text, ctx.activeThreadEnvironmentId)}
       cwd={props.markdownCwd}
       threadRef={ctx.threadRef ?? undefined}
       skills={props.skills}

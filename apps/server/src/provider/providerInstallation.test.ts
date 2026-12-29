@@ -3,11 +3,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
+import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
@@ -19,6 +21,7 @@ import * as CodexInstallation from "./CodexInstallation.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
+import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderInstallation from "./providerInstallation.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
@@ -73,6 +76,8 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
     vendorOperations?: ReadonlyArray<string>;
     /** The vendor service's current phase. */
     vendorPhase?: ProviderInstallState["phase"] | undefined;
+    /** The ACP catalog's install, which Invincible-Agent's Install runs. */
+    prepare?: ReturnType<AcpRegistrySupport.AcpRegistryCatalog["Service"]["prepare"]>;
   } = {},
 ) {
   const calls: string[] = [];
@@ -91,6 +96,7 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
     NodeCrypto.layer,
   );
   const dependencies = Layer.mergeAll(
+    NodeCrypto.layer,
     ServerSettings.layerTest(input.settings),
     Layer.effect(
       ProviderInstanceRegistry.ProviderInstanceRegistry,
@@ -120,6 +126,24 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
         });
       }),
     ).pipe(Layer.provide(ProviderRegistryMock.layer())),
+    Layer.effect(
+      AcpRegistrySupport.AcpRegistryCatalog,
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const base = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+          cacheDir: config.baseDir,
+          toolsDir: config.baseDir,
+        });
+        return AcpRegistrySupport.AcpRegistryCatalog.of({
+          ...base,
+          prepare: (prepareInput) =>
+            Effect.suspend(() => {
+              calls.push(`prepare:${prepareInput.agentId}`);
+              return input.prepare ?? base.prepare(prepareInput);
+            }),
+        });
+      }),
+    ).pipe(Layer.provide(TestProviderHost.layer()), Layer.provide(installationInfra)),
     Layer.succeed(
       VendorCliInstallation.VendorCliInstallation,
       VendorCliInstallation.VendorCliInstallation.of({
@@ -375,6 +399,76 @@ describe("provider installation routing", () => {
       const error = yield* Effect.flip(harness.router.start({ instanceId: id }));
       assert.include(error.detail, "custom executable");
       assert.deepEqual(harness.calls, []);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  const invincibleAgent = ProviderInstanceId.make("acpRegistry_invincible_agent");
+  const acpRegistry = ProviderDriverKind.make("acpRegistry");
+  const makeInvincibleAgent = (
+    prepare: NonNullable<Parameters<typeof makeHarness>[0]>["prepare"],
+  ) =>
+    makeHarness({
+      ...(prepare ? { prepare } : {}),
+      instance: instance(acpRegistry, invincibleAgent),
+      settings: {
+        providerInstances: {
+          [invincibleAgent]: { driver: acpRegistry, config: { agentId: "invincible-agent" } },
+        },
+      },
+    });
+
+  it.effect.each([
+    {
+      ends: "succeeded",
+      prepare: Effect.succeed({
+        agentId: "invincible-agent",
+        version: "0.7.0",
+        distribution: "npx" as const,
+        prepared: true as const,
+      }),
+      says: { installedVersion: "0.7.0", message: null },
+      calls: ["prepare:invincible-agent", "refresh"],
+    },
+    {
+      ends: "failed",
+      prepare: Effect.fail(
+        new AcpRegistrySupport.AcpRegistryError({
+          reason: "install_failed",
+          detail: "npm could not install it.",
+        }),
+      ),
+      says: { installedVersion: null, message: "npm could not install it." },
+      calls: ["prepare:invincible-agent"],
+    },
+  ])("installs Invincible-Agent through the ACP catalog, which $ends", (row) =>
+    Effect.gen(function* () {
+      const harness = yield* makeInvincibleAgent(row.prepare);
+      const started = yield* harness.router.start({ instanceId: invincibleAgent });
+      const ended = yield* harness.router.subscribe({ instanceId: invincibleAgent }).pipe(
+        Stream.filter(({ phase }) => phase === row.ends),
+        Stream.runHead,
+      );
+      assert.deepInclude(Option.getOrThrow(ended), {
+        operationId: started.operationId,
+        ...row.says,
+      });
+      assert.deepEqual(harness.calls, row.calls);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("stops Invincible-Agent's install when it is cancelled, and can start it again", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeInvincibleAgent(Effect.never);
+      const { operationId } = yield* harness.router.start({ instanceId: invincibleAgent });
+      assert.isNotNull(operationId);
+      const cancelled = yield* harness.router.cancel({
+        instanceId: invincibleAgent,
+        operationId: operationId!,
+      });
+      assert.strictEqual(cancelled.phase, "cancelled");
+      const again = yield* harness.router.start({ instanceId: invincibleAgent });
+      assert.strictEqual(again.phase, "downloading");
+      assert.notStrictEqual(again.operationId, operationId);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

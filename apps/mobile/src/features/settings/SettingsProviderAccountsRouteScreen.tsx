@@ -1,3 +1,7 @@
+import {
+  invincibleAgentFirst,
+  isInvincibleAgentIcon,
+} from "@t3tools/client-runtime/invincible-agent";
 import { newProviderEnvironments, newProviderOptions } from "@t3tools/client-runtime/new-provider";
 import { useMessages, T, useGT } from "gt-react-native";
 import {
@@ -88,7 +92,7 @@ export function SettingsProviderAccountsRouteScreen() {
               />
             )}
             <EnvironmentMatrix
-              rows={rows}
+              rows={invincibleAgentFirst(rows, (row) => isInvincibleAgentIcon(row.iconUrl))}
               environments={online}
               renderIcon={(row) => <ProviderAccountIcon row={row} />}
               aside={(row) => providerRowVersion(row, m)}

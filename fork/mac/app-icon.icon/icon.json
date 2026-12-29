@@ -1,36 +1,32 @@
 {
-  "fill": {
-    "linear-gradient": [
-      "srgb:0.23339,0.24908,0.26673,1.00000",
-      "srgb:0.04409,0.04801,0.05978,1.00000"
-    ],
-    "orientation": {
-      "start": {
-        "x": 0.5,
-        "y": 0
-      },
-      "stop": {
-        "x": 0.5,
-        "y": 1
-      }
-    }
-  },
+  "fill-specializations": [
+    { "value": { "solid": "srgb:1.00000,1.00000,1.00000,1.00000" } },
+    { "appearance": "dark", "value": { "solid": "srgb:0.00000,0.00000,0.00000,1.00000" } }
+  ],
   "groups": [
     {
       "layers": [
         {
+          "fill-specializations": [
+            { "value": { "solid": "srgb:0.00000,0.00000,0.00000,1.00000" } },
+            { "appearance": "dark", "value": { "solid": "srgb:1.00000,1.00000,1.00000,1.00000" } },
+            {
+              "appearance": "tinted",
+              "value": { "solid": "srgb:1.00000,1.00000,1.00000,1.00000" }
+            }
+          ],
           "glass": false,
-          "image-name": "mark.png",
-          "name": "Glass I-beam",
+          "image-name": "mark.svg",
+          "name": "Monogram",
           "position": {
-            "scale": 1,
+            "scale": 2.98,
             "translation-in-points": [0, 0]
           }
         }
       ],
       "name": "Mark",
       "shadow": {
-        "kind": "neutral",
+        "kind": "none",
         "opacity": 0.5
       },
       "specular": false,

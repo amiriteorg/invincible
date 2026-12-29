@@ -39,6 +39,7 @@ import {
   type EnvironmentConnectionPresentation,
 } from "./connection/index.ts";
 import { thrownErrorMessage } from "./errors/index.ts";
+import { invincibleAgentFirst, isInvincibleAgent } from "./invincibleAgent.ts";
 import { providerClients } from "./providerClients.ts";
 import { providerEnvironmentWithoutNames } from "./providerEnvironmentVariables.ts";
 import { deriveProviderSettingsFields, packageFieldText } from "./providerSettingsForm.ts";
@@ -317,7 +318,10 @@ export interface ProviderInstanceRow {
   readonly isDefault: boolean;
 }
 
-/** Every instance Settings → Providers lists for an environment; `targetInstanceId` always shows. */
+/**
+ * Every instance Settings → Providers lists for an environment; `targetInstanceId` always shows.
+ * Fork: Invincible-Agent is the first (FORK.md, 11.).
+ */
 export function deriveProviderInstanceRows(
   settings: Pick<ServerSettings, "providerInstances">,
   serverProviders: ReadonlyArray<Pick<ServerProvider, "instanceId">>,
@@ -367,7 +371,9 @@ export function deriveProviderInstanceRows(
     byDriver.delete(driver);
   }
   // Drivers this build does not know keep their rows, so a fork's instances stay reachable.
-  return [...rows, ...[...byDriver.values()].flat()];
+  return invincibleAgentFirst([...rows, ...[...byDriver.values()].flat()], (row) =>
+    isInvincibleAgent(row.explicitInstance),
+  );
 }
 
 export function providerInstanceName(instance: ProviderInstanceConfig): string {

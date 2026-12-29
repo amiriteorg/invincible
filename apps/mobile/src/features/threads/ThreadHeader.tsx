@@ -2,6 +2,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { View } from "react-native";
+import { isBotThreadId } from "@t3tools/client-runtime/bot-room";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -66,7 +67,9 @@ export function ThreadHeader(props: {
   const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const thread = !denied && serverConfig ? props.thread : undefined;
+  // Fork: a bot's chat or room is on the Bots tab for good, so nothing pins, snoozes or settles it, and it has no branch.
+  const botThread = props.thread !== undefined && isBotThreadId(props.thread.id);
+  const thread = !denied && serverConfig && !botThread ? props.thread : undefined;
   const triage = useThreadListActions();
   const [customFor, setCustomFor] = useState<string | null>(null);
   const listNow = useThreadListNow(thread ? [thread] : []);
@@ -166,7 +169,9 @@ export function ThreadHeader(props: {
     gitMenu && props.activityMenu
       ? { ...gitMenu, items: [...props.activityMenu.items, ...gitMenu.items] }
       : (gitMenu ?? props.activityMenu);
-  const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
+  const menus = (botThread ? [props.activityMenu] : [threadMenu, terminalMenu]).filter(
+    (menu): menu is AppBarMenu => menu != null,
+  );
 
   const bar = (
     <AppBar

@@ -1,4 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
+import { INVINCIBLE_AGENT_ID } from "@t3tools/client-runtime/invincible-agent";
+import { officialAcpRegistryIconUrlForAgentId } from "@t3tools/contracts/acpRegistry";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -19,10 +21,16 @@ import {
   agentRows,
   agentStatus,
   agentVersion,
+  offersInvincibleAgent,
   planAgentToggle,
   type AgentRow,
 } from "./agent-list";
 import { readSavedAgents, useAgentCommand, useServerProviders } from "./agent-hooks";
+
+// The fork's words, in English until it translates them (FORK.md).
+const INVINCIBLE_AGENT = "Invincible-Agent";
+const INVINCIBLE_AGENT_KEY = "Uses your own API key";
+const INVINCIBLE_AGENT_SET_UP = "Set up";
 
 /**
  * Every agent on one server, each with its switch and its own page, then Add agent. Drawn at the
@@ -60,14 +68,39 @@ export function AgentRows({ environment }: { readonly environment: SettingsTarge
       )
       .then(() => setAsked(null));
   }
+  const offersOwn = offersInvincibleAgent(
+    environment.serverConfig.settings.providerInstances,
+    environment.serverConfig.managedPolicy,
+  );
   return (
     <>
+      {offersOwn ? (
+        // Fork: one of forty names in the registry's list, where nobody would look for the app's own agent.
+        <ListActionRow
+          leading={
+            <ProviderIcon
+              provider="acpRegistry"
+              iconUrl={officialAcpRegistryIconUrlForAgentId(INVINCIBLE_AGENT_ID)}
+              size={18}
+            />
+          }
+          label={INVINCIBLE_AGENT}
+          description={INVINCIBLE_AGENT_KEY}
+          detail={INVINCIBLE_AGENT_SET_UP}
+          onPress={() =>
+            navigation.navigate("SettingsAgentNew", {
+              environmentId: environment.environmentId,
+              query: INVINCIBLE_AGENT,
+            })
+          }
+        />
+      ) : null}
       {rows.map((row, index) => (
         <AgentListRow
           key={row.instanceId}
           environment={environment}
           row={row}
-          separated={index > 0}
+          separated={offersOwn || index > 0}
           value={asked?.instanceId === row.instanceId ? asked.value : agentEnabled(row)}
           busy={command.pending !== null}
           onToggle={(value) => toggle(row, value)}

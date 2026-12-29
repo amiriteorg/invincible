@@ -33,6 +33,10 @@ export const BotName = Schema.String.check(
 );
 export type BotName = typeof BotName.Type;
 
+/** "morning-brief" as lists and its chat show it: "Morning brief". A message still reaches it as @morning-brief. */
+export const botTitle = (name: string) =>
+  name.charAt(0).toUpperCase() + name.slice(1).replace(/-+/gu, " ");
+
 export const BotBaseBranch = Schema.String.check(
   Schema.makeFilter(
     (value) =>
@@ -119,6 +123,12 @@ export const BotRunsOn = Schema.Literals(["macos", "linux"]);
 export type BotRunsOn = typeof BotRunsOn.Type;
 /** The linked machine whose accounts push a pinned bot's pull request: the one it's pinned to, named to say so. */
 export const BotPushFrom = TrimmedNonEmptyString;
+export const BOT_LABEL_MAX_CHARS = 100;
+/** The label that starts a bot on an open issue or pull request it is put on. Absent, only a message starts it. */
+export const BotLabel = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(BOT_LABEL_MAX_CHARS),
+  Schema.makeFilter((value) => !/\p{Cc}/u.test(value), { expected: "a label's name, on one line" }),
+);
 
 export const BotRecordInput = refusingUnknownFields(
   Schema.Struct({
@@ -135,6 +145,7 @@ export const BotRecordInput = refusingUnknownFields(
     machine: Schema.optional(BotMachine),
     runsOn: Schema.optional(BotRunsOn),
     pushFrom: Schema.optional(BotPushFrom),
+    label: Schema.optional(BotLabel),
   }),
 );
 export type BotRecordInput = typeof BotRecordInput.Type;
@@ -153,6 +164,7 @@ export const BotRecord = Schema.Struct({
   machine: Schema.optional(BotMachine),
   runsOn: Schema.optional(BotRunsOn),
   pushFrom: Schema.optional(BotPushFrom),
+  label: Schema.optional(BotLabel),
 });
 export type BotRecord = typeof BotRecord.Type;
 
@@ -189,6 +201,8 @@ export const BotListItem = Schema.Struct({
   activeRuns: Schema.Array(BotActiveRun),
   /** The stored record as listed: an editor hands it back to `bots.set` so a save made from an older one is refused. */
   revision: Schema.optional(Schema.String),
+  /** Why its label isn't starting it, or didn't on the last item it was put on. */
+  labelProblem: Schema.optional(Schema.String),
 });
 export type BotListItem = typeof BotListItem.Type;
 
@@ -217,6 +231,8 @@ export const BotsListResult = Schema.Struct({
   /** Authoritative provider instance ids on this server that enforce per-task spend ceilings. */
   ceilingInstanceIds: Schema.optional(Schema.Array(Schema.String)),
   bots: Schema.Array(BotListItem),
+  /** The owner's own project rather than a repository's (`bots.openHome`). Absent from an older server. */
+  personal: Schema.optional(Schema.Boolean),
   /** Why the list is empty when the path isn't a registered project; read from the registry alone, never the disk. */
   unregistered: Schema.optional(Schema.String),
 });
@@ -255,6 +271,53 @@ export const BotsOpenRoomResult = Schema.Struct({
   room: BotRoom,
 });
 export type BotsOpenRoomResult = typeof BotsOpenRoomResult.Type;
+
+/** The bot's own chat: an ordinary thread that carries its instructions and memory on every turn. */
+export const BotsOpenChatInput = Schema.Struct({ project: BotProjectPath, name: BotName });
+export type BotsOpenChatInput = typeof BotsOpenChatInput.Type;
+
+export const BotsOpenChatResult = Schema.Struct({ threadId: Schema.String });
+export type BotsOpenChatResult = typeof BotsOpenChatResult.Type;
+
+/** The project personal bots live in, made the first time it is asked for. */
+export const BotsOpenHomeInput = Schema.Struct({});
+export type BotsOpenHomeInput = typeof BotsOpenHomeInput.Type;
+
+export const BotsOpenHomeResult = Schema.Struct({ project: BotProjectPath });
+export type BotsOpenHomeResult = typeof BotsOpenHomeResult.Type;
+
+export const BotOverviewItem = Schema.Struct({
+  name: Schema.String,
+  /** Null for a record that no longer reads, which `bots.list` explains. */
+  agent: Schema.NullOr(BotAgent),
+  /** The first sentence of its instructions, for a list to say what it is for. */
+  about: Schema.String,
+  dayReached: Schema.Boolean,
+  activeRuns: Schema.Array(BotActiveRun),
+  chatThreadId: Schema.NullOr(Schema.String),
+});
+export type BotOverviewItem = typeof BotOverviewItem.Type;
+
+export const BotOverviewProject = Schema.Struct({
+  project: Schema.String,
+  projectId: Schema.String,
+  title: Schema.String,
+  /** The project `bots.openHome` made, whose bots are the owner's own rather than a repository's. */
+  personal: Schema.Boolean,
+  room: Schema.NullOr(BotRoom),
+  bots: Schema.Array(BotOverviewItem),
+});
+export type BotOverviewProject = typeof BotOverviewProject.Type;
+
+export const BotsOverviewInput = Schema.Struct({});
+export type BotsOverviewInput = typeof BotsOverviewInput.Type;
+
+/** Every bot on the server by project, the personal one first; a project with neither bot nor room is left out. */
+export const BotsOverviewResult = Schema.Struct({
+  workflowsEnabled: Schema.Boolean,
+  projects: Schema.Array(BotOverviewProject),
+});
+export type BotsOverviewResult = typeof BotsOverviewResult.Type;
 
 export const BotRoomMessageText = Schema.String.check(
   Schema.makeFilter(

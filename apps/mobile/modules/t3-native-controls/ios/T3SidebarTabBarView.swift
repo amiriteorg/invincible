@@ -116,7 +116,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     let pullRequestIcon = UIImage(named: "pull-request", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let symbols = [
-      "threads": "text.bubble", "workflows": "point.3.connected.trianglepath.dotted",
+      "threads": "text.bubble", "workflows": "face.smiling",
       "usage": "chart.bar.xaxis", "settings": "gearshape",
     ]
     for tab in ["threads", "pullRequests", "issues", "workflows", "usage", "settings"] {

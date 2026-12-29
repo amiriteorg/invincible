@@ -32,7 +32,7 @@ export const EDITS = [
     from: "module.exports = withUniwindConfig(config, {",
     to: 'module.exports = withUniwindConfig(require("../../fork/mobile/metro.cjs").withFork(config), {',
   },
-  // The stock theme's accent is the glass I's ice, as the web's (fork/rebrand.ts, ACCENT): focus, the primary action, its
+  // The stock theme's accent is ice, as the web's (fork/rebrand.ts, ACCENT): focus, the primary action, its
   // text, a switch that's on and an update's badge. Light, a steel ice that takes white text; dark, a pale ice that takes dark text. Other themes keep theirs.
   ...[
     ["      --color-focus: #1b4ed8;\n", "      --color-focus: #3b6987;\n"],

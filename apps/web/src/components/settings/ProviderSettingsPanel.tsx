@@ -9,6 +9,7 @@ import {
   AuthOrchestrationReadScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isManagedDriverAllowed } from "@t3tools/contracts/managedPolicy";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
   ProviderDriverKind,
@@ -34,6 +35,7 @@ import {
   startProviderInstanceSave,
   trackProviderInstance,
 } from "@t3tools/client-runtime/provider-instance-saves";
+import { isInvincibleAgent } from "@t3tools/client-runtime/invincible-agent";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { providerAccountStatus } from "@t3tools/client-runtime/provider-sign-in";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
@@ -100,6 +102,7 @@ import { useEnvironmentSessionState } from "../../state/session";
 import { useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
+import { WelcomeInvincibleAgent } from "../onboarding/WelcomeInvincibleAgent";
 import { ProviderUpdatesAction, UncheckedProvidersNote } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -334,6 +337,7 @@ function AccessGatedProviderSettings({
   );
 }
 
+const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
 const NO_PROJECT_IDS: readonly ProjectId[] = [];
 const NO_FAVORITES: UnifiedSettings["favorites"] = [];
 
@@ -758,6 +762,21 @@ export function EnvironmentProviderSettings({
           </div>
         }
       >
+        {canAddProvider && isManagedDriverAllowed(managedPolicy, ACP_REGISTRY_DRIVER) ? (
+          <div className="px-3 empty:hidden sm:px-4">
+            <WelcomeInvincibleAgent
+              environmentId={environmentId}
+              environmentLabel={environmentLabel}
+              instanceId={undefined}
+              needsSetUp={!Object.values(settings.providerInstances).some(isInvincibleAgent)}
+              canSetUp={canManageProviders}
+              onSetUp={(instanceId) => {
+                onOpenInstance(instanceId);
+                refreshProviders();
+              }}
+            />
+          </div>
+        ) : null}
         <SettingsGroup
           divided={false}
           className="overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:h-[min(48rem,calc(100dvh-16.5rem))] @min-[48rem]/providers:min-h-[28rem] @min-[48rem]/providers:grid-cols-[15rem_minmax(0,1fr)]"
@@ -1068,7 +1087,10 @@ function ProviderInstanceEntry({
     provider: liveProvider,
     enabled,
     readOnly,
-    displayName: driverOption?.label ?? liveProvider?.displayName ?? String(driver),
+    displayName:
+      // Registry agents share one driver, whose label is the registry's.
+      (driver === "acpRegistry" ? liveProvider?.displayName : driverOption?.label) ??
+      String(driver),
     ...(driver === "antigravity"
       ? { binaryPath: configuredBinaryPath(instance.config), managedRuntime: true }
       : {}),

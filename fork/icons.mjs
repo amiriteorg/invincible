@@ -1,4 +1,4 @@
-// Draws every icon the fork ships from the owner's glass I-beam (fork/brand/brand.mjs), over upstream's, in a copy that
+// Draws every icon the fork ships from the owner's IW monogram (fork/brand/brand.mjs), over upstream's, in a copy that
 // is built (fork/ultra/build.sh, fork/mini-build.sh): upstream's files stay upstream's in the repository, so they merge.
 // With them, what else names T3 in the web's public files: the manifest's name, and the .well-known files that let T3's phone
 // apps claim this server's links. A git checkout is refused: this rewrites files. Run: node fork/icons.mjs
@@ -15,7 +15,7 @@ if (NodeFS.existsSync(NodePath.join(ROOT, ".git"))) {
   );
   process.exit(1);
 }
-/** An icon's PNG: the glass I on the tile, or at 48 px and below the I-beam's silhouette (brand.mjs). */
+/** An icon's PNG: the monogram, black on the white tile. */
 const draw = (size, shape) => png(size, drawIcon(size, { shape }));
 function ico(sizes, shape) {
   const images = sizes.map((size) => draw(size, shape));
@@ -80,14 +80,11 @@ write(
   "assets/prod/logo.svg",
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${MARK_VIEWBOX}"><path d="${MARK_PATH}"/></svg>\n`,
 );
-// The Mac's icon (Icon Composer's project, which macOS 26 draws), one for each channel: its glass I drawn afresh here,
-// as every other icon is, so the build's is the source's.
-const markLayer = png(1024, drawIcon(1024, { ground: "none", mark: "glass" }));
+// The Mac's icon (Icon Composer's project, which macOS 26 draws, light and dark), one for each channel.
 for (const dir of ["prod", "dev", "nightly"]) {
   const project = NodePath.join(ROOT, "assets", dir, "app-icon.icon");
   NodeFS.rmSync(project, { recursive: true, force: true });
   NodeFS.cpSync(NodePath.join(ROOT, "fork", "mac", "app-icon.icon"), project, { recursive: true });
-  NodeFS.writeFileSync(NodePath.join(project, "Assets", "mark.png"), markLayer);
 }
 write(
   "apps/web/public/manifest.webmanifest",

@@ -1,4 +1,4 @@
-// Stands in for upstream's CompactBrandTitle (fork/mobile/metro.cjs): the fork's I-beam and name where upstream draws its
+// Stands in for upstream's CompactBrandTitle (fork/mobile/metro.cjs): the fork's monogram and name where upstream draws its
 // wordmark and "Code", with upstream's props, sizes, theme classes and stage badge.
 import { NATIVE_WORKSPACE_COLUMNS_SUPPORTED } from "../../../apps/mobile/src/native/NativeWorkspaceColumns";
 import Constants from "expo-constants";

@@ -50,7 +50,8 @@ export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>
   threads: msg({ context: "navigation tab, list of chat threads" })`Threads`,
   pullRequests: msg({ context: "navigation tab, pull requests" })`Pulls`,
   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
-  workflows: msg({ context: "navigation tab, durable workflow runs" })`Workflows`,
+  // Fork: its first view is the bots, so the tab is named for them.
+  workflows: "Bots",
   usage: msg({ context: "navigation tab, provider usage limits" })`Usage`,
 };
 

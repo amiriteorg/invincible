@@ -413,6 +413,19 @@ function addAcpUsage(
 }
 
 /**
+ * Fork: a turn's cost with a prompt's added, as invincible-agent's reply gives it under smart routing, where the
+ * session's model doesn't say which models used the tokens. Null once a prompt's isn't known.
+ */
+function addPromptCost(
+  total: number | null | undefined,
+  { usage, _meta }: EffectAcpSchema.PromptResponse,
+): number | null | undefined {
+  if (usage == null) return total;
+  const cost = _meta?.["invincible-agent/costUsd"];
+  return total !== null && typeof cost === "number" && cost >= 0 ? (total ?? 0) + cost : null;
+}
+
+/**
  * Maps one per-turn `PromptResponse.usage` sample directly onto `TurnTokenUsage`:
  * the response's counters already cover exactly this prompt.
  */
@@ -423,6 +436,7 @@ export function acpPerTurnPromptUsage(
   geminiUsage = false,
   partial = false,
   models: ReadonlyArray<string> = [],
+  costUsd?: number | null,
 ): TurnTokenUsage {
   if (usage == null) {
     return { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents };
@@ -454,6 +468,7 @@ export function acpPerTurnPromptUsage(
     ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
     // Only beside counters: a turn without them has nothing showing its model worked.
     ...(models.length === 0 ? {} : { models }),
+    ...(costUsd == null ? {} : { costUsd }),
   };
 }
 
@@ -2183,6 +2198,7 @@ interface ActiveAcpTurn {
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
+  promptCostUsd?: number | null | undefined;
   /** The models the agent reported its session on when the prompt went out and when the turn settled. */
   readonly reportedModels: Set<string>;
   promptUsageCount: number;
@@ -10973,6 +10989,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   flavor.geminiPromptUsage,
                   !followsAgentWorkState && context.promptUsageCount < context.promptSequence,
                   [...context.reportedModels],
+                  context.promptCostUsd,
                 ),
               }),
         });
@@ -12364,6 +12381,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (!context.finalized && !followsAgentWorkState && result.usage != null) {
                   context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
                   context.promptUsageCount += 1;
+                  context.promptCostUsd = addPromptCost(context.promptCostUsd, result);
                 }
                 return superseded()
                   ? Effect.void

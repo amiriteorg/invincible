@@ -10,6 +10,7 @@ import type {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { AnyRouter } from "@tanstack/react-router";
 
+import { codeProjects } from "./components/bots/botsPath";
 import { hasPendingKeys } from "./components/chat/pendingKeys";
 import { countPreparingComposerImages } from "./components/chat/preparingComposerImages";
 import { sortScopedProjectsForSidebar } from "./components/Sidebar.logic";
@@ -33,7 +34,10 @@ export function pickHomeProject(input: {
   } | null;
 }): EnvironmentProject | null {
   const recentProjects = sortScopedProjectsForSidebar(
-    input.projects.filter((project) => project.archivedAt == null),
+    codeProjects(
+      input.projects.filter((project) => project.archivedAt == null),
+      input.threads,
+    ),
     input.threads,
     "updated_at",
   );

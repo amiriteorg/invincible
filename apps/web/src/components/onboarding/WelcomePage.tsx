@@ -27,6 +27,7 @@ import {
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isInvincibleAgent } from "@t3tools/client-runtime/invincible-agent";
 import { resolveProviderInstanceDisplayName as agentName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   isAtomCommandInterrupted,
@@ -123,7 +124,7 @@ import {
   SetupAgentRow,
   useWelcomeSetup,
 } from "./WelcomeAgentSetup";
-import { WelcomeInvincibleAgent } from "./WelcomeInvincibleAgent";
+import { invincibleAgentState, WelcomeInvincibleAgent } from "./WelcomeInvincibleAgent";
 import { ACPRegistryIcon } from "../Icons";
 import { Button, InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -562,12 +563,22 @@ function useWelcomeAgents(environmentId: EnvironmentId) {
   const providers = useAtomValue(environmentProvidersIgnoringCheckedAtAtom(environmentId));
   const serverConfig = useAtomValue(welcomeServerConfigAtom(environmentId));
   const managedPolicy = serverConfig?.managedPolicy;
+  const groups = groupWelcomeAgents(providers, serverConfig?.settings, agentName, (provider) =>
+    isManagedDriverAllowed(managedPolicy, provider.driver),
+  );
+  // Fork: Invincible-Agent has the first row, whatever its state (WelcomeInvincibleAgent.tsx).
+  const ownInstanceId = Object.entries(serverConfig?.settings.providerInstances ?? {}).find(
+    ([, instance]) => isInvincibleAgent(instance),
+  )?.[0] as ProviderInstanceId | undefined;
+  const isOwn = (provider: ServerProvider) => provider.instanceId === ownInstanceId;
   return {
     providers,
     serverConfig,
-    ...groupWelcomeAgents(providers, serverConfig?.settings, agentName, (provider) =>
-      isManagedDriverAllowed(managedPolicy, provider.driver),
-    ),
+    ...groups,
+    own: providers?.find(isOwn),
+    ownInstanceId,
+    found: groups.found.filter((provider) => !isOwn(provider)),
+    available: groups.available.filter((provider) => !isOwn(provider)),
   };
 }
 
@@ -590,7 +601,7 @@ function AgentsSection({
   // The project scan only reads agents that are on, so turning one on can find more history.
   readonly onImportSourceEnabled: () => void;
 }) {
-  const { serverConfig, checking, readyCount, firstClass, found, available } =
+  const { serverConfig, checking, readyCount, firstClass, found, available, own, ownInstanceId } =
     useWelcomeAgents(environmentId);
   const guided = [...firstClass, ...found.filter(welcomeGuidesSignIn)];
   const unguided = found.filter((provider) => !welcomeGuidesSignIn(provider));
@@ -784,6 +795,9 @@ function AgentsSection({
     );
   };
 
+  const ownState =
+    ownInstanceId === undefined ? "setUp" : own && invincibleAgentState(own, stateOf(own));
+  const offersOwn = acpAllowed && ownState === "setUp";
   const everyAgent = [...firstClass, ...found, ...available];
   // With rows above it, the fold only adds agents; alone, it is where setup starts.
   const listsAgents = firstClass.length > 0 || found.length > 0;
@@ -821,6 +835,21 @@ function AgentsSection({
       />
       <div className="mt-10 border-t border-border/60">
         <WelcomeSection title={gt`Agents`}>
+          {acpAllowed && settings ? (
+            <WelcomeInvincibleAgent
+              environmentId={environmentId}
+              environmentLabel={label}
+              instanceId={ownInstanceId}
+              needsSetUp={ownState === "setUp"}
+              primary={openId === null}
+              canSetUp={canSetUp}
+              onSetUp={(instanceId) => refreshProviders({ environmentId, input: { instanceId } })}
+            >
+              {own && ownState && ownState !== "setUp" ? (
+                <AgentRow provider={own} state={ownState} action={actionFor(own)} />
+              ) : null}
+            </WelcomeInvincibleAgent>
+          ) : null}
           {guided.map((provider) => (
             <SetupAgentRow
               key={provider.instanceId}
@@ -835,7 +864,7 @@ function AgentsSection({
                 setup.queue.includes(provider.instanceId) &&
                 needsWork(provider.instanceId)
               }
-              primary={toSetUp[0] === provider && openId === null}
+              primary={toSetUp[0] === provider && openId === null && !offersOwn}
               canSetUp={canSetUp}
               terminalAvailable={
                 canOperateTerminal && terminalCommandFor(provider, serverConfig) !== null
@@ -846,15 +875,6 @@ function AgentsSection({
               settingsLink={(actionLabel) => settingsAction(provider, actionLabel)}
             />
           ))}
-          {acpAllowed && settings ? (
-            <WelcomeInvincibleAgent
-              environmentId={environmentId}
-              environmentLabel={label}
-              instances={settings.providerInstances}
-              canSetUp={canSetUp}
-              onCreated={() => void refreshProviders({ environmentId, input: {} })}
-            />
-          ) : null}
           {unguided.map((provider) => (
             <AgentRow
               key={provider.instanceId}

@@ -56,7 +56,11 @@ import { ProblemRow } from "./components/ProblemRow";
 import { SettingsSection } from "./components/SettingsSection";
 import type { ProviderSignInKeyRow } from "./ProviderFields";
 import { type SettingsTarget } from "./settings-environment-filter";
+import { ADD_MODEL } from "../../fork/AgentModelsSection";
 import { CopyDeviceCodeRow } from "../../fork/CopyDeviceCodeRow";
+
+/** Names older servers gave these agents, which are not an owner's own: the row needs no second name beside one. */
+const FORMER_PROVIDER_NAMES: Readonly<Record<string, string>> = { cursor: "Cursor", grok: "Grok" };
 
 export function ProviderAccount({
   environment,
@@ -323,7 +327,7 @@ export function ProviderAccount({
       ? [
           {
             id: "change",
-            title: gt`Switch account`,
+            title: methods.some((method) => method.adds) ? ADD_MODEL : gt`Switch account`,
             image: "person.crop.circle",
             attributes: { disabled: signInDisabled },
             ...(methodActions.length > 1
@@ -492,7 +496,9 @@ export function ProviderAccount({
           <ProviderAccountSummary
             key={email}
             name={always ? name : null}
-            program={name === program ? null : program}
+            program={
+              name === program || FORMER_PROVIDER_NAMES[provider.driver] === name ? null : program
+            }
             status={status}
             email={email}
           />

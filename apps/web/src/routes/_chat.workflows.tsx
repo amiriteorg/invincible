@@ -30,6 +30,7 @@ export const Route = createFileRoute("/_chat/workflows")({
     ...(raw.view === "queue" || raw.view === "bots" || raw.view === "memory"
       ? { view: raw.view }
       : {}),
+    ...(raw.view === "bots" && raw.add === true ? { add: true } : {}),
     ...(raw.view === "queue" && raw.detail === "run" ? { detail: "run" as const } : {}),
     ...(raw.definitions === "all"
       ? { definitions: "all" as const }

@@ -21,12 +21,17 @@ import {
   EmptyTitle,
 } from "../ui/empty";
 
-/** In place of a project's bots while its server's workflows, which run them, are off: they turn on from here. */
+/**
+ * In place of a project's bots while its server's workflows, which run them, are off: they turn on from here. The
+ * owner's own bots need none, so on the page that has them too (`besideOwn`) it speaks of the projects' only.
+ */
 export function BotsOff({
   environmentId,
+  besideOwn = false,
   onTurnedOn,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly besideOwn?: boolean;
   readonly onTurnedOn: () => void;
 }) {
   const server =
@@ -64,12 +69,16 @@ export function BotsOff({
         <EmptyMedia variant="icon">
           <BotIcon />
         </EmptyMedia>
-        <EmptyTitle>Bots are off on {server}</EmptyTitle>
+        <EmptyTitle>
+          {besideOwn ? "Bots for your code" : "Bots"} are off on {server}
+        </EmptyTitle>
         <EmptyDescription>
           {managedBy !== null
             ? `Bots run on workflows, which ${managedBy} manages. They can't be turned on here.`
             : canWriteSettings
-              ? "A bot is an agent with a name and instructions. Message it in its project's room, or have it run on a schedule. Turning bots on turns on workflows, which run them."
+              ? besideOwn
+                ? "A project's bots take tasks on its code, each in a checkout of its own and within the spending cap you set. Turning them on turns on workflows, which run them. Your own bots work without."
+                : "A bot is an agent with a name and instructions. Message it in its project's room, or have it run on a schedule. Turning bots on turns on workflows, which run them."
               : "Bots run on workflows, and this connection can't change this server's settings to turn them on."}
         </EmptyDescription>
       </EmptyHeader>

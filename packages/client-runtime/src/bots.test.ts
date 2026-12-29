@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import {
+  BOT_STARTERS,
   botDraftToRecordInput,
   botMachineChoices,
   botPlacementForm,
@@ -10,6 +11,8 @@ import {
   botProviderSupport,
   botsCeilingSignature,
   botsListRefreshSignature,
+  botStarterDraft,
+  botStartersOf,
   botsUnsupportedByServer,
   briefServers,
   defaultRoomPrompt,
@@ -43,6 +46,8 @@ describe("client-runtime bots helpers", () => {
     expect(firstBotProvider([codex, claude, antigravity, agent])).toBe(agent);
     expect(firstBotProvider([codex, claude, antigravity])).toBe(antigravity);
     expect(firstBotProvider([signedOut, agent])).toBe(agent);
+    const readyClaude = provider("claudeAgent", true, "authenticated");
+    expect(firstBotProvider([readyClaude, agent])).toBe(agent);
     expect(firstBotProvider([codex, claude])).toBe(claude);
     expect(firstBotProvider([codex])).toBeUndefined();
   });
@@ -230,6 +235,37 @@ describe("client-runtime bots helpers", () => {
     if (switchedModel.ok) {
       expect(switchedModel.record.agent.options).toBeUndefined();
     }
+  });
+
+  it("saves the label that starts a bot, keeps it on Edit, and saves none for a blank one", () => {
+    const claude = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const draft = {
+      ...emptyBotDraft({
+        instanceId: "claudeAgent",
+        model: "claude-sonnet-4-5",
+        holdsCeiling: true,
+      }),
+      name: "docs",
+      instructions: "Keep the docs right.",
+    };
+    const saved = (label: string) =>
+      botDraftToRecordInput({ ...draft, label }, "/repos/web", claude);
+    const labelled = saved(" docs-bot ");
+    expect(labelled.ok && labelled.record.label).toBe("docs-bot");
+    expect(
+      labelled.ok &&
+        draftFromBotRecord({
+          ...labelled.record,
+          name: "docs",
+          base: "main",
+          deliver: "answer",
+          listen: true,
+          budget: { taskUsd: 1, dayUsd: 5 },
+        }).label,
+    ).toBe("docs-bot");
+    const blank = saved("  ");
+    expect(blank.ok && "label" in blank.record).toBe(false);
+    expect(saved("x".repeat(101)).ok).toBe(false);
   });
 
   it("keeps a bot's tools on Edit, an empty list as empty, and adds none to a bot without them", () => {
@@ -553,6 +589,42 @@ describe("the morning brief's template", () => {
     });
     expect(draft.tools).toEqual({ mcp: [] });
     expect(wallNote).toMatch(/no GitHub or mail server/);
+  });
+
+  it("fills a form that saves from every ready-made bot, one of which answers unnamed messages", () => {
+    const provider = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const saved = BOT_STARTERS.map((starter) => {
+      const input = { ...claude, servers: {}, hasRemote: true };
+      const built = botDraftToRecordInput(
+        botStarterDraft(starter, input).draft,
+        "/repos/web",
+        provider,
+      );
+      expect(starter.say.startsWith(`@${starter.name} `)).toBe(true);
+      return built.ok ? { ...built.record, name: built.name } : built.error;
+    });
+    expect(saved).toMatchObject(BOT_STARTERS.map(({ name, deliver }) => ({ name, deliver })));
+    expect(BOT_STARTERS.filter(({ listen }) => listen).map(({ name }) => name)).toEqual(["guide"]);
+  });
+
+  it("fills a form that saves from every bot of the owner's own, none of which writes to a repository", () => {
+    const provider = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const personal = botStartersOf("personal");
+    const names = new Set(BOT_STARTERS.map(({ name }) => name));
+    for (const starter of personal) {
+      const { draft } = botStarterDraft(starter, { ...claude, servers: {}, hasRemote: false });
+      const built = botDraftToRecordInput(draft, "/home/owner/Personal", provider);
+      expect(built.ok && built.record).toMatchObject({ deliver: "answer", listen: false });
+      // One name is one bot on a server, whichever project it lives in.
+      expect(names.has(starter.name)).toBe(false);
+    }
+  });
+
+  it("has a pull-request bot answer in the room where the project has no remote, and says so", () => {
+    const fix = BOT_STARTERS.find(({ name }) => name === "fix")!;
+    const { draft, note } = botStarterDraft(fix, { ...claude, servers: {}, hasRemote: false });
+    expect(draft.deliver).toBe("answer");
+    expect(note).toMatch(/no remote/);
   });
 
   it("round-trips notify through draftFromBotRecord and botDraftToRecordInput, omitting it when off", () => {

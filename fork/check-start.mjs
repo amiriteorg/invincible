@@ -21,6 +21,19 @@ const freePort = () =>
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const WINDOWS = process.platform === "win32";
+/**
+ * Signals the server and all it started: its process group, or on Windows, which has none, its process tree, and that only
+ * while the server runs, as Windows soon gives a dead process's number to another.
+ */
+const signalAll = (server, signal) => {
+  if (!WINDOWS) return process.kill(-server.pid, signal);
+  if (server.exitCode !== null || server.signalCode !== null) return;
+  NodeChildProcess.spawnSync("taskkill", ["/PID", String(server.pid), "/T", "/F"], {
+    stdio: "ignore",
+  });
+};
+
 // What a server prints can hold its pairing link, token and QR code, and check-dist's output lands in public CI logs. So
 // a failure says why, and at most the first line naming an error, never one that could carry any of those.
 const SECRETISH = /token|pair|#|[▀▄█]/i;
@@ -62,11 +75,12 @@ export async function startsAndStaysUp(dist, { timeoutMs = 90_000, settleMs = 5_
       env: {
         ...outsideAnyZone(process.env),
         HOME: NodePath.join(scratch, "home"),
+        USERPROFILE: NodePath.join(scratch, "home"),
         DO_NOT_TRACK: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
-      // Its own process group, so stopping it stops what it started.
-      detached: true,
+      // Its own process group, so stopping it stops what it started. On Windows this would open a console instead.
+      detached: !WINDOWS,
     },
   );
   const keep = (chunk) => (printed = (printed + chunk).slice(-4_000));
@@ -105,13 +119,13 @@ export async function startsAndStaysUp(dist, { timeoutMs = 90_000, settleMs = 5_
   } finally {
     if (exited === null) {
       try {
-        process.kill(-server.pid, "SIGTERM");
+        signalAll(server, "SIGTERM");
       } catch {}
       for (let waited = 0; exited === null && waited < 10_000; waited += 100) await pause(100);
     }
     // What the server started is in its group, and may outlive it: stop all of it before its home goes.
     try {
-      process.kill(-server.pid, "SIGKILL");
+      signalAll(server, "SIGKILL");
     } catch {}
     await pause(200);
     try {

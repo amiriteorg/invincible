@@ -7,6 +7,10 @@ import {
 } from "@t3tools/contracts/keybindings";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import {
+  INVINCIBLE_AGENT_ID,
+  invincibleAgentFirst,
+} from "@t3tools/client-runtime/invincible-agent";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -688,7 +692,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return disabled;
   })();
   const sidebarInstanceEntries = (() => {
-    const enabledEntries = instanceEntries.filter(isProviderInstancePickerVisible);
+    const enabledEntries = invincibleAgentFirst(
+      instanceEntries.filter(isProviderInstancePickerVisible),
+      (entry) => entry.acpRegistryAgentId === INVINCIBLE_AGENT_ID,
+    );
     if (!isLocked) {
       return enabledEntries;
     }

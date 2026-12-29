@@ -24,8 +24,8 @@ export function WorkflowsLabsSection(props: { readonly onlyWhenOff?: boolean }) 
   });
   if (supported.length === 0) return null;
   return (
-    <View className={onlyWhenOff ? "gap-3 px-5 pt-4" : "gap-3"}>
-      <SettingsSection title={onlyWhenOff ? "Workflows" : "Beta: Workflows"}>
+    <View className="gap-3">
+      <SettingsSection title={onlyWhenOff ? "Turn on tasks" : "Beta: Workflows"}>
         {supported.map((environment) => {
           const policy = environment.serverConfig?.managedPolicy;
           const managed = isManagedSettingPath(policy, "workflowsEnabled");
@@ -53,8 +53,9 @@ export function WorkflowsLabsSection(props: { readonly onlyWhenOff?: boolean }) 
         })}
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
-        Run multi-step workflows and project bots on each server. Turning it on installs the
-        release's bundled bots automatically.
+        {onlyWhenOff
+          ? "Bots chat on every server. Where this is on they can also take tasks: each in a copy of the project of its own, with a cap on what it spends."
+          : "Run multi-step workflows and project bots on each server. Turning it on installs the release's bundled bots automatically."}
       </Text>
     </View>
   );

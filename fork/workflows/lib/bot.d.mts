@@ -34,6 +34,8 @@ export interface BotRecord {
   readonly runsOn?: "macos" | "linux";
   /** The linked machine whose accounts push its pull request: the one it's pinned to, named to say so. */
   readonly pushFrom?: string;
+  /** The label that starts it on an open issue or pull request. */
+  readonly label?: string;
 }
 
 /** A machine a bot's run could go to, as the run reads it: here, or a linked one ("here" or its environment id). */
@@ -206,4 +208,9 @@ export function pushReportKey(name: string): string;
 export function redactSecrets(text: string): {
   readonly text: string;
   readonly redactedChars: number;
+};
+
+export declare function memoryOf(raw: unknown): {
+  readonly lines: ReadonlyArray<string>;
+  readonly applied: ReadonlyArray<string>;
 };

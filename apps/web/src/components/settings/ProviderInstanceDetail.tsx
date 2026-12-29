@@ -87,6 +87,7 @@ import {
   ProviderTitleIcon,
   ProviderUpdateButton,
 } from "./ProviderInstanceParts";
+import { AgentModelsSection } from "./AgentModelsSection";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import type { SignInKeyChoice } from "./ProviderAuthenticationSection";
 import { ProviderSettingsForm } from "./ProviderSettingsForm";
@@ -637,6 +638,9 @@ export function ProviderInstanceDetail({
         className="has-[>[data-slot=settings-group]:empty]:hidden"
       >
         {accountRows}
+        {readOnly ? null : (
+          <AgentModelsSection instance={instance} readOnly={readOnly} onUpdate={onUpdate} />
+        )}
         {driverOption ? (
           <div {...inertWhenReadOnly} className={cn("empty:hidden", inertWhenReadOnly.className)}>
             <ProviderSettingsForm

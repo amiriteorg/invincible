@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
+import { botChatCopy } from "@t3tools/client-runtime/bot-sides";
 import { useWindowDimensions } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -34,3 +35,10 @@ export function keeperlessRoomCopy(keeperlessRoom: boolean | undefined) {
       }
     : undefined;
 }
+
+/** The same for either kind of bot thread: a room, or one bot's own chat. */
+export const botThreadCopy = (thread: {
+  readonly keeperlessRoom: boolean | undefined;
+  readonly threadId: string;
+  readonly title: string;
+}) => keeperlessRoomCopy(thread.keeperlessRoom) ?? botChatCopy(thread.threadId, thread.title);

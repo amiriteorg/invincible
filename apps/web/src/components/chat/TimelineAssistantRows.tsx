@@ -18,6 +18,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
+import { readableRoomMessage } from "@t3tools/client-runtime/bot-room";
 import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
 import {
   captureAssistantMessageOpening,
@@ -52,7 +53,10 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const text = liveText ?? row.message.text;
   const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
   const emptyResponse = !row.message.streaming && text.trim().length === 0;
-  const messageText = emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : text;
+  const messageText =
+    emptyResponse && !row.suppressEmptyResponse
+      ? gt`(empty response)`
+      : readableRoomMessage(text, ctx.activeThreadEnvironmentId);
 
   return (
     <>

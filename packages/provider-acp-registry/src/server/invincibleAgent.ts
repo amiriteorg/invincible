@@ -43,13 +43,13 @@ import type * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 export const INVINCIBLE_AGENT_ID = "invincible-agent";
 const PACKAGE_NAME = "invincible-agent";
 /** The npm version every server of a release installs; only a reviewed change moves it. */
-export const INVINCIBLE_AGENT_VERSION = "0.7.0";
+export const INVINCIBLE_AGENT_VERSION = "0.8.0";
 /**
  * That version's tarball as the npm registry gives it (`dist.integrity`): npm checks the tarball
  * against the registry's, and the install against this.
  */
 export const INVINCIBLE_AGENT_INTEGRITY =
-  "sha512-ayWci8XGr6GKrm9ZPC6zoatf9RgOD0fRavBmmyao3WK7HqDvH9ueykcupgJ0/3Jm+wWqeufeGJMKHijCa/I3Hw==";
+  "sha512-1NCdJvdhUmghvLLA4Tq0fXt6U72xZRBVDlgvBgazoci4RPzaHCSJSPp4HOAibwd3GKG780R8QhCuE85elowj8Q==";
 const DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 // The public registry's, whatever registry the server's npm uses: a mirror that hasn't the newest
 // version yet fails its Update with npm's error, which is accepted (the owner's, 8 Dec).
@@ -318,6 +318,13 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       .exists(cliPath(installRoot(release)))
       .pipe(Effect.orElseSucceed(() => false));
   });
+
+  /** Whether this server ever installed it: a copy of any release, or a version its page chose. */
+  const wasInstalled = fileSystem.readDirectory(agentDirectory).pipe(
+    // A dot entry is an install still in its staging folder.
+    Effect.map((entries) => entries.some((entry) => !entry.startsWith("."))),
+    Effect.orElseSucceed(() => false),
+  );
 
   /** The version this server runs: one its agent's page chose over this release's pin, or the pin. */
   const running = Effect.gen(function* () {
@@ -724,6 +731,17 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               ["node", hostEnvironment],
               ["node", env],
             ];
+    // Each server lists it from its first start, so one that never had it waits for its Install button:
+    // nothing is fetched for an agent nobody asked for. An update's new version still follows by itself.
+    const unprepared = !override && !(yield* wasInstalled);
+    const toInstall = {
+      status: "unprepared",
+      agentId: INVINCIBLE_AGENT_ID,
+      version: release.version,
+      distribution: "npx",
+    } as const;
+    // Installing it gets the Node.js this computer lacks.
+    if (unprepared && catalog.node) return toInstall;
     for (const [runner, from] of runners) {
       if ((yield* resolveExecutable(runner, from)) === undefined) {
         return {
@@ -735,6 +753,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
         } as const;
       }
     }
+    if (unprepared) return toInstall;
     return {
       status: "ready",
       agentId: INVINCIBLE_AGENT_ID,
@@ -832,8 +851,31 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
         );
     };
 
+  // Asks for the endpoint's list of models, which costs nothing. Only a plain refusal counts: some have no such list,
+  // and a key may be kept from it.
+  const endpointRefusesKey = Effect.fn("InvincibleAgent.endpointRefusesKey")(
+    function* (baseUrl: string, key: string) {
+      const base = baseUrl.replace(/\/+$/u, "");
+      const request = /anthropic/iu.test(base)
+        ? HttpClientRequest.get(`${base}/v1/models`).pipe(
+            HttpClientRequest.setHeaders({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
+          )
+        : // OpenRouter lists its models to anyone.
+          HttpClientRequest.get(
+            `${base}/${base.includes("openrouter.ai/") ? "key" : "models"}`,
+          ).pipe(HttpClientRequest.bearerToken(key));
+      const { status } = yield* httpClient.execute(request);
+      // Google's answers a wrong key with 400.
+      return status === 401 || (status === 400 && base.includes("googleapis.com/"));
+    },
+    Effect.scoped,
+    Effect.timeout("10 seconds"),
+    Effect.orElseSucceed(() => false),
+  );
+
   return {
     ...catalog,
+    endpointRefusesKey,
     search,
     prepare,
     inspect,

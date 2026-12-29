@@ -301,7 +301,8 @@ function pageText() {
 
 function button(label: string) {
   const found = [...document.querySelectorAll("button")].find(
-    (element) => element.textContent?.trim() === label,
+    (element) =>
+      element.textContent?.trim() === label || element.getAttribute("aria-label") === label,
   );
   if (!found) throw new Error(`Missing button: ${label}`);
   return found;
@@ -478,8 +479,8 @@ it("checks an agent again once its install command finishes in the setup termina
   ]);
   await using _screen = await mountWelcome();
   // An older server cannot install Claude Code itself, so its install step opens the terminal.
-  await vi.waitFor(() => button("Set up"));
-  await click("Set up");
+  await vi.waitFor(() => button("Set up Claude"));
+  await click("Set up Claude");
   await click("Open terminal");
   await vi.waitFor(() => expect(state.writeTerminal).toHaveBeenCalledOnce());
   const { terminalId } = state.openTerminal.mock.calls[0]![0].input;

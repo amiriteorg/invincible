@@ -25,7 +25,10 @@ function providerInstallProgress(
   switch (installation?.phase) {
     case "downloading":
       return installation.totalBytes === null
-        ? msg`Downloading ${{ downloaded: inMegabytes(installation.downloadedBytes, format) }} MB.`
+        ? // Fork: an installer that counts no bytes (npm's, a vendor's script) says what it does.
+          installation.downloadedBytes === 0 && installation.message
+          ? installation.message
+          : msg`Downloading ${{ downloaded: inMegabytes(installation.downloadedBytes, format) }} MB.`
         : msg`Downloading ${{ downloaded: inMegabytes(installation.downloadedBytes, format) }} MB of ${{ total: inMegabytes(installation.totalBytes, format) }} MB.`;
     case "extracting":
       return msg`Extracting ${{ name }}.`;

@@ -1,5 +1,6 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
+import { withAgentModels } from "@t3tools/client-runtime/invincible-agent";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { usageAccessReadsLabel } from "@t3tools/client-runtime/state/usage-access";
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
@@ -13,6 +14,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProviderIcon } from "../../../components/ProviderIcon";
 import * as Dialog from "../../../components/ui/Dialog";
+import { AgentModelsSection } from "../../../fork/AgentModelsSection";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ListToggleRow } from "../../../components/ui/ListToggleRow";
@@ -217,6 +219,11 @@ function AgentSections({
       .then(() => setAskedUsageAccess(null));
   }
 
+  function openProviders() {
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate("SettingsProviderAccounts");
+  }
+
   function update(targetVersion?: string) {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
     setNotice(null);
@@ -411,13 +418,33 @@ function AgentSections({
             icon="person.crop.circle"
             label={gt`Sign in on Providers`}
             description={gt`Open the sign-in control for ${{ agent: name }}.`}
-            onPress={() => {
-              if (navigation.canGoBack()) navigation.goBack();
-              else navigation.navigate("SettingsProviderAccounts");
-            }}
+            onPress={openProviders}
           />
         </SettingsSection>
       ) : null}
+
+      <AgentModelsSection
+        instance={row.instance}
+        disabled={busy || !canManage || controls.lockedBy !== undefined}
+        onAdd={openProviders}
+        onChange={(models) => {
+          const saved = (readSavedAgents(environmentId) ?? {})[row.instanceId] ?? row.instance;
+          if (saved === undefined) return;
+          void command.run("models", () =>
+            mutate({
+              environmentId,
+              input: {
+                patch: {},
+                providerInstanceMutation: {
+                  operation: "upsert",
+                  instanceId: row.instanceId,
+                  instance: withAgentModels(saved, models),
+                },
+              },
+            }),
+          );
+        }}
+      />
 
       {provider?.setup?.canInstall ? (
         <ManagedInstallSection
@@ -601,7 +628,10 @@ function ManagedInstallSection({
       ? gt`Checking the runtime…`
       : installation.phase === "downloading"
         ? installation.totalBytes === null
-          ? gt`Downloading ${{ downloaded: megabytes(installation.downloadedBytes) }} MB…`
+          ? // Fork: an installer that counts no bytes (npm's, a vendor's script) says what it does.
+            installation.downloadedBytes === 0 && installation.message
+            ? installation.message
+            : gt`Downloading ${{ downloaded: megabytes(installation.downloadedBytes) }} MB…`
           : gt`Downloading ${{ downloaded: megabytes(installation.downloadedBytes) }} MB of ${{ total: megabytes(installation.totalBytes) }} MB…`
         : installation.phase === "extracting"
           ? gt`Extracting…`

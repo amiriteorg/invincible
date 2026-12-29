@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as InvincibleAgentInstall from "../fork/invincibleAgentInstall.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
@@ -85,6 +86,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const scope = yield* Effect.scope;
+  const invincibleAgent = yield* InvincibleAgentInstall.make();
 
   const readEntries = Effect.fn("ProviderInstallation.readEntries")(function* (
     instanceId: ProviderInstanceId,
@@ -198,6 +200,12 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   ) {
     const instance = yield* instances.getInstance(instanceId);
     const driver = instance?.driverKind;
+    // Fork: Invincible-Agent, the one ACP agent that shows Install.
+    if (driver === InvincibleAgentInstall.DRIVER) {
+      const entry = (yield* readEntries(instanceId, operation))[instanceId];
+      if (InvincibleAgentInstall.isInvincibleAgent(entry))
+        return { driver, route: invincibleAgent };
+    }
     if (driver !== ANTIGRAVITY && driver !== CODEX && driver !== CLAUDE) {
       return yield* new ProviderSetupError({
         instanceId,

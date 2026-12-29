@@ -314,6 +314,10 @@
     "./workflow-start": "./src/workflowStart.ts",
     "./thread-spend": "./src/threadSpend.ts",
     "./thread-compare": "./src/threadCompare.ts",
+    "./bot-sides": "./src/botSides.ts",
+    "./invincible-agent": "./src/invincibleAgent.ts",
+    "./bot-run-end": "./src/botRunEnd.ts",
+    "./bot-mark": "./src/botMark.ts",
     "./bot-room": "./src/botRoom.ts"
   },
   "dependencies": {

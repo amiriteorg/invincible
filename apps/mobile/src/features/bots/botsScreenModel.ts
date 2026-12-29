@@ -1,6 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
+  botStartersOf,
   type BotMachineChoice,
+  type BotStarter,
   botsUnsupportedByServer,
   roomScheduleTitle,
 } from "@t3tools/client-runtime/bots";
@@ -146,6 +148,7 @@ export function botCardSummary(record: BotRecordOf): string {
     DELIVER_LABELS[record.deliver],
     record.listen ? "Listening" : "@mention\u00a0only",
     ...(record.notify === true ? ["Notifies"] : []),
+    ...(record.label === undefined ? [] : [`Label: ${record.label}`]),
   ];
   return parts.join(" · ");
 }
@@ -245,13 +248,12 @@ export function roomScheduleEditorDraft(
   };
 }
 
-/** Whether the Morning brief button is enabled on the phone's Bots screen (matches web V6a). */
-export function canSetupMorningBrief(state: BotsScreenState): boolean {
-  return (
-    state.kind === "ready" &&
-    !state.readOnly &&
-    !state.offline &&
-    !state.list.bots.some((bot) => bot.name === "brief")
+/** The ready-made bots the phone's Bots screen offers: those the project doesn't have, while one can be added. */
+export function startersToAdd(state: BotsScreenState): ReadonlyArray<BotStarter> {
+  if (state.kind !== "ready" || state.readOnly || state.offline) return [];
+  const taken = new Set(state.list.bots.map((bot) => bot.name));
+  return botStartersOf(state.list.personal === true ? "personal" : "code").filter(
+    (starter) => !taken.has(starter.name),
   );
 }
 

@@ -71,7 +71,7 @@ function withOneShareScheme(config) {
   ]);
 }
 
-/** Upstream's widgets and Live Activity draw T3's mark, which its withWidgetLogoAsset.cjs copies in; the I-beam takes its place. */
+/** Upstream's widgets and Live Activity draw T3's mark, which its withWidgetLogoAsset.cjs copies in; the monogram takes its place. */
 const WIDGET_MARK = ["ExpoWidgetsTarget", "Assets.xcassets", "T3Mark.imageset", "T3Mark.svg"];
 function withWidgetMark(config) {
   return withDangerousMod(config, [

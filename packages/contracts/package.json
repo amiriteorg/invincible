@@ -11,6 +11,7 @@
     "./agentFeedback": "./src/agentFeedback.ts",
     "./agentPrice": "./src/agentPrice.ts",
     "./agentProfiles": "./src/agentProfiles.ts",
+    "./agentRoutes": "./src/agentRoutes.ts",
     "./agentSessions": "./src/agentSessions.ts",
     "./agentTools": "./src/agentTools.ts",
     "./applicationEvent": "./src/applicationEvent.ts",

@@ -6,6 +6,17 @@ import {
 } from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
+  it("ends with the thread's own instructions, which agents get no other way", () => {
+    const base = buildRuntimeInstructions({ harness: "Muse Code" });
+    assert.equal(
+      buildRuntimeInstructions({
+        harness: "Muse Code",
+        runtimePolicy: { cwd: "/work/app", instructions: "You are @helper." },
+      }),
+      `${base}\n\nYou are @helper.`,
+    );
+  });
+
   it("lists a multi-folder thread's folders and leaves single-folder text unchanged", () => {
     const base = { runtimeMode: "full-access", interactionMode: "default" } as const;
     const single = buildRuntimeInstructions({ harness: "Codex" });

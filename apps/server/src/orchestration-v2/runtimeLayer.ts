@@ -65,6 +65,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
+import * as BotChat from "../bots/botChat.ts";
 import * as BotsService from "../bots/BotsService.ts";
 import * as KeeperlessRoomGuard from "../bots/keeperlessRoomGuard.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
@@ -94,6 +95,7 @@ const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(layerWorkspaceFoldersProvided),
   // Fork: agents are given their project's memory with their instructions (fork/projectMemory.ts).
   Layer.provide(ProjectMemory.layer),
+  Layer.provide(BotChat.layer),
   Layer.provide(AgentSourceControlEnvironment.layer),
   Layer.provide(ProjectStore.layer),
 );
@@ -344,6 +346,7 @@ const layerBotsProvided = BotsService.layer.pipe(
         ),
       ),
       layerThreadManagementProvided,
+      layerManagedProjectFoldersProvided,
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
 );

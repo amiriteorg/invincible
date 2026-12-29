@@ -1,6 +1,12 @@
-# Bots: a room per project, and the bots that answer in it
+# Bots: a chat with each, and a room per project
 
-A bot is a standing agent of a project, with instructions of its own, a short memory, a task's cap and a day's cap.
+A bot is a standing agent with instructions of its own, a short memory, a task's cap and a day's cap. The owner writes to
+it in its own chat (see "A bot's chat"), and to a project's bots together in their room.
+
+The app has two sides, and a switch at the top of the sidebar: Code, with its threads, and Bots, with the bots, what
+they need, their schedule, runs and memory. On the phone the bots' side is the Bots tab. Code's lists leave out the
+bots' chats and rooms.
+
 The owner writes to a project's bots in its room, an ordinary pinned thread. Each bot a message reaches takes it in a
 worktree of its own, delivers an answer, a branch or a pull request, and reports back to the room. A bot never merges,
 and writes nothing on the forge but its own branch and its pull request.
@@ -59,6 +65,8 @@ A bot is its record in the workflow store, `bots/<name>`:
 - `runsOn`: `"macos"` or `"linux"`, the platform its runs need, such as macOS for an Apple build. Any when left out.
 - `pushFrom`: a bot pinned to a linked machine that delivers a pull request names that machine here too, to say its
   pull request is pushed there with that machine's accounts. Missing or naming another machine, the record is refused.
+- `label`: a label that starts the bot on the issues and pull requests it is put on (see "A label that starts it"). None
+  when left out: only messages, schedules and hand-offs start it.
 
 A record with any other field, or one that fails a check, is refused when a task starts (and when saved via `bots.set`),
 and the room is told why. Both `bots.set` and task start (`threads.provider`) resolve the agent's driver through
@@ -75,8 +83,26 @@ Set a record with the Bots panel (`bots.set`, which requires `source-control:wri
 `rooms/` and `bots/` keys so agents cannot alter bot records or mark arbitrary threads keeper-less; workflows' own store
 API and the `bots.*` RPCs are the writers, while `invapp workflow store list bots/docs/` remains readable. A change
 reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes `bots/<name>`,
-`bots/<name>/memory` and `bots/<name>/generation` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset
+`bots/<name>/memory`, `bots/<name>/label` and `bots/<name>/generation` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset
 the daily cap.
+
+**Ready-made bots.** The Bots panel and the phone's Bots screen offer some (`packages/client-runtime/src/botStarters.ts`).
+Picking one fills in the form and saves nothing. Only `@guide` listens, so a message that names no bot doesn't start them
+all. A bot that would open a pull request answers in the room instead where the project has no remote.
+
+## A bot's chat
+
+Each bot has one chat, an ordinary thread at `bots/<name>/chat` in the store, made the first time it is opened
+(`bots.openChat`). Every turn in it is given what the bot is told and what it noted (`BotChatBrief`), so an edit to the
+bot reaches its next message. As a thread it streams, takes files, asks and schedules itself; it runs in the project's own
+checkout, not in a worktree.
+
+- **The owner's own bots** belong to no repository. They live in Personal, a project the server makes for them
+  (`bots//home`), whose folder is theirs for notes. Such a bot has a chat, but no room, tasks, caps or placement.
+- **A chat isn't a task.** Its turns aren't counted in the day's cap, and `taskUsd` doesn't bound them.
+- **A task's question shows in the chat too,** above the composer, so a bot marked "Needs you" can be answered there.
+- **Deleting a bot archives its chat,** which then goes on as an ordinary thread. A new bot of that name starts another.
+- A chat moves to the bot's agent when the bot's is changed. An agent picked in the chat stays until then.
 
 ## The room
 
@@ -448,7 +474,8 @@ never archive it: a scheduled run fails on an archived thread.
 
 ### The morning brief
 
-The Bots panel's **Morning brief** button fills in a bot and its schedule for you to check; it creates nothing itself.
+**Morning brief**, among the Bots panel's ready-made bots, fills in a bot and its schedule for you to check; it creates
+nothing itself.
 
 1. It opens the add-bot form as `@brief`: the project's Claude Code or Invincible-Agent instance with its ceiling, the
    default caps, deliver "answer", not listening, `notify: true` (pushing posted answers to the phone), and a brief that covers pull requests opened, merged or waiting on
@@ -459,7 +486,29 @@ The Bots panel's **Morning brief** button fills in a bot and its schedule for yo
    the brief up again.
 3. Nothing is saved until you press **Save**. Then the scheduled task form opens, bound to the room: "@brief your
    morning brief, please", every day at 07:30 in the server's time zone, continuing the room's thread. That too waits
-   for its own **Save**. With no room open yet, the panel says to open it and schedule the message from there.
+   for its own **Save**. With no room open yet, saving the bot opens it first.
+
+## A label that starts it
+
+With `label` set, the server looks once a minute (`apps/server/src/fork/botLabels.ts`) for open issues and pull requests
+of the bot's project that newly carry the label, and starts one `bot` run for each. The run is about that item, so the
+item's own page lists it, and its report names it: `Given acme/web#12 by the label "docs-bot" (…).`
+
+- **Only what is labelled from then on.** What carries the label when it is set starts nothing. Until the server has read
+  all of it once, the label starts nothing at all, and the bot's card says why.
+- **One at a time, oldest first.** The next item waits until the bot's last labelled task has ended, a question to you
+  and its day's cap included. Messages in the room don't wait for it.
+- **Once an item.** Taking the label off and putting it back starts nothing more: write to the bot instead.
+- **Why a label.** In a public repository anyone can open an issue, and only people with rights to it can label one. So
+  the label says you want it taken. An issue whose own author put the label on is passed over, unless that is the account
+  this server is signed in as: an issue template can label a stranger's issue. The card says so; take the label off and
+  put it on yourself to give it. Trackers that don't say who labelled an issue can't be checked this way.
+- **Its words are data.** The title and text are read when the label is seen, fenced in the brief as whoever wrote them,
+  and never posted into the room as a message. What the task leaves in the owner's memory is kept from every walled bot,
+  as its words came from outside any wall.
+
+An automation that labels issues or pull requests by itself starts the bot as you would: give the bot a label nothing
+else uses. Two servers with the same bot each start it.
 
 ## Trying it on inv2a
 
@@ -483,6 +532,11 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
 
 ## Limits
 
+- **A labelled item's text can still mislead a bot.** The fence and the brief say it is data; nothing else holds the agent
+  to that (see "Writes"). An author can also edit an issue or add comments after you label it: the brief has the text as
+  first read, and the bot may read the rest itself. For a bot whose label goes on strangers' issues, name its `tools`, and
+  read what it did before you merge it.
+- **A bot's chat has no spend cap.** The caps are a task's and a day's tasks'.
 - **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots enforce `taskUsd` with
   `ceiling: true`. Antigravity bots are allowed with `"taskUsd": "none"` (their adapter ignores the cap field and runs
   on Google sign-in), bounded by two hours per work turn and the day's cap between tasks.

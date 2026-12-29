@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
+import { botOfRun, botRunFoldsSteps, isPassedOn } from "@t3tools/client-runtime/bot-run-end";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -50,6 +51,8 @@ import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
+import { BotAvatar } from "../bots/BotAvatar";
+import { BotRunName } from "../bots/BotRunOutcome";
 import ChatMarkdown from "../ChatMarkdown";
 import { threadShortcutContext } from "../Sidebar.logic";
 import { Button } from "../ui/button";
@@ -362,7 +365,9 @@ export function WorkflowInbox({
         workflowInboxRunRows(
           (groups === null ? [] : workflowRunLists(groups).all).filter(
             (node) =>
-              (section === null || workflowRunInvolves(node, section.name)) &&
+              (section === null
+                ? !isPassedOn(node.run) || node.run.runId === picked?.runId
+                : workflowRunInvolves(node, section.name)) &&
               (showSkipped || node.run.status !== "skipped" || node.run.runId === picked?.runId),
           ),
         ),
@@ -1525,6 +1530,7 @@ function InboxRowItem({
   readonly onPick: () => void;
 }) {
   const title = row.run?.title ?? row.ask?.view.title ?? row.runId;
+  const bot = row.run === null ? null : botOfRun(row.run);
   return (
     <div
       id={rowId(row.key)}
@@ -1547,8 +1553,10 @@ function InboxRowItem({
         <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success" />
       ) : pending !== null ? (
         <Spinner className="size-3.5 shrink-0" />
-      ) : (
+      ) : bot === null ? (
         <ItemGlyph item={row.item} />
+      ) : (
+        <BotAvatar name={bot} size="xs" />
       )}
       <span
         dir="auto"
@@ -1686,7 +1694,7 @@ function InboxPreview({
           </h2>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
             <span className="font-medium text-foreground/80">{kindLabel}</span>
-            <span>{run?.workflow}</span>
+            {run?.workflow === "bot" ? <BotRunName run={run} /> : <span>{run?.workflow}</span>}
             <span>
               <T>
                 asked{" "}
@@ -1760,7 +1768,7 @@ function InboxPreview({
             {view.body ? (
               <ChatMarkdown text={view.body} cwd={undefined} className="mt-1.5 text-sm" />
             ) : null}
-            <Evidence steps={steps} />
+            {run !== null && botRunFoldsSteps(run) ? null : <Evidence steps={steps} />}
           </div>
         </ScrollArea>
         {runDetail}

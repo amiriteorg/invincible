@@ -684,7 +684,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a built web draws the I-beam where upstream draws T3's mark, and its brand says the name as it is shown",
+  "a built web draws the monogram where upstream draws T3's mark, and its brand says the name as it is shown",
   () => {
     const root = NodePath.join(import.meta.dirname, "..");
     const upstream = NodePath.join(root, "apps/web/src/components/T3Wordmark.tsx");
@@ -703,8 +703,9 @@ NodeTest.test(
       NodePath.join(import.meta.dirname, "mobile/stubs/T3Wordmark.tsx"),
       "utf8",
     );
-    const mark = (source: string) => /const I_BEAM = "([^"]+)";/.exec(source)?.[1];
-    NodeAssert.equal(mark(loaded!), mark(phone));
+    const mark = (source: string) => /const MONOGRAM =\s*"([^"]+)";/.exec(source)?.[1];
+    NodeAssert.equal(mark(loaded!), MARK_PATH);
+    NodeAssert.equal(mark(phone), MARK_PATH);
     const signature = (source: string) => /^export function T3Wordmark\([^)]*\)/m.exec(source)?.[0];
     NodeAssert.equal(signature(loaded!), signature(NodeFS.readFileSync(upstream, "utf8")));
 
@@ -757,16 +758,16 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "what draws T3's mark by its path draws the I-beam, as tall and in the same place",
+  "what draws T3's mark by its path draws the monogram, as wide and standing in the same place",
   () => {
     const read = (file: string) =>
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
     const points = (path: string) =>
       [...path.matchAll(/([\d.]+) ([\d.]+)/g)].map((found) => [Number(found[1]), Number(found[2])]);
-    const scale = 56 / 72.1;
-    const beam = points(MARK_PATH).map(([x, y]) => [
-      15.53 + (x! - 21.9) * scale,
-      37 + (y! - 14) * scale,
+    const scale = 94.3941 / 220;
+    const monogram = points(MARK_PATH).map(([x, y]) => [
+      15.5309 + x! * scale,
+      93 + (y! - 100) * scale,
     ]);
     for (const file of [
       "apps/web/src/components/t3WordmarkPath.ts",
@@ -775,10 +776,10 @@ NodeTest.test(
       const built = rebrand(read(file), file);
       NodeAssert.doesNotMatch(built, /M33\.4509/, file);
       const drawn = points(/T3_WORDMARK_PATH =\s*"([^"]+)";/.exec(built)![1]!);
-      NodeAssert.equal(drawn.length, beam.length, file);
+      NodeAssert.equal(drawn.length, monogram.length, file);
       for (const [index, [x, y]] of drawn.entries())
         NodeAssert.ok(
-          Math.abs(x! - beam[index]![0]!) < 0.01 && Math.abs(y! - beam[index]![1]!) < 0.01,
+          Math.abs(x! - monogram[index]![0]!) < 0.01 && Math.abs(y! - monogram[index]![1]!) < 0.01,
           `${file}: point ${index}`,
         );
     }
@@ -827,38 +828,41 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("a bundle that still draws T3's mark fails the dist check; the I-beam passes", () => {
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-dist-"));
-  const check = (path: string) => {
-    NodeFS.writeFileSync(NodePath.join(dir, "index.js"), `jsx("path",{d:"${path}"})`);
-    return NodeChildProcess.spawnSync(
-      process.execPath,
-      [NodePath.join(import.meta.dirname, "check-dist.mjs"), dir],
-      { encoding: "utf8" },
-    );
-  };
-  try {
-    const drawn = (source: string) =>
-      /const (?:T3_WORDMARK_PATH|I_BEAM) =\s*"([^"]+)";/.exec(source)![1]!;
-    const upstream = NodePath.join(
-      import.meta.dirname,
-      "../apps/web/src/components/t3WordmarkPath.ts",
-    );
-    const source = NodeFS.readFileSync(upstream, "utf8");
-    const t3 = check(drawn(source));
-    NodeAssert.equal(t3.status, 1, t3.stdout);
-    NodeAssert.match(t3.stdout, /^mark\t/m);
-    for (const own of [
-      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx"), "utf8"),
-      rebrand(source, upstream),
-    ]) {
-      const ours = check(drawn(own));
-      NodeAssert.equal(ours.status, 0, ours.stdout);
+NodeTest.test(
+  "a bundle that still draws T3's mark fails the dist check; the monogram passes",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-dist-"));
+    const check = (path: string) => {
+      NodeFS.writeFileSync(NodePath.join(dir, "index.js"), `jsx("path",{d:"${path}"})`);
+      return NodeChildProcess.spawnSync(
+        process.execPath,
+        [NodePath.join(import.meta.dirname, "check-dist.mjs"), dir],
+        { encoding: "utf8" },
+      );
+    };
+    try {
+      const drawn = (source: string) =>
+        /const (?:T3_WORDMARK_PATH|MONOGRAM) =\s*"([^"]+)";/.exec(source)![1]!;
+      const upstream = NodePath.join(
+        import.meta.dirname,
+        "../apps/web/src/components/t3WordmarkPath.ts",
+      );
+      const source = NodeFS.readFileSync(upstream, "utf8");
+      const t3 = check(drawn(source));
+      NodeAssert.equal(t3.status, 1, t3.stdout);
+      NodeAssert.match(t3.stdout, /^mark\t/m);
+      for (const own of [
+        NodeFS.readFileSync(NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx"), "utf8"),
+        rebrand(source, upstream),
+      ]) {
+        const ours = check(drawn(own));
+        NodeAssert.equal(ours.status, 0, ours.stdout);
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     }
-  } finally {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
-  }
-});
+  },
+);
 
 NodeTest.test(
   "the dist check lets the two .t3 folders it allows through as the server's minified bundle spells them, and no other",
@@ -905,7 +909,7 @@ NodeTest.test("the web app installs under the name it shows (fork/icons.mjs, in 
   try {
     for (const file of ["icons.mjs", "ids.ts"])
       NodeFS.cpSync(NodePath.join(fork, file), NodePath.join(copy, "fork", file));
-    // The drawing and the glass I-beam it draws from (brand.mjs).
+    // The drawing (brand.mjs).
     NodeFS.cpSync(NodePath.join(fork, "brand"), NodePath.join(copy, "fork/brand"), {
       recursive: true,
     });
@@ -1516,7 +1520,7 @@ NodeTest.test("every t3_* MCP tool and presentation entry rebrands to inv_*", ()
 });
 
 NodeTest.test(
-  "the stock palette's accent is the glass I's ice in what is built, and a theme a user picks keeps its own",
+  "the stock palette's accent is ice in what is built, and a theme a user picks keeps its own",
   () => {
     const file = NodePath.join(import.meta.dirname, "..", "apps/web/src/index.css");
     const css = NodeFS.readFileSync(file, "utf8");
@@ -1528,27 +1532,24 @@ NodeTest.test(
       /^    --primary: oklch\(0\.8 0\.06 235\);\n    --primary-foreground: oklch\(0\.2 0\.02 240\);$/m,
     );
     NodeAssert.doesNotMatch(out, /oklch\(0\.488 0\.217 264\)|oklch\(0\.571 0\.21 264\)/);
-    // With no theme picked (data-theme-id absent or empty, as the theme layer reads it) the brand mark takes the accent
-    // and selected text the focus colour, and nowhere else: a picked theme's mark keeps the text colour, its selection the
-    // browser's.
+    // With no theme picked (data-theme-id absent or empty, as the theme layer reads it) selected text takes the focus
+    // colour, and nowhere else: a picked theme's selection keeps the browser's.
     const stockOnly = [
-      ':root:not([data-theme-id]),\n:root[data-theme-id=""] {\n  --brand-mark: var(--primary);\n}\n',
       ':root:not([data-theme-id]) ::selection,\n:root[data-theme-id=""] ::selection {\n',
       "  background-color: color-mix(in oklab, var(--ring) 30%, transparent);\n}\n",
     ].join("");
     NodeAssert.ok(out.endsWith(stockOnly), "the stock palette's own block ends the stylesheet");
-    NodeAssert.equal(out.split("--brand-mark").length, 2, "--brand-mark is set in one place");
     NodeAssert.equal(out.split("::selection").length, 3, "::selection only for the stock palette");
     // The theme layer's mapping (a picked theme's colours) is upstream's, byte for byte.
     const themed = (text: string) => text.slice(text.indexOf("html[data-theme-id]"));
     NodeAssert.equal(themed(out.slice(0, out.length - stockOnly.length)), themed(css));
-    // The web's mark fills with it, failing over to the text colour, by an inline style: Tailwind scans apps/web, not
-    // fork/, so a class in the stand-in would never be generated and the mark would draw in SVG's default black.
+    // The web's mark is the text's colour, black on light and white on dark. Tailwind scans apps/web, not fork/, so a
+    // class in the stand-in would never be generated.
     const mark = NodeFS.readFileSync(
       NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx"),
       "utf8",
     );
-    NodeAssert.match(mark, /style=\{\{ fill: "var\(--brand-mark, currentColor\)" \}\}/);
+    NodeAssert.match(mark, /fill="currentColor"/);
     NodeAssert.doesNotMatch(mark, /className=/);
     // Any other file is left alone; an index.css whose stock accent upstream changed stops the build.
     NodeAssert.equal(restyled(css, "/x/apps/web/src/other.css"), css);

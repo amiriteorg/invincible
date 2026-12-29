@@ -175,7 +175,6 @@ export function ProjectIconGlyphView(props: {
         style={{
           fontWeight: "700",
           fontSize: size * (countGlyphs(glyph.text) === 1 ? 0.6 : 0.515625),
-          lineHeight: size,
           textAlign: "center",
           includeFontPadding: false,
         }}

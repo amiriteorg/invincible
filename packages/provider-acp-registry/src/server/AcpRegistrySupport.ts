@@ -559,7 +559,7 @@ export type AcpRegistryInspection =
       readonly status: "unprepared";
       readonly agentId: string;
       readonly version: string;
-      readonly distribution: "binary";
+      readonly distribution: "binary" | "npx";
     }
   | {
       readonly status: "ready";
@@ -607,6 +607,8 @@ export class AcpRegistryCatalog extends Context.Service<
         environment: NodeJS.ProcessEnv,
       ) => Effect.Effect<NodeJS.ProcessEnv, AcpRegistryError>;
     };
+    /** Whether an endpoint a person signs in to turns their key down (Invincible-Agent). */
+    readonly endpointRefusesKey?: (baseUrl: string, key: string) => Effect.Effect<boolean>;
   }
 >()("@t3tools/provider-acp-registry/server/AcpRegistrySupport/AcpRegistryCatalog") {}
 

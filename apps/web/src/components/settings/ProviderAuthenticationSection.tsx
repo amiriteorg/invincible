@@ -56,6 +56,7 @@ import {
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { SettingsRow } from "./settingsLayout";
+import { ADD_MODEL } from "./AgentModelsSection";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { readProviderAuthCallbackMode } from "./providerSignInRouting";
@@ -366,7 +367,9 @@ export function ProviderAuthenticationSection({
                   provider.setup?.canAuthenticate !== false && canStart
                     ? usesCredentials
                       ? gt`Reconnect`
-                      : gt`Switch account`
+                      : auth?.methods?.some((method) => method.adds)
+                        ? ADD_MODEL
+                        : gt`Switch account`
                     : null
                 }
                 methods={methods}

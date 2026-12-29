@@ -1,3 +1,4 @@
+import { isPassedOn } from "@t3tools/client-runtime/bot-run-end";
 import {
   defaultWorkflowListTab,
   groupWorkflowRuns,
@@ -19,7 +20,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -36,10 +37,8 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
-import { BotsProjectLinks } from "../bots/BotsProjectLinks";
-import { WorkflowsLabsSection } from "../../fork/WorkflowsLabsSection";
+import { RunMark, runOwner } from "../../fork/BotRunOutcome";
 import { WorkflowStartSection } from "../../fork/WorkflowStartSection";
-import { useProjects } from "../../state/entities";
 
 const TABS = [
   {
@@ -103,9 +102,11 @@ function RunRow(props: {
       onPress={props.onOpen}
     >
       <View className="flex-row items-center gap-2">
-        <WorkflowChip name={run.workflow} />
+        <RunMark run={run}>
+          <WorkflowChip name={run.workflow} />
+        </RunMark>
         <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-          {run.workflow}
+          {runOwner(run)}
         </Text>
         <Text className={cn("font-t3-medium text-xs", WORKFLOW_TONE_CLASS[state.tone])}>
           {state.word}
@@ -163,7 +164,7 @@ function EnvironmentRuns(props: {
   const visible = listedWorkflowRuns(snapshot.runs, showSkipped);
   const inTab = workflowRunLists(
     groupWorkflowRuns(snapshot.workflows, visible.runs, snapshot.questions),
-  )[tab];
+  )[tab].filter((node) => showSkipped || !isPassedOn(node.run));
   const kind = tab === "needs-you" ? props.kind : null;
   const listed =
     kind === null
@@ -225,10 +226,9 @@ const needsYouSources = (snapshots: ReadonlyArray<WorkflowRunsSnapshot>) =>
     )["needs-you"],
   }));
 
-/** The Workflows tab: what waits on you first, in every environment this device is connected to. */
-export function WorkflowsScreen() {
+/** Every environment's runs, what waits on you first, under the Bots tab's picker (`header`). */
+export function WorkflowsScreen(props: { readonly header: ReactNode }) {
   const { environments, isReady } = useEnvironments();
-  const projects = useProjects();
   const [tab, setTab] = useState<WorkflowListTab | null>(null);
   const insets = useSafeAreaInsets();
   const gt = useGT();
@@ -242,11 +242,14 @@ export function WorkflowsScreen() {
   const savePreferences = useAtomCommand(saveMobilePreferences);
   if (isReady && environments.length === 0) {
     return (
-      <EmptyState
-        variant="plain"
-        title={gt`No environment connected`}
-        detail={gt`Connect an environment to see its workflow runs.`}
-      />
+      <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
+        <View className="px-5 pt-3">{props.header}</View>
+        <EmptyState
+          variant="plain"
+          title={gt`No environment connected`}
+          detail={gt`Connect an environment to see its workflow runs.`}
+        />
+      </ScreenScrollView>
     );
   }
   const sections = environments.map((environment) => {
@@ -260,7 +263,11 @@ export function WorkflowsScreen() {
   const withRuns = sections.flatMap(({ environment, snapshot }) =>
     snapshot !== null && snapshot.runs.length > 0 ? [{ environment, snapshot }] : [],
   );
-  const settled = sections.every(({ snapshot, error }) => snapshot !== null || error !== null);
+  // A server that is away never answers, so it isn't waited for.
+  const settled = sections.every(
+    ({ environment, snapshot, error }) =>
+      snapshot !== null || error !== null || environment.connection.phase !== "connected",
+  );
   // Open on the most pressing list any environment has.
   const opening =
     TAB_ORDER.find((candidate) =>
@@ -293,6 +300,7 @@ export function WorkflowsScreen() {
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
     >
+      <View className="px-5 pt-3">{props.header}</View>
       {sections.flatMap(({ environment, snapshot, error }) =>
         snapshot === null && error !== null
           ? [
@@ -365,10 +373,6 @@ export function WorkflowsScreen() {
         )}
         showServerNames={environments.length > 1}
       />
-      <WorkflowsLabsSection onlyWhenOff />
-      <View className="px-5 pt-4">
-        <BotsProjectLinks projects={projects} />
-      </View>
     </ScreenScrollView>
   );
 }

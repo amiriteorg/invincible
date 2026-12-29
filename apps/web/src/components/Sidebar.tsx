@@ -36,6 +36,7 @@ import {
   effectiveSnoozed,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
+import { isBotThreadId } from "@t3tools/client-runtime/bot-room";
 import {
   asLaunchingThread,
   createInboxReturnTracker,
@@ -1239,10 +1240,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
-  const threads =
-    excludedEnvironmentIds.size === 0
-      ? allThreads
-      : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+  // Fork: a bot's chat or room is listed on the Bots side.
+  const threads = allThreads.filter(
+    (thread) => !excludedEnvironmentIds.has(thread.environmentId) && !isBotThreadId(thread.id),
+  );
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0

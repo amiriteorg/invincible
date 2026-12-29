@@ -327,7 +327,7 @@ const codexDeviceCode: Partial<ProviderAuthState> = {
   },
 };
 
-it("starts with three closed rows, then installs every agent at once and opens the first", async () => {
+it("starts with closed rows, then installs every agent at once and opens the first", async () => {
   setup([
     agent("antigravity", "Antigravity", notInstalled),
     agent("codex", "Codex", notInstalled),
@@ -337,7 +337,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
 
   expect(pageText()).toContain("Set up your agents. Install, sign in, paste a code.");
   const names = [...document.querySelectorAll("span.font-medium")].map((node) => node.textContent);
-  expect(names.slice(0, 3)).toEqual(["Claude Code", "Codex", "Antigravity"]);
+  expect(names.slice(0, 4)).toEqual(["Invincible-Agent", "Claude Code", "Codex", "Antigravity"]);
   // Projects wait for an agent.
   expect(pageText()).toContain("Projects · after your first agent is ready");
   expect(pageText()).not.toContain("Bring in your projects");
@@ -859,4 +859,41 @@ it("offers Invincible-Agent's services as soon as the server lists the agent it 
   await click("Sign in");
   await vi.waitFor(() => expect(pageText()).toContain("DeepSeek"));
   expect(pageText()).toContain("Gemini");
+});
+
+it("sets up the Invincible-Agent its server lists, first on the page, and adds no other", async () => {
+  const instanceId = ProviderInstanceId.make("acpRegistry_invincible_agent");
+  const driver = ProviderDriverKind.make("acpRegistry");
+  const own = (overrides: Partial<ServerProvider>) => ({
+    ...agent("codex", "Invincible-Agent", { auth: { status: "unknown" }, ...overrides }),
+    instanceId,
+    driver,
+  });
+  const codex = agent("codex", "Codex", notInstalled);
+  setup(
+    [
+      codex,
+      own({
+        installed: false,
+        status: "warning",
+        setup: { canInstall: true, canAuthenticate: false },
+      }),
+    ],
+    { [instanceId]: { driver, enabled: true, config: { agentId: "invincible-agent" } } },
+  );
+  await using _screen = await mountWelcome();
+  const setUpButtons = () =>
+    [...document.querySelectorAll("button")]
+      .map((element) => element.getAttribute("aria-label"))
+      .filter((label) => label?.startsWith("Set up"));
+  expect(setUpButtons()).toEqual(["Set up: Invincible-Agent", "Set up Codex"]);
+
+  await click("Set up: Invincible-Agent");
+  await vi.waitFor(() => expect(pageText()).toContain("Sign in to Invincible-Agent"));
+  expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+
+  await act(async () =>
+    setProviders([codex, own({ setup: { canInstall: false, canAuthenticate: true } })]),
+  );
+  expect(setUpButtons()).toEqual(["Set up Codex"]);
 });

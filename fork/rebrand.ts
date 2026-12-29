@@ -63,11 +63,11 @@ const NON_ENGLISH_CATALOG =
   /[\\/]apps[\\/](?:web|mobile|desktop)[\\/]src[\\/]i18n[\\/]translations[\\/](?!en\.json$)[^\\/]+\.json$/;
 
 /**
- * The I-beam (fork/brand/brand.mjs's MARK_PATH) as tall as T3's mark, standing where it stands: for what draws the mark's
+ * The monogram (fork/brand/brand.mjs's MARK_PATH) as wide as T3's mark, standing where it stands: for what draws the mark's
  * path itself, by numbers of its own (Wrapped, on the web and the phone). T3Wordmark has a stand-in (STAND_INS).
  */
-const I_BEAM_AS_T3 =
-  "M16.62 37L58.09 37L58.95 37.39L59.18 38.09L59.18 50.83L58.95 51.37L56.23 53.39L45.74 53.39L44.73 53.7L44.11 54.24L44.11 73.19L44.19 76.22L44.58 76.69L45.2 77L56.23 77.08L59.03 78.79L59.26 84.69L59.1 92.38L58.17 92.92L47.53 93L16.54 92.92L15.76 92.53L15.53 92.07L15.53 79.17L15.76 78.63L18.48 77.08L29.28 77L30.36 76.46L30.6 75.68L30.52 54.09L29.04 53.39L18.48 53.39L15.69 51.37L15.53 38.01L16 37.23L16.54 37Z";
+const MONOGRAM_AS_T3 =
+  "M15.53 50.09L30.55 50.09L30.55 82.7L50.93 50.09L70.24 50.09L70.24 82.7L90.62 50.09L109.92 50.09L83.11 93L55.22 93L55.22 74.12L43.42 93L15.53 93Z";
 
 /**
  * Wrapped looks a person's spending up in a table of T3 Code's users that ships with the app (wrappedEveryone.ts), so the
@@ -217,7 +217,7 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   rewritten(/\bProvider retry stopped \(/g, "Stopped trying ("),
   rewritten(/(["`])Provider error\1/g, "$1Something went wrong$1"),
 
-  // The brand where upstream draws it, its mark and then "Code": the I-beam (STAND_INS) and the name as it is shown, which
+  // The brand where upstream draws it, its mark and then "Code": the monogram (STAND_INS) and the name as it is shown, which
   // the home link it makes is called by. The mark says nothing beside the name. GT's compiler turns the link's label into a
   // lookup by the hash of upstream's English ("T3 Code home") before the wording runs: its words are each language's
   // catalog's, and English's the text GT compiles into the call, both after that hash.
@@ -236,7 +236,7 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
 
   // T3's mark by its path, and by the box around it.
-  [/M33\.4509 93V47\.56H15\.5309[A-Za-z\d. -]*/g, I_BEAM_AS_T3],
+  [/M33\.4509 93V47\.56H15\.5309[A-Za-z\d. -]*/g, MONOGRAM_AS_T3],
   [/(?<![\d.])15\.5309 37 94\.3941 56\.96(?!\d)/g, "15.5 37 94.4 57"],
 
   // The product.
@@ -878,9 +878,9 @@ export function rekeyCatalog(
 
 const STOCK_PALETTE = /[\\/]apps[\\/]web[\\/]src[\\/]index\.css$/;
 /**
- * The stock palette's accent (no theme picked), in what is built: the glass I's ice, not upstream's violet. Light, a steel
- * ice (white text on it, 5.9:1); dark, a pale ice (dark text on it, 9.8:1). With no theme picked, the brand mark
- * (fork/web/T3Wordmark.tsx) takes it and selected text the focus colour; a theme a user picks is drawn as upstream's is.
+ * The stock palette's accent (no theme picked), in what is built: ice, not upstream's violet. Light, a steel
+ * ice (white text on it, 5.9:1); dark, a pale ice (dark text on it, 9.8:1). With no theme picked,
+ * selected text takes the focus colour; a theme a user picks is drawn as upstream's is.
  */
 const ACCENT: ReadonlyArray<readonly [string, string]> = [
   ["  --primary: oklch(0.488 0.217 264);", "  --primary: oklch(0.5 0.07 240);"],
@@ -890,12 +890,8 @@ const ACCENT: ReadonlyArray<readonly [string, string]> = [
   ],
 ];
 // The stock palette alone: no theme picked (data-theme-id absent or empty, as the theme layer reads it). A picked theme's
-// brand mark keeps the text colour and its selection the browser's, as upstream draws them.
-const STOCK_ONLY = `:root:not([data-theme-id]),
-:root[data-theme-id=""] {
-  --brand-mark: var(--primary);
-}
-:root:not([data-theme-id]) ::selection,
+// selection keeps the browser's colour, as upstream draws it.
+const STOCK_ONLY = `:root:not([data-theme-id]) ::selection,
 :root[data-theme-id=""] ::selection {
   background-color: color-mix(in oklab, var(--ring) 30%, transparent);
 }

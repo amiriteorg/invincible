@@ -62,12 +62,14 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
+import * as BotChat from "./botChat.ts";
 import * as BotsService from "./BotsService.ts";
 import * as BotMemory from "../fork/botMemory.ts";
 import * as KeeperlessRoomGuard from "./keeperlessRoomGuard.ts";
@@ -134,6 +136,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   const postedMessages: Array<WorkflowThreads.WorkflowThreadPostInput> = [];
   const getByWorkspaceRootCalls: Array<string> = [];
   const deletedThreadIds = new Set<string>();
+  const archivedThreadIds = new Set<string>();
 
   const mockThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
     dispatch: (command) =>
@@ -155,7 +158,11 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
         : Effect.succeed(
             deletedThreadIds.has(threadId)
               ? ({ id: threadId, deletedAt: "2026-12-10T00:00:00.000Z" } as never)
-              : ({ id: threadId, deletedAt: null } as never),
+              : ({
+                  id: threadId,
+                  deletedAt: null,
+                  archivedAt: archivedThreadIds.has(threadId) ? "2026-12-10T00:00:00.000Z" : null,
+                } as never),
           ),
   });
 
@@ -410,8 +417,19 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
         ).pipe(Layer.provide(database))
       : database;
 
+  let homesMade = 0;
+  const mockFolders = Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+    namedProjectsRoot: "/tmp",
+    createNamedProject: () =>
+      Effect.sync(() => {
+        homesMade += 1;
+        return { projectId: ProjectId.make("proj-b"), workspaceRoot: PROJECT_B };
+      }),
+  });
+
   const baseLayer = Layer.mergeAll(
     effectiveDatabase,
+    mockFolders,
     mockThreads,
     mockWorkflowThreads,
     mockWorkflows,
@@ -425,19 +443,114 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
     baseLayer,
     BotsService.layer.pipe(Layer.provide(baseLayer)),
     KeeperlessRoomGuard.layer.pipe(Layer.provide(database)),
+    BotChat.layer.pipe(Layer.provide(database)),
   );
 
   return {
+    homesMade: () => homesMade,
     fullLayer,
     dispatched,
     startedWorkflows,
     postedMessages,
     getByWorkspaceRootCalls,
+    archivedThreadIds,
     deletedThreadIds,
   };
 });
 
 describe("BotsService", () => {
+  const helper = (project: string, instructions: string, model = "claude-sonnet-4-5") => ({
+    name: "helper",
+    record: { project, agent: { instanceId: "claudeAgent", model, ceiling: true }, instructions },
+  });
+
+  it.effect("a bot has one chat, told on each turn what the bot is told now", () =>
+    Effect.gen(function* () {
+      const { fullLayer, dispatched, deletedThreadIds, archivedThreadIds } = yield* setup();
+      yield* Effect.gen(function* () {
+        const bots = yield* BotsService.BotsService;
+        const brief = yield* BotChat.BotChatBrief;
+        yield* bots.set(helper(PROJECT_A, "Never send mail."));
+
+        const chat = yield* Effect.all(
+          [
+            bots.openChat({ project: PROJECT_A, name: "helper" }),
+            bots.openChat({ project: PROJECT_A, name: "helper" }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.strictEqual(chat[0].threadId, chat[1].threadId);
+        assert.lengthOf(dispatched, 1);
+        assert.deepInclude(dispatched[0], { type: "thread.create", title: "Helper" });
+        assert.include(yield* brief.instructions(chat[0].threadId), "Never send mail.");
+        assert.isUndefined(yield* brief.instructions("another-thread"));
+
+        yield* bots.set(helper(PROJECT_A, "Never send mail twice.", "claude-opus-5-5"));
+        assert.include(yield* brief.instructions(chat[0].threadId), "Never send mail twice.");
+        assert.deepEqual(yield* bots.openChat({ project: PROJECT_A, name: "helper" }), chat[0]);
+        assert.deepInclude(dispatched.at(-1), {
+          type: "thread.model-selection.set",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+          },
+        });
+
+        archivedThreadIds.add(chat[0].threadId);
+        assert.deepEqual(yield* bots.openChat({ project: PROJECT_A, name: "helper" }), chat[0]);
+        assert.deepInclude(dispatched.at(-1), {
+          type: "thread.unarchive",
+          threadId: ThreadId.make(chat[0].threadId),
+        });
+
+        deletedThreadIds.add(chat[0].threadId);
+        const second = yield* bots.openChat({ project: PROJECT_A, name: "helper" });
+        assert.notStrictEqual(second.threadId, chat[0].threadId);
+
+        yield* bots.delete({ project: PROJECT_A, name: "helper" });
+        assert.isUndefined(yield* brief.instructions(second.threadId));
+        assert.deepInclude(dispatched.at(-1), {
+          type: "thread.archive",
+          threadId: ThreadId.make(second.threadId),
+        });
+        const refused = yield* Effect.exit(bots.openChat({ project: PROJECT_A, name: "helper" }));
+        assert.strictEqual(refused._tag, "Failure");
+      }).pipe(Effect.provide(fullLayer));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("the overview lists the personal project first, and only projects with bots", () =>
+    Effect.gen(function* () {
+      const { fullLayer, homesMade } = yield* setup({
+        activeRuns: [{ runId: "r1", title: "Task", status: "waiting", tags: ["bot:helper"] }],
+      });
+      yield* Effect.gen(function* () {
+        const bots = yield* BotsService.BotsService;
+        assert.deepEqual((yield* bots.overview).projects, []);
+
+        yield* bots.set(helper(PROJECT_A, "Reads the code. Answers questions."));
+        assert.deepEqual(yield* bots.openHome, { project: PROJECT_B });
+        assert.deepEqual(yield* bots.openHome, { project: PROJECT_B });
+        assert.strictEqual(homesMade(), 1);
+
+        const { projects } = yield* bots.overview;
+        assert.deepEqual(
+          projects.map(({ title, personal }) => [title, personal]),
+          [
+            ["Project B", true],
+            ["Project A", false],
+          ],
+        );
+        assert.deepInclude(projects[1]?.bots[0], {
+          name: "helper",
+          about: "Reads the code.",
+          chatThreadId: null,
+        });
+        assert.strictEqual(projects[1]?.bots[0]?.activeRuns[0]?.status, "waiting");
+      }).pipe(Effect.provide(fullLayer));
+    }).pipe(Effect.scoped),
+  );
+
   it.effect(
     "a bot's generation is set when it is created, kept on edits, and new after delete and recreate",
     () =>

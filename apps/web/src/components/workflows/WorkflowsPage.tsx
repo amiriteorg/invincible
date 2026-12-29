@@ -5,7 +5,7 @@ import type { WorkflowRunSubject } from "@t3tools/contracts/workflow";
 import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { FileCode2Icon } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent } from "react";
+import { lazy, Suspense, useRef, useState, type MouseEvent } from "react";
 
 import { isElectron } from "~/env";
 import { type FileContextMenuAction, useFileContextMenu } from "../../fileContextMenu";
@@ -14,6 +14,7 @@ import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { readLocalApi } from "../../localApi";
 import { useFileCopy } from "../files/useFileCopy";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import {
@@ -35,6 +36,7 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { OwnerMemoryPanel } from "../bots/OwnerMemoryPanel";
+import { BotsHome } from "../bots/BotsHome";
 import { ProjectBotsPanel } from "../bots/ProjectBotsPanel";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import { WorkflowInbox } from "./WorkflowInbox";
@@ -46,6 +48,10 @@ import {
 
 const COPY_PATH = "copy-path";
 const COPY_FILE = "copy-file";
+
+// The fork's words, in English until it translates them (FORK.md).
+const BOTS_TITLE = "Bots";
+const MEMORY_TITLE = "Memory";
 
 // The editor brings the code view's highlighter with it, which the run list has no use for.
 const WorkflowDefinitionEditor = lazy(() => import("./WorkflowDefinitionEditor"));
@@ -60,6 +66,8 @@ export interface WorkflowsSearch extends WorkflowPaneState {
   readonly view?: "queue" | "bots" | "memory";
   /** Project workspace path selected in the Bots view. */
   readonly project?: string | undefined;
+  /** The Bots view, with the ready-made bots to add. */
+  readonly add?: boolean;
   /** The picked question's run shows in place of the question. */
   readonly detail?: "run";
 }
@@ -128,7 +136,6 @@ export function WorkflowsPage() {
     go({
       ...env,
       ...(next === "all" ? {} : { view: next }),
-      ...(next === "bots" && search.project ? { project: search.project } : {}),
     });
   };
   // A run opened in place of its question is a step Browser Back undoes; closing it does the same.
@@ -153,17 +160,14 @@ export function WorkflowsPage() {
       router.history.back();
     } else select({ ...env, ...scopeView, ...run });
   };
-  const sidebar = useSidebar();
-  // Workflows wants the width the threads sidebar takes, in either view; leaving gives it back.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- collapses the app sidebar while Workflows is open and restores it after
-  useEffect(() => {
-    const wasOpen = sidebar.open && !sidebar.isMobile;
-    if (wasOpen) sidebar.setOpen(false);
-    return () => {
-      if (wasOpen) sidebar.setOpen(true);
-    };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- once per visit to Workflows
-  }, []);
+  // Fork: the Bots sidebar beside the page lists its views, so the page repeats them only without it.
+  const { open: sidebarOpen, isMobile } = useSidebar();
+  const viewsInSidebar = sidebarOpen && !isMobile;
+  const allBots = bots && search.project === undefined;
+  const botsProject = useProjects().find(
+    (project) =>
+      project.workspaceRoot === search.project && project.environmentId === (asked ?? botsOn),
+  );
   // An open file stays open while its environment is away, so a draft in it is not lost.
   const fileEnvironmentId =
     environmentId ?? (search.file === undefined || turnedOff ? null : asked);
@@ -271,12 +275,40 @@ export function WorkflowsPage() {
                       <T>Workflows</T>
                     </WorkspaceBreadcrumbText>
                   </button>
+                ) : bots && !allBots ? (
+                  <Link
+                    to="/workflows"
+                    search={{ view: "bots" }}
+                    className="inline-flex min-w-0 max-w-full items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <WorkspaceBreadcrumbText>{BOTS_TITLE}</WorkspaceBreadcrumbText>
+                  </Link>
                 ) : (
                   <h1 className="truncate">
-                    <T>Workflows</T>
+                    {bots ? (
+                      BOTS_TITLE
+                    ) : memory ? (
+                      MEMORY_TITLE
+                    ) : queue ? (
+                      <T context="workflow runs that wait on the user, worked through one by one">
+                        Needs you
+                      </T>
+                    ) : (
+                      <T context="every workflow run">All runs</T>
+                    )}
                   </h1>
                 )}
               </WorkspaceBreadcrumbItem>
+              {bots && !allBots ? (
+                <>
+                  <WorkspaceBreadcrumbSeparator>
+                    <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+                  </WorkspaceBreadcrumbSeparator>
+                  <WorkspaceBreadcrumbItem current>
+                    <h1 className="truncate">{botsProject?.title ?? search.project}</h1>
+                  </WorkspaceBreadcrumbItem>
+                </>
+              ) : null}
               {editing ? (
                 <>
                   <WorkspaceBreadcrumbSeparator>
@@ -316,16 +348,17 @@ export function WorkflowsPage() {
                 </>
               )}
             </WorkspaceBreadcrumb>
-            {(allServers && connected.length > 0) ||
-            (connected.length > 1 && environmentId !== null) ||
-            ((away !== null || turnedOff) && connected.length > 0) ? (
+            {!bots &&
+            ((allServers && connected.length > 0) ||
+              (connected.length > 1 && environmentId !== null) ||
+              ((away !== null || turnedOff) && connected.length > 0)) ? (
               <Select
                 value={allServers ? "" : (environmentId ?? asked)}
                 itemToStringValue={(value) => value || "all"}
                 onValueChange={(value) => {
                   if (value === null) return;
                   if (value === "") select({ definitions: "all" });
-                  else if (bots) select({ env: value, view: "bots" });
+                  else if (memory) select({ env: value, view: "memory" });
                   else
                     select(
                       editing ? { env: value, definitions: true } : { env: value, ...scopeView },
@@ -354,7 +387,7 @@ export function WorkflowsPage() {
             {search.file === undefined ? null : (
               <div ref={setFileActions} className="flex shrink-0 items-center gap-2" />
             )}
-            {environmentId === null || editing ? null : (
+            {environmentId === null || editing || viewsInSidebar ? null : (
               <ToggleGroup
                 aria-label={gt`How to show workflows`}
                 size="sm"
@@ -384,7 +417,7 @@ export function WorkflowsPage() {
                 <Toggle value="memory">Memory</Toggle>
               </ToggleGroup>
             )}
-            {environmentId === null || editing ? null : (
+            {environmentId === null || editing || bots || memory ? null : (
               <Button
                 size="sm"
                 variant="outline"
@@ -438,6 +471,11 @@ export function WorkflowsPage() {
                 )}
               </div>
             </Suspense>
+          ) : allBots ? (
+            <BotsHome
+              add={search.add === true}
+              onAdd={(add) => go({ view: "bots", ...(add ? { add } : {}) })}
+            />
           ) : starting ? (
             <p className="p-6 text-sm text-muted-foreground" role="status">
               {editing ? <T>Loading the workflow files…</T> : <T>Loading workflow runs…</T>}
