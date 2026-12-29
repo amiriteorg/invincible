@@ -1201,9 +1201,22 @@ function ownerMemoryBlock(recalled, unrecalled) {
 }
 
 /**
+ * Where a task's words come from, for what it leaves in the owner's memory: the servers in its own wall and, when it
+ * was handed off, in every wall its words passed. `ANY_SERVER` once any came from outside a wall: an unwalled bot's, a
+ * given item's, or a hand-off's that doesn't say.
+ */
+export function taskSources({ wall, item, from, sources }) {
+  const passed = from === undefined ? [] : sources;
+  if (wall === null || item !== undefined || passed === undefined || passed.includes(ANY_SERVER)) {
+    return [ANY_SERVER];
+  }
+  return [...new Set([...wall, ...passed])];
+}
+
+/**
  * What a task leaves in the owner's memory (apps/server/src/fork/botMemory.ts): the task, with what was asked, answered
- * and delivered; and each line the agent chose to remember that the bot's own memory would take. `sources` are the MCP
- * servers the task could reach, its wall, or `ANY_SERVER` when it had none.
+ * and delivered; and each line the agent chose to remember that the bot's own memory would take. `sources` are
+ * `taskSources`.
  */
 export function ownerMemoryItems({
   name,
