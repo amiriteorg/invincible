@@ -3,7 +3,7 @@ import { type BotOverviewItem, type BotOverviewProject, EnvironmentId } from "@t
 
 import { isBotThreadId } from "./botRoom.ts";
 import { botStarter } from "./botStarters.ts";
-import { botSections, botStanding, botTitle } from "./botSides.ts";
+import { botSections, botStanding, botsToGive, botTitle } from "./botSides.ts";
 
 const bot = (name: string, patch: Partial<BotOverviewItem> = {}): BotOverviewItem => ({
   name,
@@ -32,6 +32,25 @@ const run = (runId: string) => ({
 });
 
 describe("the bots' side", () => {
+  it("offers an item to its own project's bots that can run, or says why there is none", () => {
+    const overview = {
+      workflowsEnabled: true,
+      gives: true,
+      projects: [
+        project("api", [bot("guide")]),
+        project("web", [bot("docs", { deliver: "pr" }), bot("broken", { agent: null })]),
+        project("old", [bot("broken", { agent: null })]),
+      ],
+    };
+    const web = botsToGive(overview, "web");
+    expect(web.state === "ready" && web.bots.map(({ name }) => name)).toEqual(["docs"]);
+    expect(botsToGive(overview, "old")).toEqual({ state: "none" });
+    expect(botsToGive(overview, "unknown")).toEqual({ state: "none" });
+    expect(botsToGive({ ...overview, workflowsEnabled: false }, "web")).toEqual({ state: "off" });
+    // A server that predates `bots.give` lists its bots without the flag.
+    expect(botsToGive({ ...overview, gives: undefined }, "web")).toEqual({ state: "outdated" });
+  });
+
   it("lists the owner's own bots first, names servers only when there are two, and counts what asks", () => {
     const mac = {
       environmentId: EnvironmentId.make("mac"),

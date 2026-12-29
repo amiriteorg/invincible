@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 // The app has two sides: code, with its threads, and bots, with their chats and rooms. Both clients draw them from here.
 import type {
+  BotDeliver,
   BotOverviewItem,
   BotOverviewProject,
   BotsOverviewResult,
@@ -112,6 +113,28 @@ export function botChatPulse(chat: ThreadListRowStatusInput): "needs-you" | "new
   if (CHAT_NEEDS_YOU.has(resolveThreadListStatus(chat))) return "needs-you";
   return hasUnseenCompletion(chat) ? "new" : null;
 }
+
+export type BotsToGive =
+  | { readonly state: "outdated" | "off" | "none" }
+  | { readonly state: "ready"; readonly bots: ReadonlyArray<BotOverviewItem> };
+
+/** The bots an issue or pull request of a project can be given to, or why there are none. */
+export function botsToGive(overview: BotsOverviewResult, projectId: string): BotsToGive {
+  if (overview.gives !== true) return { state: "outdated" };
+  if (!overview.workflowsEnabled) return { state: "off" };
+  const own = overview.projects.find((project) => project.projectId === projectId);
+  const bots = (own?.bots ?? [])
+    .filter(({ agent }) => agent !== null)
+    .map((bot) => ({ ...bot, about: aboutBot(bot) }));
+  return bots.length === 0 ? { state: "none" } : { state: "ready", bots };
+}
+
+/** What a bot sends to the project's host when it is done; an answer sends nothing. */
+export const BOT_SENDS: Readonly<Record<BotDeliver, string | null>> = {
+  answer: null,
+  branch: "Pushes a branch",
+  pr: "Opens a pull request",
+};
 
 /** What an empty bot's chat and its composer say in place of a thread's; undefined for every other thread. */
 export const botChatCopy = (threadId: string, title: string) =>

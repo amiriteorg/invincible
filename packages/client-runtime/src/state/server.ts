@@ -1499,6 +1499,17 @@ export function createServerEnvironmentAtoms<R, E>(
   const workflowRunsAbout = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:server:workflows:about",
     tag: WS_METHODS.workflowsAbout,
+    // Fork: and again as a listed run starts, ends or asks, since the item's own page can start one ("Give to a bot").
+    refreshTrigger: ({ environmentId }) => {
+      const snapshot = liveWorkflowSnapshot(environmentId);
+      return Atom.make((get) => {
+        const live = snapshot(get);
+        return JSON.stringify([
+          live?.runs.map(({ runId, status, title }) => [runId, status, title]),
+          live?.questions.map(({ runId, name }) => [runId, name]),
+        ]);
+      });
+    },
   });
   // Runs are keyed by the item, not a project, so any machine's automations may have touched it.
   const workflowRunsAboutEverywhere = Atom.family(
@@ -2276,6 +2287,16 @@ export function createServerEnvironmentAtoms<R, E>(
     sendBotMessage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:send",
       tag: WS_METHODS.botsSend,
+    }),
+    giveToBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:give",
+      tag: WS_METHODS.botsGive,
+      onSuccess: noteBotChange,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.name, input.item, input.idempotencyKey]),
+      },
     }),
     // Fork: the owner's memory (fork/workflows/BOTS.md, "The owner's memory"). Reading it is guarded as writing is
     // (it holds mail), so its list is a command a page runs, not a query any client may hold.

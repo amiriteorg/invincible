@@ -27,6 +27,7 @@ import {
   handoffNote,
   handoffTargetProblem,
   itemNote,
+  itemTask,
   keeperBrief,
   keeperDriverProblem,
   MAX_HOPS,
@@ -210,12 +211,15 @@ const HandoffRef = Schema.Struct({
   branch: Schema.optional(BranchName),
   pr: Schema.optional(WebAddress),
 });
-// The issue or pull request a label gave (apps/server/src/fork/botLabels.ts), as it was read then.
-const LabelledItem = Schema.Struct({
+// The issue or pull request it was given, as the server read it then (apps/server/src/fork/botItems.ts).
+const GivenItem = Schema.Struct({
   kind: Schema.Literals(["issue", "pullRequest"]),
   name: Schema.String,
   url: WebAddress,
-  label: Schema.String,
+  /** The label that gave it. Absent, the owner did, from its page. */
+  label: Schema.optional(Schema.String),
+  /** What the owner added when they gave it. */
+  note: Schema.optional(Schema.String),
   title: Schema.String,
   author: Schema.NullOr(Schema.String),
   body: Schema.String,
@@ -288,7 +292,7 @@ const BotPayload = Schema.Struct({
   hop: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   chain: Schema.optional(Schema.Array(BotName)),
   ref: Schema.optional(HandoffRef),
-  item: Schema.optional(LabelledItem),
+  item: Schema.optional(GivenItem),
 });
 const BotResult = Schema.Struct({
   status: Schema.Literals(["answered", "refused", "stopped", "failed"]),
@@ -375,7 +379,8 @@ const bot = workflow(
         : payload.item !== undefined
           ? itemNote(payload.item)
           : null;
-    yield* title(botTitle(name, payload.text, payload.from));
+    const task = payload.item === undefined ? payload.text : itemTask(payload.item);
+    yield* title(botTitle(name, task, payload.from));
     // The record, peers, and canonical project tag are read once in a step so replay never touches the filesystem.
     const read = yield* step(
       "record",
@@ -576,7 +581,7 @@ const bot = workflow(
       placement?.machine !== undefined && placement.machine !== "here" ? placement : null;
     if (elsewhere !== null) {
       placedNote = `Ran on ${elsewhere.label}: ${elsewhere.reason}.`;
-      yield* title(`${botTitle(name, payload.text, payload.from)} · on ${elsewhere.label}`);
+      yield* title(`${botTitle(name, task, payload.from)} · on ${elsewhere.label}`);
     }
 
     // The day's cap (BOTS.md, "Spend"): at or past it, or not known to be under it, the bot asks and waits.
@@ -592,7 +597,7 @@ const bot = workflow(
     if (reached !== null) {
       const answer = yield* ask("spend", {
         kind: "spend",
-        title: dayQuestion({ name, text: payload.text, reached }),
+        title: dayQuestion({ name, text: task, reached }),
         choices: ["go on", "stop"],
       });
       if (Option.isNone(answer) || answer.value.choice !== "go on") {
@@ -689,7 +694,7 @@ const bot = workflow(
       model: modelFor(own.agent, ceiling ?? undefined),
       ...(own.tools === undefined ? {} : { mcpServers: own.tools.mcp }),
       retry: false,
-      title: botTitle(name, payload.text, payload.from),
+      title: botTitle(name, task, payload.from),
       brief: openerBrief(name),
       timeout: "10 minutes",
     });
@@ -798,7 +803,7 @@ const bot = workflow(
         finalWork = turn.value;
         break;
       }
-      const prompt = questionAsk({ name, task: payload.text, question: pendingQuestion });
+      const prompt = questionAsk({ name, task, question: pendingQuestion });
       const reply = yield* ask(`ask/${round}`, {
         kind: "question",
         title: prompt.title,
@@ -1065,6 +1070,9 @@ const bot = workflow(
 
     // What the task saw, asked and answered goes to the owner's memory (BOTS.md, "The owner's memory"), scanned for
     // secrets there; its step keeps only keys and counts. A failure to record never fails the task.
+    // A given item's words come from outside any wall, so no walled bot recalls what they led to.
+    const sources =
+      own.tools === undefined || payload.item !== undefined ? [ANY_SERVER] : own.tools.mcp;
     const recorded = yield* step(
       "memory/record",
       { returns: Recorded },
@@ -1074,9 +1082,7 @@ const bot = workflow(
             name,
             project: own.project,
             run: run.id,
-            // An issue's words come from outside any wall, so no walled bot recalls what they led to.
-            sources:
-              own.tools === undefined || payload.item !== undefined ? [ANY_SERVER] : own.tools.mcp,
+            sources,
             text: payload.text,
             from: payload.from ?? null,
             answer: work.answer,
@@ -1093,6 +1099,7 @@ const bot = workflow(
             bot: name,
             project: normalizeProjectPath(own.project),
             run: run.id,
+            ...(payload.item === undefined ? {} : { sources }),
           },
         )
         .pipe(
