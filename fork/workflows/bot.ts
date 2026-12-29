@@ -6,7 +6,6 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
-  ANY_SERVER,
   addSpent,
   addressed,
   agentDriverProblems,
@@ -62,6 +61,7 @@ import {
   settleRoom,
   stopNotice,
   taskCeiling,
+  taskSources,
   validateHandoffPayload,
 } from "./lib/bot.mjs";
 import { repositoryOf } from "./lib/loop.mjs";
@@ -292,6 +292,8 @@ const BotPayload = Schema.Struct({
   hop: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   chain: Schema.optional(Schema.Array(BotName)),
   ref: Schema.optional(HandoffRef),
+  /** Where a hand-off's words come from (`taskSources`), so they stay as walled off as they were. */
+  sources: Schema.optional(Schema.Array(Schema.String)),
   item: Schema.optional(GivenItem),
 });
 const BotResult = Schema.Struct({
@@ -1002,6 +1004,9 @@ const bot = workflow(
       deliveredPr = pr !== undefined && "url" in pr ? pr.url : null;
     }
 
+    const wall = own.tools === undefined ? null : own.tools.mcp;
+    const { item, from } = payload;
+    const sources = taskSources({ wall, item, from, sources: payload.sources });
     const planned = planHandoff({
       name,
       from: payload.from,
@@ -1048,6 +1053,7 @@ const bot = workflow(
                   from: name,
                   hop: planned.nextHop,
                   chain: planned.nextChain,
+                  sources,
                   ...(ref === undefined ? {} : { ref }),
                 },
                 { key: `${run.id}/handoff/${planned.to}` },
@@ -1070,9 +1076,6 @@ const bot = workflow(
 
     // What the task saw, asked and answered goes to the owner's memory (BOTS.md, "The owner's memory"), scanned for
     // secrets there; its step keeps only keys and counts. A failure to record never fails the task.
-    // A given item's words come from outside any wall, so no walled bot recalls what they led to.
-    const sources =
-      own.tools === undefined || payload.item !== undefined ? [ANY_SERVER] : own.tools.mcp;
     const recorded = yield* step(
       "memory/record",
       { returns: Recorded },
@@ -1095,11 +1098,11 @@ const bot = workflow(
           // What it saw through MCP servers, read from its thread, here or on the linked machine.
           {
             thread,
-            wall: own.tools === undefined ? null : own.tools.mcp,
+            wall,
             bot: name,
             project: normalizeProjectPath(own.project),
             run: run.id,
-            ...(payload.item === undefined ? {} : { sources }),
+            ...(payload.item === undefined && payload.from === undefined ? {} : { sources }),
           },
         )
         .pipe(

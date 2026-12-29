@@ -202,6 +202,15 @@ export function releaseClaim(current: unknown, runId: string): unknown;
 
 /** The source of what an unwalled bot's task saw: any server, so no walled bot recalls it. */
 export const ANY_SERVER: "*";
+/** Where a task's words come from: its own wall, the walls a hand-off's words passed, or any server. */
+export function taskSources(task: {
+  /** The bot's MCP servers; null when it is unwalled. */
+  readonly wall: ReadonlyArray<string> | null;
+  readonly item?: unknown;
+  readonly from?: string | undefined;
+  /** What the bot that handed it off said of its own; absent from one that doesn't. */
+  readonly sources?: ReadonlyArray<string> | undefined;
+}): ReadonlyArray<string>;
 export function pushReportKey(name: string): string;
 
 /** The text with each span shaped like a secret replaced by `[redacted]`, and how many characters those spans held. */

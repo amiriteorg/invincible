@@ -1564,6 +1564,66 @@ describe("bot owner's memory", () => {
   );
 
   it.live(
+    "what a hand-off leaves in the owner's memory stays behind every wall its words passed",
+    () =>
+      Effect.gen(function* () {
+        const { project, setWorkHandler, setReadSeen, runtime, databaseContext } = yield* setup(
+          new Map(),
+          new Map([["ia", { driver: "acpRegistry", acpAgentId: "invincible-agent" }]]),
+        );
+        let handoff: Schema.Json = null;
+        setWorkHandler(() => {
+          const work = { answer: "Noted.", remember: [], forget: [], question: null, handoff };
+          handoff = null;
+          return work;
+        });
+        setReadSeen(({ wall }) =>
+          Effect.succeed([
+            { sources: wall ?? ["*"], text: 'github · search({"q":"setup"}): none' },
+          ]),
+        );
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          for (const [name, tools] of [
+            ["docs", { mcp: ["github"] }],
+            ["mail", { mcp: ["gmail"] }],
+            ["scout", undefined],
+          ] as const) {
+            yield* workflows.storeSet(`bots/${name}`, {
+              project,
+              agent: { instanceId: "ia", model: "m1", ceiling: true },
+              instructions: "Help.",
+              budget: { taskUsd: 1, dayUsd: 5 },
+              ...(tools === undefined ? {} : { tools }),
+            });
+          }
+          const left = Effect.fnUntraced(function* (name: string, payload: object) {
+            handoff = name === "docs" ? null : { to: "docs", text: "Write it down." };
+            const begun = yield* workflows.start(
+              "bot",
+              { name, project, text: "Go.", ...payload },
+              { idempotencyKey: JSON.stringify([name, payload]) },
+            );
+            const sent = yield* workflows.waitFor(begun.runId, (run) => run.endedAt !== null);
+            const last =
+              (sent.result as { handoff: { runId: string } | null }).handoff?.runId ?? begun.runId;
+            yield* workflows.waitFor(last, (run) => run.endedAt !== null);
+            const { items } = yield* Effect.provideContext(BotMemory.list({}), databaseContext);
+            const own = items.filter(({ run }) => run === last);
+            assert.lengthOf(own, 2);
+            return own.map(({ sources }) => sources);
+          });
+          const both = ["github", "gmail"];
+          assert.deepEqual(yield* left("docs", {}), [["github"], ["github"]]);
+          assert.deepEqual(yield* left("mail", {}), [both, both]);
+          assert.deepEqual(yield* left("scout", {}), [["*"], ["*"]]);
+          // One begun before hand-offs said where their words came from.
+          assert.deepEqual(yield* left("docs", { from: "mail", hop: 1 }), [["*"], ["*"]]);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
     "work/0's brief is given the owner's memory within the wall, and no journal holds it",
     () =>
       Effect.gen(function* () {
