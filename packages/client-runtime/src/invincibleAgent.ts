@@ -6,6 +6,7 @@ import {
   type AgentRoute,
 } from "@t3tools/contracts/agentRoutes";
 import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 export const INVINCIBLE_AGENT_ID = "invincible-agent";
 
@@ -19,6 +20,12 @@ export function isInvincibleAgent(instance: ProviderInstanceConfig | undefined):
 export function isInvincibleAgentIcon(iconUrl: string | null | undefined): boolean {
   return iconUrl === officialAcpRegistryIconUrlForAgentId(INVINCIBLE_AGENT_ID);
 }
+
+/** Checked and not there, though it reports the fields of an ACP agent still being checked: only it offers an install. */
+export const awaitsAgentInstall = (
+  provider: Pick<ServerProvider, "driver" | "installed" | "setup">,
+): boolean =>
+  provider.driver === "acpRegistry" && !provider.installed && provider.setup?.canInstall === true;
 
 /** For lists people read; which agent a new thread gets by default is decided elsewhere and stays as it was. */
 export function invincibleAgentFirst<Row>(

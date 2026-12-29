@@ -28,6 +28,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { AcpRegistrySettings } from "../settings.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
+import { buildCheckedAcpRegistrySnapshot } from "./driver.ts";
 import {
   INVINCIBLE_AGENT_ID,
   INVINCIBLE_AGENT_INTEGRITY,
@@ -617,7 +618,22 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
           return yield* catalog.inspect(settings());
         }).pipe(Effect.provide(catalogLayer(environment)));
-      expect(yield* inspect(toolchain.environment)).toMatchObject({ status: "unprepared" });
+      const inspection = yield* inspect(toolchain.environment);
+      expect(inspection).toMatchObject({ status: "unprepared" });
+      // Clients leave out the account, and the Install button with it, of an agent they can't sign in.
+      expect(
+        overTheWire(
+          buildCheckedAcpRegistrySnapshot({
+            instanceId: ProviderInstanceId.make("acpRegistry_invincible_agent"),
+            displayName: "Invincible-Agent",
+            accentColor: undefined,
+            continuationKey: "acpRegistry",
+            settings: settings(),
+            checkedAt: "2026-12-29T00:00:00.000Z",
+            inspection,
+          }),
+        ),
+      ).toMatchObject({ installed: false, setup: { canInstall: true, canAuthenticate: true } });
       expect(yield* inspect({ ...toolchain.environment, PATH: toolchain.nodeOnly })).toMatchObject({
         status: "missing_runner",
         agentId: INVINCIBLE_AGENT_ID,

@@ -2,6 +2,7 @@ import type { ProviderAuthState } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { type M, mSource, type Msg, msg } from "gt-i18n";
 
+import { awaitsAgentInstall } from "./invincibleAgent.ts";
 import { getProviderClient } from "./providerClients.ts";
 import {
   isProviderCheckPending,
@@ -91,6 +92,9 @@ export function providerAccountStatus(
   const { name, program } = providerNames(provider);
   if (isProviderSignedIn(provider, auth)) return resolve(msg("Signed in."));
   if (!provider.enabled) return resolve(msg`Turn on ${{ provider: name }} to sign in.`);
+  if (!checking && awaitsAgentInstall(provider)) {
+    return resolve(msg`Install ${{ provider: program }} to sign in.`);
+  }
   if (checking || isProviderCheckPending(provider)) {
     return resolve(msg`Checking ${{ provider: name }}…`);
   }

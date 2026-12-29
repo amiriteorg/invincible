@@ -360,12 +360,14 @@ function baseSnapshot(
       canInstall: input.canInstall ?? false,
       ...(input.documentationUrl ? { documentationUrl: input.documentationUrl } : {}),
       canAuthenticate:
-        input.installed &&
-        (input.probe
-          ? input.probe.probe.authMethods.length > 0
-          : input.settings.source === "local"
-            ? (input.probeError?.authMethods?.length ?? 0) > 0
-            : input.settings.agentId.length > 0),
+        // Fork: one that waits for its Install is signed in here once it is installed.
+        input.canInstall === true ||
+        (input.installed &&
+          (input.probe
+            ? input.probe.probe.authMethods.length > 0
+            : input.settings.source === "local"
+              ? (input.probeError?.authMethods?.length ?? 0) > 0
+              : input.settings.agentId.length > 0)),
     },
     ...(input.message ? { message: input.message } : {}),
     models: withAudioInput(

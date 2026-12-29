@@ -2,9 +2,11 @@ import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { type M, mSource, msg, type Msg } from "gt-i18n";
 
+import { awaitsAgentInstall } from "./invincibleAgent.ts";
 import { providerClients } from "./providerClients.ts";
 import { readCodexSetupMode } from "./providerInstanceSettings.ts";
 import { readProviderConfigString } from "./providerSettingsForm.ts";
+import { providerNames } from "./providerSignIn.ts";
 import { isProviderCheckPending } from "./state/providerInstanceDisplay.ts";
 
 export const isProviderInstallActive = (
@@ -106,7 +108,7 @@ export function providerInstallStep(
   resolve: M = mSource,
 ): ProviderInstallStep | null {
   if (!providerNeedsInstall(provider)) return null;
-  const name = providerClients.get(provider.driver)?.label ?? String(provider.driver);
+  const name = providerNames(provider).program;
   const progress = providerInstallProgress(installation, name, format);
   if (installation !== null && progress !== null) {
     return {
@@ -121,7 +123,7 @@ export function providerInstallStep(
   if (
     installation === null ||
     (installation.phase === "succeeded" && provider.checkedAt === checkedDuringInstall) ||
-    isProviderCheckPending(provider)
+    (isProviderCheckPending(provider) && !awaitsAgentInstall(provider))
   ) {
     return { kind: "checking", status: resolve(msg`Checking ${{ name }}.`) };
   }
@@ -178,7 +180,7 @@ export function providerRuntimeState(
 ): ProviderRuntimeState {
   const progress = providerInstallProgress(installation, name, format);
   const installed = provider.installed || (!customBinary && installation?.installedVersion != null);
-  const checking = !installed && isProviderCheckPending(provider);
+  const checking = !installed && isProviderCheckPending(provider) && !awaitsAgentInstall(provider);
   const active = isProviderInstallActive(installation);
   const isUpdate =
     installation?.installedVersion != null &&
