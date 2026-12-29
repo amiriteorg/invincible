@@ -1,7 +1,8 @@
 // The wording (fork/rebrand.ts) on files that are run as they are, not bundled, in a copy that is built: the desktop
 // app's packaging script (scripts/build-desktop-artifact.ts) names its id, product, schemes, homepage and the texts macOS
-// asks with; its afterPack for the Mac becomes the fork's (fork/mac/after-pack.cjs). Upstream's files stay upstream's in the
-// repository, so they merge. A git checkout is refused: this rewrites files. usage: node fork/reword.mjs <file>...
+// asks with; its afterPack for the Mac becomes the fork's (fork/mac/after-pack.cjs), and its Windows app gets the fork's
+// name and workflows. Upstream's files stay upstream's in the repository, so they merge. A git checkout is refused: this
+// rewrites files. usage: node fork/reword.mjs <file>...
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -15,6 +16,27 @@ export const EDITS = [
     file: "scripts/build-desktop-artifact.ts",
     from: '"scripts/macos-after-pack.ts"',
     to: '"fork/mac/after-pack.cjs"',
+  },
+  // Windows shows the app by its shortcut's name (fork/ids.ts DISPLAY_NAME); the program and its folder stay as they are.
+  {
+    file: "scripts/build-desktop-artifact.ts",
+    from: "buildConfig.nsis = {\n",
+    to: 'buildConfig.nsis = { shortcutName: "Invincible Wrangler", uninstallDisplayName: "Invincible Wrangler ${version}",\n',
+  },
+  // In the server's archive, as the installer may hold 80 loose files and the workflows alone are over 40.
+  {
+    file: "scripts/build-desktop-artifact.ts",
+    from: 'yield* fs.copy(input.serverDistDir, path.join(serverStageDir, "apps/server/dist"));\n',
+    to: `yield* fs.copy(input.serverDistDir, path.join(serverStageDir, "apps/server", "dist"));
+  yield* Effect.promise(async () =>
+    (await import("../fork/bundled-workflows.cjs")).default(path.join(serverStageDir, "fork/workflows")),
+  );\n`,
+  },
+  // Upstream builds its Windows app on Linux, which can't make the compile cache. Made on Windows it is 240 more loose files.
+  {
+    file: "scripts/build-desktop-artifact.ts",
+    from: 'afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),\n',
+    to: "afterPack: undefined,\n",
   },
 ];
 
@@ -48,7 +70,8 @@ if (import.meta.main) {
   const made = files.map((file) => {
     const at = NodePath.resolve(ROOT, file);
     const before = NodeFS.readFileSync(at, "utf8");
-    return { file, at, before, after: reworded(before, NodePath.relative(ROOT, at)) };
+    const name = NodePath.relative(ROOT, at).split(NodePath.sep).join("/");
+    return { file, at, before, after: reworded(before, name) };
   });
   for (const { file, at, before, after } of made) {
     NodeFS.writeFileSync(at, after);
