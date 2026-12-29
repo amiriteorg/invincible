@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
   BOT_SENDS,
+  botHeldBack,
   botsOverviewUnsupported,
   botsToGive,
   botTitle,
@@ -59,7 +60,7 @@ export function GiveToBotSheet({ route }: StaticScreenProps<GiveToBotParams>) {
         ? ({ state: "outdated" } as const)
         : null;
   const bots = toGive?.state === "ready" ? toGive.bots : [];
-  const free = bots.filter(({ dayReached }) => !dayReached);
+  const free = bots.filter((candidate) => botHeldBack(candidate) === null);
   const bot = free.find(({ name }) => name === chosen) ?? free[0];
 
   const submit = async () => {
@@ -172,28 +173,31 @@ export function GiveToBotSheet({ route }: StaticScreenProps<GiveToBotParams>) {
               </Text>
             )}
             <ListSection>
-              {bots.map(({ name, about, deliver, dayReached }, index) => (
-                <ListChoiceRow
-                  key={name}
-                  label={botTitle(name)}
-                  leading={<BotAvatar name={name} size={28} />}
-                  description={
-                    dayReached
-                      ? "Today's cap is reached"
-                      : [deliver === undefined ? null : BOT_SENDS[deliver], about]
-                          .filter((line) => line !== null && line !== "")
-                          .join("\n")
-                  }
-                  selected={name === bot?.name}
-                  separated={index > 0}
-                  disabled={dayReached}
-                  onPress={() => {
-                    if (name === bot?.name) return;
-                    setChosen(name);
-                    setPress(uuidv4());
-                  }}
-                />
-              ))}
+              {bots.map(({ name, about, deliver, paused, dayReached }, index) => {
+                const heldBack = botHeldBack({ paused, dayReached });
+                return (
+                  <ListChoiceRow
+                    key={name}
+                    label={botTitle(name)}
+                    leading={<BotAvatar name={name} size={28} />}
+                    description={
+                      heldBack !== null
+                        ? heldBack
+                        : [deliver === undefined ? null : BOT_SENDS[deliver], about]
+                            .filter((line) => line !== null && line !== "")
+                            .join("\n")
+                    }
+                    selected={name === bot?.name}
+                    separated={index > 0}
+                    disabled={heldBack !== null}
+                    onPress={() => {
+                      if (name === bot?.name) return;
+                      setChosen(name);
+                      setPress(uuidv4());
+                    }}
+                  />
+                );
+              })}
             </ListSection>
             <View className="gap-1">
               <Text className="font-t3-medium text-sm text-foreground">Anything to add?</Text>

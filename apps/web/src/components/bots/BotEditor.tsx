@@ -8,7 +8,7 @@ import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/s
 import { BotFormDialog } from "./BotFormDialog";
 import { DeleteBotDialog } from "./DeleteBotDialog";
 
-/** The form for one of the owner's own bots, over whichever page asks for it. */
+/** The form for one bot, over whichever page asks for it. */
 export function BotEditor({
   environmentId,
   project,
@@ -16,6 +16,7 @@ export function BotEditor({
   starter,
   onClose,
   onSaved,
+  onDeleted = onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly project: string;
@@ -24,6 +25,8 @@ export function BotEditor({
   readonly starter?: BotStarter | undefined;
   readonly onClose: () => void;
   readonly onSaved: (name: string) => void;
+  /** Where to go once it is deleted: closing the form will do, but not on the bot's own page. */
+  readonly onDeleted?: (() => void) | undefined;
 }) {
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   const list = useEnvironmentQuery(
@@ -47,7 +50,7 @@ export function BotEditor({
         onClose={() => setDeleting(false)}
         onDeleted={() => {
           list.refresh();
-          onClose();
+          onDeleted();
         }}
       />
     );
@@ -57,7 +60,7 @@ export function BotEditor({
       key={opened?.revision ?? "new"}
       environmentId={environmentId}
       project={project}
-      personal
+      personal={list.data.personal === true}
       providers={providers}
       ceilingInstanceIds={list.data.ceilingInstanceIds}
       existing={opened?.record ?? null}

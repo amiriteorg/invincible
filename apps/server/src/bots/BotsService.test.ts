@@ -42,11 +42,12 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as RpcTest from "effect/rpc/RpcTest";
 
-import { dayOf, projectTag } from "../../../../fork/workflows/lib/bot.mjs";
+import { dayOf, projectBotTag, projectTag } from "../../../../fork/workflows/lib/bot.mjs";
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
 import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -109,8 +110,11 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   readonly activeRuns?: ReadonlyArray<{
     readonly runId: string;
     readonly title: string;
-    readonly status: "running" | "waiting" | "paused";
+    readonly status: "running" | "waiting" | "paused" | "completed" | "cancelled";
     readonly tags: ReadonlyArray<string>;
+    readonly detail?: string;
+    readonly result?: Schema.Json;
+    readonly endedAt?: string;
   }>;
 }) {
   const dir = yield* Effect.acquireRelease(
@@ -219,14 +223,15 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
               (filter?.status === undefined || run.status === filter.status) &&
               (filter?.tag === undefined || run.tags.includes(filter.tag)),
           )
+          .slice(0, filter?.limit)
           .map((run) => ({
             runId: run.runId,
             workflow: "bot",
             version: 3,
             title: run.title,
             status: run.status,
-            detail: null,
-            result: null,
+            detail: run.detail ?? null,
+            result: run.result ?? null,
             pauses: 0,
             retired: false,
             resumesAt: null,
@@ -235,7 +240,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
             tags: run.tags,
             startedAt: "2026-12-09T10:00:00.000Z",
             updatedAt: "2026-12-09T10:01:00.000Z",
-            endedAt: null,
+            endedAt: run.endedAt ?? null,
           })),
       ),
   });
@@ -2134,6 +2139,153 @@ describe("BotsService", () => {
         const error = yield* Effect.flip(bots.give({ ...issue, name: "helper" }));
         assert.equal(error.message, Workflows.OFF);
       }).pipe(Effect.provide(off.fullLayer));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "a bot's history is its own newest tasks by what they came to, and a month's cost",
+    () =>
+      Effect.gen(function* () {
+        const endedAt = "2026-12-09T10:05:00.000Z";
+        const tags = ["bot", "bot:helper", projectBotTag(PROJECT_A, "helper")];
+        const done = (runId: string, result: Schema.Json) =>
+          ({ runId, title: "@helper: go", status: "completed", tags, endedAt, result }) as const;
+        const { fullLayer } = yield* setup({
+          activeRuns: [
+            { runId: "now", title: "@helper: go", status: "running", tags },
+            done("answered", {
+              status: "answered",
+              answer: `## Setup\n\n- **Node 26** is \`right\`. ${"More. ".repeat(80)}`,
+              reason: "",
+              pr: "https://forge.invalid/acme/web/pull/9",
+              cost: { pricedUsd: 0.12, unpriced: false },
+              memory: { added: 1, forgotten: 0 },
+            }),
+            done("held", { status: "stopped", answer: null, reason: "it is paused", cost: null }),
+            {
+              runId: "cancelled",
+              title: "@helper: go",
+              status: "cancelled",
+              tags,
+              endedAt,
+              detail: "Stopped from the room",
+            },
+            { ...done("elsewhere", {}), tags: ["bot:helper", projectBotTag(PROJECT_B, "helper")] },
+          ],
+        });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+          yield* bots.set(helper(PROJECT_A, "Keep the docs right."));
+          const today = DateTime.toEpochMillis(yield* DateTime.now);
+          const spend = (daysAgo: number, pricedUsd: number, unpriced: boolean) => sql`
+          INSERT INTO workflow_store (key, value_json, updated_at)
+          VALUES (
+            ${`bots/helper/spent/${dayOf(today - daysAgo * 86_400_000)}`},
+            ${JSON.stringify({ pricedUsd, unpriced, runs: ["a", "b"] })},
+            ${"2026-12-09T10:00:00.000Z"}
+          )
+        `;
+          yield* spend(0, 0.25, false);
+          yield* spend(29, 1, true);
+          yield* spend(30, 40, false);
+
+          const { tasks, more, month } = yield* bots.history({
+            project: PROJECT_A,
+            name: "helper",
+          });
+          assert.deepEqual(
+            tasks.map(({ runId }) => runId),
+            ["now", "answered", "held", "cancelled"],
+          );
+          const { answer, ...rest } = tasks[1]!.result as Record<string, Schema.Json>;
+          assert.match(String(answer), /^Setup Node 26 is right\. More\. .*…$/u);
+          assert.isAtMost(String(answer).length, 240);
+          assert.deepEqual(rest, {
+            status: "answered",
+            reason: "",
+            pr: "https://forge.invalid/acme/web/pull/9",
+            cost: { pricedUsd: 0.12, unpriced: false },
+          });
+          assert.equal(tasks[3]!.detail, "Stopped from the room");
+          assert.equal(more, false);
+          assert.deepEqual(month, { pricedUsd: 1.25, unpriced: true, tasks: 4 });
+
+          const refused = yield* Effect.flip(bots.history({ project: PROJECT_B, name: "helper" }));
+          assert.equal(refused.message, "This project has no bot @helper.");
+        }).pipe(Effect.provide(fullLayer));
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("a paused bot stays paused through an edit, takes nothing given, and is resumed", () =>
+    Effect.gen(function* () {
+      const { fullLayer, startedWorkflows } = yield* setup();
+      yield* Effect.gen(function* () {
+        const bots = yield* BotsService.BotsService;
+        yield* bots.set(helper(PROJECT_A, "Keep the docs right."));
+        const here = { project: PROJECT_A, name: "helper" };
+        const listed = Effect.map(bots.list({ project: PROJECT_A }), (list) => ({
+          pauses: list.pauses,
+          pausedAt: list.bots[0]?.pausedAt,
+        }));
+        const shown = Effect.map(bots.overview, ({ projects }) => projects[0]?.bots[0]?.paused);
+        assert.deepEqual(yield* listed, { pauses: true, pausedAt: undefined });
+
+        assert.deepEqual(yield* bots.pause({ ...here, paused: true }), { paused: true });
+        const { pausedAt } = yield* listed;
+        assert.isString(pausedAt);
+        yield* TestClock.adjust("1 hour");
+        yield* bots.pause({ ...here, paused: true });
+        yield* bots.set(helper(PROJECT_A, "Keep the docs right, and short."));
+        assert.deepEqual(yield* listed, { pauses: true, pausedAt }, "since when it was first");
+        assert.equal(yield* shown, true);
+
+        const given = {
+          name: "helper",
+          projectId: ProjectId.make("proj-a"),
+          item: {
+            kind: "issue" as const,
+            name: "acme/web#12",
+            url: "https://forge.invalid/acme/web/issues/12",
+            title: "Setup is out of date",
+            author: null,
+            body: "",
+          },
+          subject: issueReference({
+            projectId: ProjectId.make("proj-a"),
+            tracker: IssueTrackerKind.make("github"),
+            scope: "acme/web",
+            key: "12",
+          }),
+        };
+        assert.equal(
+          (yield* Effect.flip(bots.give(given))).message,
+          "@helper is paused: resume it first.",
+        );
+        assert.lengthOf(startedWorkflows, 0);
+        for (const elsewhere of [
+          { project: PROJECT_B, name: "helper" },
+          { project: PROJECT_A, name: "nobody" },
+        ]) {
+          const refused = yield* Effect.flip(bots.pause({ ...elsewhere, paused: false }));
+          assert.equal(refused.message, `This project has no bot @${elsewhere.name}.`);
+        }
+
+        yield* bots.pause({ ...here, paused: false });
+        assert.deepEqual(yield* listed, { pauses: true, pausedAt: undefined });
+        assert.equal(yield* shown, undefined);
+        const once = { ...given, idempotencyKey: "press-1" };
+        const { runId } = yield* bots.give(once);
+        yield* bots.pause({ ...here, paused: true });
+        assert.equal((yield* bots.give(once)).runId, runId, "asked again, it is the same task");
+        yield* Effect.flip(bots.give({ ...given, idempotencyKey: "press-2" }));
+        assert.lengthOf(startedWorkflows, 1);
+
+        // One made again under the name isn't born paused.
+        yield* bots.delete(here);
+        yield* bots.set(helper(PROJECT_A, "Another one."));
+        assert.deepEqual(yield* listed, { pauses: true, pausedAt: undefined });
+      }).pipe(Effect.provide(fullLayer));
     }).pipe(Effect.scoped),
   );
 

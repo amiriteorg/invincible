@@ -1874,8 +1874,22 @@ export function createServerEnvironmentAtoms<R, E>(
         const snapshot = liveWorkflowSnapshot(environmentId);
         return Atom.make((get) => {
           const live = snapshot(get);
-          return live === undefined ? undefined : botsListRefreshSignature(live);
+          return `${get(botChangesAtom(environmentId))}:${live === undefined ? "" : botsListRefreshSignature(live)}`;
         });
+      },
+    }),
+    // Fork: one bot's past tasks, for its page, read again as one of them starts, moves on or ends.
+    botHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:history",
+      tag: WS_METHODS.botsHistory,
+      refreshTrigger: ({ environmentId, input }) => {
+        const snapshot = liveWorkflowSnapshot(environmentId);
+        return Atom.make((get) =>
+          snapshot(get)
+            ?.runs.filter((run) => run.tags?.includes(`bot:${input.name}`))
+            .map(({ runId, status, updatedAt }) => `${runId}:${status}:${updatedAt}`)
+            .join("|"),
+        );
       },
     }),
     // Fork: every bot on the server, for the Bots side's sidebar and the phone's Bots tab.
@@ -2418,6 +2432,15 @@ export function createServerEnvironmentAtoms<R, E>(
     sendBotMessage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:send",
       tag: WS_METHODS.botsSend,
+    }),
+    pauseBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:pause",
+      tag: WS_METHODS.botsPause,
+      onSuccess: noteBotChange,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
+      },
     }),
     giveToBot: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:give",

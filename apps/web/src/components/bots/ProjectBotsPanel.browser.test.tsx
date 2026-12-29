@@ -175,6 +175,10 @@ vi.mock(import("../../state/server"), async (original) => {
         __botCmd: "deleteBot",
         permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
       } as never,
+      pauseBot: {
+        __botCmd: "pauseBot",
+        permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
+      } as never,
       openBotRoom: {
         __botCmd: "openBotRoom",
         permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),

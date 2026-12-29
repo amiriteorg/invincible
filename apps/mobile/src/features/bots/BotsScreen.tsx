@@ -14,14 +14,20 @@ import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useEffect, useRef, useState } from "react";
-import { Keyboard, View, type ScrollViewInstance, type ViewInstance } from "react-native";
+import {
+  Keyboard,
+  Pressable,
+  View,
+  type ScrollViewInstance,
+  type ViewInstance,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
 import { ComposerEditor } from "../../components/ComposerEditor";
 import { useComposerTextStyle } from "../../components/ComposerSurface";
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
-import type { AppSymbolName } from "../../components/ui/AppSymbol";
+import { type AppSymbolName, SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -79,6 +85,10 @@ function BotRow(props: {
   readonly readOnly: boolean;
   readonly canStop: boolean;
   readonly stopping: boolean;
+  /** Null where this server can't pause it. */
+  readonly onPause: ((paused: boolean) => void) | null;
+  /** Opens its own page. */
+  readonly onOpen: () => void;
   readonly onEdit: () => void;
   readonly onStop: () => void;
 }) {
@@ -89,12 +99,26 @@ function BotRow(props: {
       ? null
       : `${record.budget.taskUsd === "none" ? "No per-task cap" : `Task ${formatBotUsd(record.budget.taskUsd)}`} · ${botSpendSummary(bot.spentToday, record.budget.dayUsd)}`;
   const running = bot.activeRuns.length;
+  const paused = bot.pausedAt !== undefined;
+  const { onPause } = props;
   return (
     <View className="gap-1 border-b border-separator px-4 py-3" accessible={false}>
-      <Text
-        className="font-t3-medium text-base text-foreground"
-        accessibilityRole="header"
-      >{`@${bot.name}`}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`About @${bot.name}`}
+        hitSlop={8}
+        className="flex-row items-center gap-1 self-start active:opacity-60"
+        onPress={props.onOpen}
+      >
+        <Text className="font-t3-medium text-base text-foreground">{`@${bot.name}`}</Text>
+        <SymbolView
+          name="chevron.right"
+          size={14}
+          tintColorClassName="accent-chevron"
+          type="monochrome"
+          weight="semibold"
+        />
+      </Pressable>
       {record === null ? (
         <Text className="text-sm text-danger-foreground">{bot.problems.join(" ")}</Text>
       ) : (
@@ -103,6 +127,9 @@ function BotRow(props: {
           {caps === null ? null : <Text className="text-sm text-foreground-muted">{caps}</Text>}
         </>
       )}
+      {paused ? (
+        <Text className="text-sm text-foreground">Paused. It takes no new task.</Text>
+      ) : null}
       {bot.dayReached === null ? null : (
         <Text className="text-sm text-danger-foreground">Today's cap is reached.</Text>
       )}
@@ -122,6 +149,15 @@ function BotRow(props: {
           disabled={props.readOnly}
           onPress={props.onEdit}
         />
+        {onPause === null || record === null ? null : (
+          <Button
+            tone="secondary"
+            label={paused ? "Resume" : "Pause"}
+            accessibilityLabel={`${paused ? "Resume" : "Pause"} @${bot.name}`}
+            disabled={props.readOnly}
+            onPress={() => onPause(!paused)}
+          />
+        )}
         {running === 0 ? null : (
           <Button
             tone="danger"
@@ -144,7 +180,8 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
   return <BotsProjectScreen environmentId={route.params.environmentId} project={project} />;
 }
 
-function BotsWithoutProject() {
+/** Where a link to a project's bots, or to one of them, doesn't say which project. */
+export function BotsWithoutProject() {
   const navigation = useNavigation();
   return (
     <View className="flex-1 bg-screen">
@@ -182,6 +219,7 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
   const environment = useEnvironmentPresentation(environmentId).presentation;
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom, { reportFailure: false });
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, { reportFailure: false });
+  const pauseBot = useAtomCommand(serverEnvironment.pauseBot, { reportFailure: false });
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const [opening, setOpening] = useState(false);
   const [enablingWorkflows, setEnablingWorkflows] = useState(false);
@@ -308,6 +346,13 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
     }
     if (outcome.sent) query.refresh();
   };
+
+  const pause = (name: string, paused: boolean) =>
+    void pauseBot({ environmentId, input: { project, name, paused } }).then((result) => {
+      if (AsyncResult.isFailure(result)) {
+        Dialog.alert(paused ? "Could not pause it" : "Could not resume it", failureText(result));
+      }
+    });
 
   // One post per press: a second tap while the stop is in flight does nothing.
   const stop = (botName: string | null) => {
@@ -514,6 +559,12 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                   readOnly={state.readOnly || state.offline}
                   canStop={state.canSend}
                   stopping={stopping.has(bot.name)}
+                  onPause={list.pauses === true ? (paused) => pause(bot.name, paused) : null}
+                  onOpen={() =>
+                    navigation.dispatch(
+                      StackActions.push("Bot", { environmentId, project, name: bot.name }),
+                    )
+                  }
                   onEdit={() => editBot(bot.name)}
                   onStop={() => stop(bot.name)}
                 />

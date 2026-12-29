@@ -10,10 +10,14 @@ import {
   type BotRoom,
   type BotsDeleteInput,
   type BotsDeleteResult,
+  type BotsHistoryInput,
+  type BotsHistoryResult,
   type BotsGiveInput,
   type BotsGiveResult,
   type BotsListInput,
   type BotsListResult,
+  type BotsPauseInput,
+  type BotsPauseResult,
   type BotsMemoryDeleteAllInput,
   type BotsMemoryDeleteAllResult,
   type BotsMemoryDeleteInput,
@@ -62,6 +66,7 @@ import {
   dayOf,
   dayReached,
   parseStop,
+  projectBotTag,
   projectTag,
   pushReportKey,
   readBot,
@@ -79,6 +84,7 @@ import {
   parseBotChat,
   parseBotHome,
 } from "./botChat.ts";
+import { listedTask } from "./botHistory.ts";
 import { BOT_ROOM_THREAD_PREFIX } from "./keeperlessRoomGuard.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -90,7 +96,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
 import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import type { ReadBotItem } from "../fork/botItems.ts";
-import { botLabelKey, labelProblemOf } from "../fork/botLabels.ts";
+import { botLabelKey, botPausedKey, labelProblemOf } from "../fork/botLabels.ts";
 import * as BotMemory from "../fork/botMemory.ts";
 import { onlyMcpServers } from "../fork/botTools.ts";
 
@@ -237,6 +243,12 @@ const modelSelectionOf = (agent: BotAgent): ModelSelection => ({
       }),
 });
 
+const pausedAtOf = (stored: unknown): Pick<BotListItem, "pausedAt"> =>
+  isRecord(stored) && typeof stored.at === "string" ? { pausedAt: stored.at } : {};
+
+/** How many of a bot's tasks its page lists. */
+const HISTORY_TASKS = 50;
+
 const ABOUT_CHARS = 140;
 /** The first sentence of a bot's instructions, cut where a list has no more room. */
 function aboutOf(instructions: string): string {
@@ -254,8 +266,14 @@ export class BotsService extends Context.Service<
   BotsService,
   {
     readonly list: (input: BotsListInput) => Effect.Effect<BotsListResult, BotsRequestError>;
+    /** A bot's newest tasks by what they came to, and what the last 30 days cost. */
+    readonly history: (
+      input: BotsHistoryInput,
+    ) => Effect.Effect<BotsHistoryResult, BotsRequestError>;
     readonly set: (input: BotsSetInput) => Effect.Effect<BotsSetResult, BotsRequestError>;
     readonly delete: (input: BotsDeleteInput) => Effect.Effect<BotsDeleteResult, BotsRequestError>;
+    /** Pauses a project's bot, or resumes it: a paused one takes no new task (fork/workflows/BOTS.md, "Pausing one"). */
+    readonly pause: (input: BotsPauseInput) => Effect.Effect<BotsPauseResult, BotsRequestError>;
     readonly openRoom: (
       input: BotsOpenRoomInput,
     ) => Effect.Effect<BotsOpenRoomResult, BotsRequestError>;
@@ -360,7 +378,7 @@ const make = Effect.gen(function* () {
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation' OR key LIKE 'bots/%/label')`,
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation' OR key LIKE 'bots/%/label' OR key LIKE 'bots/%/paused')`,
       ])}
       ORDER BY key
     `.pipe(Effect.orDie);
@@ -692,9 +710,11 @@ const make = Effect.gen(function* () {
         activeRuns: activeByBot.get(name) ?? [],
         revision,
         ...(labelProblem === null ? {} : { labelProblem }),
+        ...pausedAtOf(stored.get(botPausedKey(name))),
       };
     });
 
+    const personal = yield* isPersonal(canonicalProject);
     return {
       project: canonicalProject,
       projectTag: tag,
@@ -705,7 +725,9 @@ const make = Effect.gen(function* () {
       roomClaimedBy: claimedBy,
       day,
       ceilingInstanceIds,
-      personal: yield* isPersonal(canonicalProject),
+      personal,
+      // The owner's own bots have no tasks to hold back: they work in their chat alone.
+      pauses: !personal,
       bots,
     };
   });
@@ -805,6 +827,7 @@ const make = Effect.gen(function* () {
           yield* kvDelete(botChatKey(input.name));
           yield* kvDelete(pushReportKey(input.name));
           yield* kvDelete(botLabelKey(input.name));
+          yield* kvDelete(botPausedKey(input.name));
           return { deleted: true, conflict: null as string | null };
         }),
       );
@@ -828,6 +851,70 @@ const make = Effect.gen(function* () {
       return { deleted: outcome.deleted };
     },
   );
+
+  const history: BotsService["Service"]["history"] = Effect.fn("BotsService.history")(
+    function* (input) {
+      const project = yield* resolveRegisteredProject(input.project);
+      const { bot } = readBot(input.name, parseJson((yield* kvGet(botKey(input.name))) ?? "null"));
+      if (
+        bot === null ||
+        normalizeProjectPathForComparison(bot.project) !==
+          normalizeProjectPathForComparison(project.workspaceRoot)
+      ) {
+        return yield* new BotsRequestError({ message: `This project has no bot @${input.name}.` });
+      }
+      const runs = yield* workflows
+        .list({ tag: projectBotTag(project.workspaceRoot, input.name), limit: HISTORY_TASKS + 1 })
+        .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.message })));
+      const since = dayOf(DateTime.toEpochMillis(yield* DateTime.now) - 29 * 86_400_000);
+      const spentKey = `${botKey(input.name)}/spent/`;
+      const spent = yield* sql<{ readonly value_json: string }>`
+        SELECT value_json FROM workflow_store
+        WHERE key >= ${`${spentKey}${since}`} AND key < ${prefixUpperBound(spentKey) ?? spentKey}
+      `.pipe(Effect.orDie);
+      const days = spent.flatMap((row) => parseSpentDay(parseJson(row.value_json)) ?? []);
+      return {
+        tasks: runs.slice(0, HISTORY_TASKS).map(listedTask),
+        more: runs.length > HISTORY_TASKS,
+        month: {
+          pricedUsd: days.reduce((sum, day) => sum + day.pricedUsd, 0),
+          unpriced: days.some((day) => day.unpriced),
+          tasks: days.reduce((sum, day) => sum + day.runs.length, 0),
+        },
+      };
+    },
+  );
+
+  const pause: BotsService["Service"]["pause"] = Effect.fn("BotsService.pause")(function* (input) {
+    const project = yield* resolveRegisteredProject(input.project);
+    if (yield* isPersonal(project.workspaceRoot)) {
+      return yield* new BotsRequestError({
+        message: "Your own bots work in their chat alone, so there is nothing to pause.",
+      });
+    }
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const found = yield* withStoreTransaction(
+      Effect.gen(function* () {
+        const existing = parseJson((yield* kvGet(botKey(input.name))) ?? "null");
+        if (
+          !isRecord(existing) ||
+          typeof existing.project !== "string" ||
+          normalizeProjectPathForComparison(existing.project) !==
+            normalizeProjectPathForComparison(project.workspaceRoot)
+        ) {
+          return false;
+        }
+        const key = botPausedKey(input.name);
+        if (!input.paused) yield* kvDelete(key);
+        else if ((yield* kvGet(key)) === undefined) yield* kvSet(key, { at });
+        return true;
+      }),
+    );
+    if (!found) {
+      return yield* new BotsRequestError({ message: `This project has no bot @${input.name}.` });
+    }
+    return { paused: input.paused };
+  });
 
   const openRoom: BotsService["Service"]["openRoom"] = Effect.fn("BotsService.openRoom")(
     function* (input) {
@@ -1141,7 +1228,7 @@ const make = Effect.gen(function* () {
         WHERE ${sql.and([
           sql`key >= ${BOTS_PREFIX}`,
           ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-          sql`(key NOT LIKE 'bots/%/%' OR key LIKE 'bots/%/chat' OR key LIKE ${`bots/%/spent/${day}`})`,
+          sql`(key NOT LIKE 'bots/%/%' OR key LIKE 'bots/%/chat' OR key LIKE 'bots/%/paused' OR key LIKE ${`bots/%/spent/${day}`})`,
         ])}
         ORDER BY key`.pipe(Effect.orDie)).map((row) => [row.key, row.value_json]),
     );
@@ -1161,6 +1248,7 @@ const make = Effect.gen(function* () {
           agent: record?.agent ?? null,
           about: record === null ? "" : aboutOf(record.instructions),
           ...(record === null ? {} : { deliver: record.deliver }),
+          ...(stored.has(botPausedKey(name)) ? { paused: true } : {}),
           dayReached:
             record !== null &&
             dayReached(
@@ -1348,6 +1436,16 @@ const make = Effect.gen(function* () {
     ) {
       return yield* new BotsRequestError({ message: `This project has no bot @${name}.` });
     }
+    const idempotencyKey = `give/${name}/${item.url}/${input.idempotencyKey ?? (yield* nextUuid())}`;
+    if ((yield* kvGet(botPausedKey(name))) !== undefined) {
+      // One given before the pause, asked again: its run, as without the pause.
+      const [given] = yield* sql`
+        SELECT 1 FROM workflow_runs WHERE workflow = 'bot' AND idempotency_key = ${idempotencyKey}
+      `.pipe(Effect.orDie);
+      if (given === undefined) {
+        return yield* new BotsRequestError({ message: `@${name} is paused: resume it first.` });
+      }
+    }
     const { runId } = yield* workflows
       .start(
         "bot",
@@ -1360,10 +1458,7 @@ const make = Effect.gen(function* () {
               : `${item.name}: ${note} (${item.url})`,
           item: { ...item, ...(note === undefined ? {} : { note }) },
         },
-        {
-          idempotencyKey: `give/${name}/${item.url}/${input.idempotencyKey ?? (yield* nextUuid())}`,
-          subject: input.subject,
-        },
+        { idempotencyKey, subject: input.subject },
       )
       .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.message })));
     return { runId };
@@ -1393,6 +1488,8 @@ const make = Effect.gen(function* () {
     overview,
     send,
     give,
+    history,
+    pause,
     memoryList: Effect.fn("BotsService.memoryList")(function* (input) {
       return yield* inMemory(
         Effect.gen(function* () {
@@ -1434,6 +1531,8 @@ export const disabled = BotsService.of({
   overview: refuseUnavailable(),
   send: refuseUnavailable,
   give: refuseUnavailable,
+  history: refuseUnavailable,
+  pause: refuseUnavailable,
   memoryList: refuseUnavailable,
   memoryUpdate: refuseUnavailable,
   memoryDelete: refuseUnavailable,

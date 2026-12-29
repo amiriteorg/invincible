@@ -614,6 +614,64 @@ describe("bot follow-up budget gate", () => {
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
+  it.live("a paused bot starts no work, however it is asked, and works once resumed", () =>
+    Effect.gen(function* () {
+      const { project, agentCalls, threadPosts, setWorkHandler, runtime } = yield* setup(new Map());
+      setWorkHandler(() => ({
+        answer: "Done.",
+        remember: [],
+        forget: [],
+        question: null,
+        handoff: null,
+      }));
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.storeSet("bots/docs", {
+          project,
+          agent: { instanceId: "claudeAgent", model: "claude-haiku-4-5", ceiling: true },
+          instructions: "Keep docs accurate.",
+          budget: { taskUsd: 1, dayUsd: 50 },
+        });
+        yield* workflows.storeSet("bots/docs/paused", { at: "2026-12-29T08:00:00.000Z" });
+        yield* workflows.storeSet(`rooms/${project}`, { threadId: "room-docs", keeper: false });
+        const ended = <A>(workflow: string, input: object, idempotencyKey: string) =>
+          Effect.gen(function* () {
+            const { runId } = yield* workflows.start(workflow, input, { idempotencyKey });
+            return (yield* workflows.waitFor(runId, (run) => run.endedAt !== null)).result as A;
+          });
+        type Room = { readonly started: ReadonlyArray<unknown> };
+        type Task = { readonly status: string; readonly reason: string };
+
+        assert.deepEqual(
+          (yield* ended<Room>("room", { project, text: "@docs go" }, "r1")).started,
+          [],
+        );
+        assert.include(threadPosts[0]!.text, "@docs is paused and didn't take this");
+        // Started before the pause was seen, or by hand.
+        const task = yield* ended<Task>("bot", { name: "docs", project, text: "go" }, "b1");
+        assert.equal(task.status, "stopped");
+        assert.equal(task.reason, "it is paused: resume it, then send this again");
+        assert.lengthOf(agentCalls, 0);
+        // Its label's look saw no pause and won't look at the item again, so this goes on.
+        const item = {
+          kind: "issue",
+          name: "acme/web#12",
+          url: "https://forge.invalid/acme/web/issues/12",
+          label: "docs-bot",
+          title: "Setup is out of date",
+          author: null,
+          body: "",
+        };
+        const labelled = { name: "docs", project, text: "acme/web#12", item };
+        assert.equal((yield* ended<Task>("bot", labelled, "l1")).status, "answered");
+
+        yield* workflows.storeDelete("bots/docs/paused");
+        const again = yield* ended<Task>("bot", { name: "docs", project, text: "go" }, "b2");
+        assert.equal(again.status, "answered");
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it.live(
     "refuses CLI-written bot records and room-open calls whose resolved provider driver violates agent rules",
     () =>

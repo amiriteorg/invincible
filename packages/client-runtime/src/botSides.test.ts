@@ -92,6 +92,10 @@ describe("the bots' side", () => {
     const readyMade = { ...quiet, name: "assistant", about: "You are the owner's assistant." };
     expect(botStanding(readyMade, null).text).toBe(botStarter("assistant")?.blurb);
     expect(botStanding({ ...quiet, dayReached: true }, null).tone).toBe("stopped");
+    // Paused is the owner's doing and outlasts a cap, but a task under way goes on.
+    const held = { ...quiet, paused: true, dayReached: true };
+    expect(botStanding(held, null)).toEqual({ tone: "quiet", text: "Paused" });
+    expect(botStanding({ ...held, activeRuns: [run("r1")] }, null).text).toBe("Working");
     expect(botStanding({ ...quiet, agent: null }, null).text).toBe("Needs fixing");
     expect(botStanding({ ...quiet, activeRuns: [run("r1"), run("r2")] }, null).text).toBe(
       "Working on 2 tasks",

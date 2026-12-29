@@ -82,7 +82,10 @@ function aboutBot({ name, about }: Pick<BotSectionItem, "name" | "about">): stri
 
 /** Where a bot stands, from its tasks and its chat: what needs the owner first. */
 export function botStanding(
-  bot: Pick<BotSectionItem, "name" | "asks" | "about" | "agent" | "dayReached" | "activeRuns">,
+  bot: Pick<
+    BotSectionItem,
+    "name" | "asks" | "about" | "agent" | "paused" | "dayReached" | "activeRuns"
+  >,
   chat: ThreadListRowStatusInput | null,
 ): BotStanding {
   if (bot.agent === null) return { tone: "stopped", text: "Needs fixing" };
@@ -104,7 +107,9 @@ export function botStanding(
     return { tone: "stopped", text: "Couldn't answer" };
   }
   if (chat !== null && hasUnseenCompletion(chat)) return { tone: "new", text: "New answer" };
-  if (bot.dayReached) return { tone: "stopped", text: "Today's cap is reached" };
+  const heldBack = botHeldBack(bot);
+  // A cap stopped it; a pause is the owner's own doing, so nothing to alarm them with.
+  if (heldBack !== null) return { tone: bot.paused === true ? "quiet" : "stopped", text: heldBack };
   return { tone: "quiet", text: aboutBot(bot) };
 }
 
@@ -113,6 +118,10 @@ export function botChatPulse(chat: ThreadListRowStatusInput): "needs-you" | "new
   if (CHAT_NEEDS_YOU.has(resolveThreadListStatus(chat))) return "needs-you";
   return hasUnseenCompletion(chat) ? "new" : null;
 }
+
+/** Why a bot takes no new task now, or null when it does. */
+export const botHeldBack = (bot: Pick<BotOverviewItem, "paused" | "dayReached">): string | null =>
+  bot.paused === true ? "Paused" : bot.dayReached ? "Today's cap is reached" : null;
 
 export type BotsToGive =
   | { readonly state: "outdated" | "off" | "none" }

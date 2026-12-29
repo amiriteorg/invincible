@@ -14,7 +14,7 @@ import {
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { BotIcon, ChevronDownIcon, PencilIcon, PlusIcon, UsersIcon } from "lucide-react";
+import { BotIcon, ChevronDownIcon, InfoIcon, PlusIcon, UsersIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -52,16 +52,29 @@ interface BotEntryProps {
   readonly onOpen: () => void;
 }
 
-/** One of the owner's own bots. The whole card opens its chat; its form is behind the pencil. */
-function BotTile({
-  section,
-  bot,
-  opening,
-  onOpen,
-  onEdit,
-}: BotEntryProps & { readonly onEdit: () => void }) {
+/** To a bot's own page, beside the entry that opens its chat. */
+function AboutBot({ section, bot }: Pick<BotEntryProps, "section" | "bot">) {
+  const { environmentId: env, project } = section;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          size="icon-sm"
+          variant="ghost-muted"
+          aria-label={`About ${botTitle(bot.name)}`}
+          render={<Link to="/workflows" search={{ view: "bots", env, project, bot: bot.name }} />}
+        >
+          <InfoIcon />
+        </Button>
+      }
+      label="What it does, and its settings"
+    />
+  );
+}
+
+/** One of the owner's own bots. The whole card opens its chat. */
+function BotTile({ section, bot, opening, onOpen }: BotEntryProps) {
   const { tone, text } = useStanding(section, bot);
-  const title = botTitle(bot.name);
   const dot = BOT_TONE_DOT[tone];
   return (
     <div className="relative">
@@ -74,7 +87,9 @@ function BotTile({
         <BotAvatar name={bot.name} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
-            <span className="truncate font-medium text-foreground text-sm">{title}</span>
+            <span className="truncate font-medium text-foreground text-sm">
+              {botTitle(bot.name)}
+            </span>
             {dot === undefined ? null : (
               <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot)} />
             )}
@@ -85,19 +100,7 @@ function BotTile({
         </span>
       </button>
       <div className="absolute top-2 right-2">
-        <SharedTooltipTrigger
-          render={
-            <Button
-              size="icon-sm"
-              variant="ghost-muted"
-              aria-label={`Edit ${title}`}
-              onClick={onEdit}
-            >
-              <PencilIcon />
-            </Button>
-          }
-          label="Edit"
-        />
+        <AboutBot section={section} bot={bot} />
       </div>
     </div>
   );
@@ -107,23 +110,26 @@ function BotLine({ section, bot, opening, onOpen }: BotEntryProps) {
   const { tone, text } = useStanding(section, bot);
   const dot = BOT_TONE_DOT[tone];
   return (
-    <button
-      type="button"
-      disabled={opening}
-      onClick={onOpen}
-      className="flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left outline-hidden transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-64"
-    >
-      <BotAvatar name={bot.name} size="sm" />
-      <span className="w-32 shrink-0 truncate font-medium text-foreground text-sm">
-        {botTitle(bot.name)}
-      </span>
-      <span className={cn("min-w-0 flex-1 truncate text-xs", BOT_TONE_TEXT[tone])}>
-        {opening ? "Opening its chat…" : text}
-      </span>
-      {dot === undefined ? null : (
-        <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot)} />
-      )}
-    </button>
+    <div className="flex items-center pr-2">
+      <button
+        type="button"
+        disabled={opening}
+        onClick={onOpen}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left outline-hidden transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-64"
+      >
+        <BotAvatar name={bot.name} size="sm" />
+        <span className="w-32 shrink-0 truncate font-medium text-foreground text-sm">
+          {botTitle(bot.name)}
+        </span>
+        <span className={cn("min-w-0 flex-1 truncate text-xs", BOT_TONE_TEXT[tone])}>
+          {opening ? "Opening its chat…" : text}
+        </span>
+        {dot === undefined ? null : (
+          <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot)} />
+        )}
+      </button>
+      <AboutBot section={section} bot={bot} />
+    </div>
   );
 }
 
@@ -174,7 +180,6 @@ export function BotsHome({
   const [editor, setEditor] = useState<{
     readonly environmentId: EnvironmentId;
     readonly project: string;
-    readonly name?: string;
     readonly starter?: BotStarter;
   } | null>(null);
 
@@ -320,13 +325,6 @@ export function BotsHome({
                   bot={bot}
                   opening={chat.opening === `${section.environmentId}:${bot.name}`}
                   onOpen={() => void chat.open({ ...section, ...bot })}
-                  onEdit={() =>
-                    setEditor({
-                      environmentId: section.environmentId,
-                      project: section.project,
-                      name: bot.name,
-                    })
-                  }
                 />
               ))}
             </div>
@@ -453,14 +451,12 @@ export function BotsHome({
       </div>
       {editor === null ? null : (
         <BotEditor
-          key={`${editor.environmentId}:${editor.name ?? editor.starter?.name ?? "new"}`}
+          key={`${editor.environmentId}:${editor.starter?.name ?? "new"}`}
           environmentId={editor.environmentId}
           project={editor.project}
-          name={editor.name}
           starter={editor.starter}
           onClose={() => setEditor(null)}
           onSaved={(name) => {
-            if (editor.name !== undefined) return;
             void chat.open({
               environmentId: editor.environmentId,
               project: editor.project,

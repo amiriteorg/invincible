@@ -32,6 +32,8 @@ const PAGES_AT_MOST = 10;
 const READS_AT_MOST = 5;
 
 export const botLabelKey = (name: string) => `bots/${name}/label`;
+/** There while the owner has the bot paused (fork/workflows/BOTS.md, "Pausing one"): `{ at }`. */
+export const botPausedKey = (name: string) => `bots/${name}/paused`;
 const BOT_KEY = /^bots\/([^/]+)$/u;
 const BOTS_PREFIX = "bots/";
 const BOTS_END = prefixUpperBound(BOTS_PREFIX);
@@ -119,18 +121,21 @@ export const make = Effect.gen(function* () {
     return rows[0]?.value_json;
   });
 
+  /** The bots with a label, but for the paused ones: what is labelled meanwhile waits for them. */
   const labelledBots = Effect.fnUntraced(function* () {
     const rows = yield* sql<{ readonly key: string; readonly value_json: string }>`
       SELECT key, value_json FROM workflow_store
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-        sql`key NOT LIKE 'bots/%/%'`,
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE 'bots/%/paused')`,
       ])}
       ORDER BY key
     `;
+    const keys = new Set(rows.map(({ key }) => key));
     return rows.flatMap((row): ReadonlyArray<Bot> => {
       const name = BOT_KEY.exec(row.key)?.[1];
+      if (name !== undefined && keys.has(botPausedKey(name))) return [];
       const raw = Option.getOrNull(decodeAny(row.value_json));
       const bot = name === undefined ? null : readBot(name, raw).bot;
       return bot === null || bot.label === undefined
@@ -256,6 +261,8 @@ export const make = Effect.gen(function* () {
       ? readIssue(entry.row, bot.label)
       : readPullRequest(entry.row, bot.label);
     if (found === null || found === "stranger") return found;
+    // Paused while its issue was read: not noted, so the look after the pause takes it.
+    if ((yield* read(botPausedKey(bot.name))) !== undefined) return null;
     const { item, subject } = found;
     return yield* workflows.start(
       "bot",

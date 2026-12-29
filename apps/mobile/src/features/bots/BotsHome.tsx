@@ -92,7 +92,7 @@ function BotRow(props: {
   readonly separated: boolean;
   readonly opening: boolean;
   readonly onOpen: () => void;
-  readonly onEdit: () => void;
+  readonly onAbout: () => void;
 }) {
   const { bot, section } = props;
   const chat = useQuietThreadShell(
@@ -129,12 +129,13 @@ function BotRow(props: {
       </Pressable>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Edit ${title}`}
+        accessibilityLabel={`About ${title}`}
+        accessibilityHint="What it does, what it has done, and its settings"
         className="size-12 items-center justify-center active:opacity-60"
-        onPress={props.onEdit}
+        onPress={props.onAbout}
       >
         <SymbolView
-          name="slider.horizontal.3"
+          name="info.circle"
           size={18}
           tintColorClassName="accent-icon-subtle"
           type="monochrome"
@@ -258,9 +259,9 @@ export function BotsHome(props: { readonly header: ReactNode }) {
 
   const manage = (environmentId: EnvironmentId, project: string) =>
     navigation.dispatch(StackActions.push("Bots", { environmentId, project }));
-  const editBot = (section: BotSection, name: string) =>
+  const about = (section: BotSection, name: string) =>
     navigation.dispatch(
-      StackActions.push("BotForm", {
+      StackActions.push("Bot", {
         environmentId: section.environmentId,
         project: section.project,
         name,
@@ -353,7 +354,7 @@ export function BotsHome(props: { readonly header: ReactNode }) {
               separated={index > 0}
               opening={chat.opening === `${section.environmentId}:${bot.name}`}
               onOpen={() => void chat.open({ ...section, ...bot })}
-              onEdit={() => editBot(section, bot.name)}
+              onAbout={() => about(section, bot.name)}
             />
           ))}
         </ListSection>
@@ -443,7 +444,7 @@ export function BotsHome(props: { readonly header: ReactNode }) {
               separated={index > 0}
               opening={chat.opening === `${section.environmentId}:${bot.name}`}
               onOpen={() => void chat.open({ ...section, ...bot })}
-              onEdit={() => editBot(section, bot.name)}
+              onAbout={() => about(section, bot.name)}
             />
           ))}
           {section.room === null || section.room.environment !== undefined ? null : (

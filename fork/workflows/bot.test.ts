@@ -14,6 +14,7 @@ import {
   addressed,
   agentDriverProblems,
   applyMemory,
+  awakeOf,
   botBranch,
   botBrief,
   ownerMemoryItems,
@@ -184,6 +185,37 @@ NodeTest.test(
     ]);
   },
 );
+
+NodeTest.test("a paused bot takes nothing, and the room says so when it was meant", () => {
+  const entries = [
+    { key: "bots/docs", value: record() },
+    { key: "bots/tests", value: record() },
+    { key: "bots/tests/paused", value: { at: "2026-12-29T08:00:00.000Z" } },
+  ];
+  const known = rosterOf(entries, PROJECT);
+  NodeAssert.deepEqual(peersOf(entries, PROJECT, "docs"), []);
+  NodeAssert.deepEqual(peersOf(entries, PROJECT, "tests"), ["docs"]);
+  NodeAssert.equal(
+    handoffTargetProblem({ to: "tests", raw: record(), project: PROJECT, paused: true }),
+    "@tests is paused",
+  );
+  const told = (text: string, among = known) => {
+    const { names, unknown } = addressed(text, among);
+    const { awake, asleep } = awakeOf({ text, names, roster: among });
+    return [awake, roomNotice({ names, unknown, roster: among, asleep })];
+  };
+  const asleep = "@tests is paused and didn't take this: resume it, then send it again.";
+  NodeAssert.deepEqual(told("check the setup"), [["docs"], null]);
+  NodeAssert.deepEqual(told("@all check the setup"), [["docs"], null]);
+  NodeAssert.deepEqual(told("@docs and @tests, check it"), [["docs"], asleep]);
+  NodeAssert.deepEqual(told("@tests check it"), [[], asleep]);
+  const [none, why] = told("@tests and @ghost, check it");
+  NodeAssert.deepEqual(none, []);
+  NodeAssert.match(String(why), /no bot of this project is named @ghost.*@tests is paused/u);
+  // With every listener paused, a message that names nobody reaches nobody, and says why.
+  const onlyPaused = known.filter(({ name }) => name === "tests");
+  NodeAssert.deepEqual(told("check the setup", onlyPaused), [[], asleep]);
+});
 
 NodeTest.test("the room says when a message reached no bot, or named one it hasn't", () => {
   NodeAssert.equal(roomNotice({ names: ["docs"], unknown: [], roster }), null);

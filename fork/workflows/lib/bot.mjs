@@ -432,14 +432,24 @@ export function sameProject(a, b) {
   return normalizeProjectPath(a) === normalizeProjectPath(b);
 }
 
-/** The project's bots, from the store's entries under `bots/`: each record's name and whether it listens. */
+const PAUSED_KEY = /^bots\/([^/]+)\/paused$/u;
+
+/** Whether the owner paused a bot (BOTS.md, "Pausing one"), by the store's entries under `bots/`. */
+export const isPaused = (entries, name) =>
+  entries.some(({ key }) => PAUSED_KEY.exec(key)?.[1] === name);
+
+/** The project's bots, from the store's entries under `bots/`: each record's name, and whether it listens or is paused. */
 export function rosterOf(entries, project) {
   const roster = [];
   for (const { key, value } of entries) {
     const name = RECORD_KEY.exec(key)?.[1];
     if (name === undefined || nameProblem(name) !== null) continue;
     if (!isObject(value) || !sameProject(value.project, project)) continue;
-    roster.push({ name, listen: value.listen !== false });
+    roster.push({
+      name,
+      listen: value.listen !== false,
+      ...(isPaused(entries, name) ? { paused: true } : {}),
+    });
   }
   return roster;
 }
@@ -591,15 +601,37 @@ export function addressed(text, roster) {
   return { refused: null, names: named, unknown };
 }
 
-/** What the room workflow tells the room about a message, or null: names no bot has, or nobody reached. */
-export function roomNotice({ names, unknown, roster }) {
+/** Of the bots a message reaches, those that take it, and the paused ones the room is told of: any it named, or all when none is left. */
+export function awakeOf({ text, names, roster }) {
+  const paused = new Set(roster.filter((bot) => bot.paused).map((bot) => bot.name));
+  const awake = names.filter((name) => !paused.has(name));
+  const asleep = names.filter((name) => paused.has(name));
+  const mentioned = mentionsOf(text);
+  return {
+    awake,
+    asleep: awake.length === 0 ? asleep : asleep.filter((name) => mentioned.includes(name)),
+  };
+}
+
+/** What the room workflow tells the room about a message, or null: names no bot has, bots that are paused, or nobody reached. */
+export function roomNotice({ names, unknown, roster, asleep = [] }) {
   const listed = roster.map((bot) => `@${bot.name}`).join(", ");
   if (roster.length === 0) {
     return "this project has no bots yet: a bot is its record, bots/<name>, in the workflow store.";
   }
-  if (unknown.length > 0) {
-    return `no bot of this project is named ${unknown.map((name) => `@${name}`).join(", ")}: its bots are ${listed}.`;
-  }
+  const said = [
+    ...(unknown.length === 0
+      ? []
+      : [
+          `no bot of this project is named ${unknown.map((name) => `@${name}`).join(", ")}: its bots are ${listed}.`,
+        ]),
+    ...(asleep.length === 0
+      ? []
+      : [
+          `${asleep.map((name) => `@${name}`).join(", ")} ${asleep.length === 1 ? "is" : "are"} paused and didn't take this: resume ${asleep.length === 1 ? "it" : "them"}, then send it again.`,
+        ]),
+  ];
+  if (said.length > 0) return said.join(" ");
   if (names.length === 0) return `no bot listens without being named: name one of ${listed}.`;
   return null;
 }
@@ -1036,17 +1068,18 @@ export function planHandoff({
 }
 
 /** Validates a hand-off recipient record against the sender's project without leaking another project's path. */
-export function handoffTargetProblem({ to, raw, project }) {
+export function handoffTargetProblem({ to, raw, project, paused = false }) {
   const read = readBot(to, raw);
   if (read.bot === null) return read.problems.join("; ");
   if (!sameProject(read.bot.project, project)) return `@${to} belongs to another project`;
-  return null;
+  return paused ? `@${to} is paused` : null;
 }
 
-/** Other bots of `project` reachable for hand-off (excluding `name` and bots already in `chain`). */
+/** Other bots of `project` reachable for hand-off (excluding `name`, bots already in `chain`, and paused ones). */
 export function peersOf(entries, project, name, chain = []) {
   const excluded = new Set([name, ...chain]);
   return rosterOf(entries, project)
+    .filter((bot) => !bot.paused)
     .map((bot) => bot.name)
     .filter((peer) => !excluded.has(peer));
 }

@@ -10,6 +10,7 @@ import {
   addressed,
   agentDriverProblems,
   applyMemory,
+  awakeOf,
   botBranch,
   botBrief,
   botPrRefusal,
@@ -25,6 +26,7 @@ import {
   effectiveChain,
   handoffNote,
   handoffTargetProblem,
+  isPaused,
   itemNote,
   itemTask,
   keeperBrief,
@@ -241,6 +243,8 @@ const readGeneration = (raw: Option.Option<unknown>) => {
   const value = Option.getOrNull(raw);
   return typeof value === "string" ? value : null;
 };
+// Set by the server while the owner has the bot paused (BOTS.md, "Pausing one"), beside the record, which an edit replaces.
+const pausedKey = (name: string) => `bots/${name}/paused`;
 const dayKey = (name: string, day: string) => `bots/${name}/spent/${day}`;
 const listedKey = (name: string, runId: string) => `bots/${name}/threads/${runId}`;
 // A task's worktree, beside the workflows folder as the PR loop's and the team's are: in the home, by default.
@@ -397,6 +401,7 @@ const bot = workflow(
           generation: Schema.optionalKey(Schema.NullOr(Schema.String)),
           // Where the run goes (BOTS.md, "Placement"), decided here once; absent in a run recorded before, which is here.
           placement: Schema.optionalKey(Schema.NullOr(Placement)),
+          paused: Schema.optionalKey(Schema.Boolean),
         }),
       },
       Effect.gen(function* () {
@@ -443,6 +448,7 @@ const bot = workflow(
           peers: peersOf(snapshot.entries, payload.project, name, chain),
           generation: snapshot.generation,
           placement: botRecord === null ? null : yield* placementOf(botRecord, payload.project),
+          paused: isPaused(snapshot.entries, name),
         };
       }),
     );
@@ -569,6 +575,12 @@ const bot = workflow(
       return yield* finish("refused", read.problems.join("; "), { notes: [fromNote] });
     if (!sameProject(own.project, payload.project)) {
       return yield* finish("refused", `@${name} belongs to another project`, { notes: [fromNote] });
+    }
+    // A label's look checked the pause itself and has noted the item as taken: stopping here would lose it.
+    if (read.paused === true && payload.item?.label === undefined) {
+      return yield* finish("stopped", "it is paused: resume it, then send this again", {
+        notes: [fromNote],
+      });
     }
     const lineageProblem = validateHandoffPayload({ name, from: payload.from, hop, chain });
     if (lineageProblem !== null) {
@@ -1030,12 +1042,18 @@ const bot = workflow(
       const targetProblem = yield* step(
         "handoff/check",
         { returns: Schema.NullOr(Schema.String) },
-        Effect.map(store.entry(botKey(planned.to), Schema.Unknown).get, (rawTarget) =>
-          handoffTargetProblem({
-            to: planned.to,
-            raw: Option.getOrNull(rawTarget),
-            project: own.project,
-          }),
+        Effect.map(
+          Effect.all([
+            store.entry(botKey(planned.to), Schema.Unknown).get,
+            store.entry(pausedKey(planned.to), Schema.Unknown).get,
+          ]),
+          ([rawTarget, paused]) =>
+            handoffTargetProblem({
+              to: planned.to,
+              raw: Option.getOrNull(rawTarget),
+              project: own.project,
+              paused: Option.isSome(paused),
+            }),
         ),
       );
       handoffOutcome =
@@ -1182,7 +1200,13 @@ workflow(
       {
         returns: Schema.Struct({
           room: Schema.NullOr(Thread),
-          roster: Schema.Array(Schema.Struct({ name: Schema.String, listen: Schema.Boolean })),
+          roster: Schema.Array(
+            Schema.Struct({
+              name: Schema.String,
+              listen: Schema.Boolean,
+              paused: Schema.optionalKey(Schema.Boolean),
+            }),
+          ),
         }),
       },
       Effect.gen(function* () {
@@ -1321,12 +1345,17 @@ workflow(
       return { started: [], stopped: cancelled.stopped, unknown: stopCommand.unknown, reported };
     }
     const said = addressed(payload.text, read.roster);
+    const { awake, asleep } = awakeOf({
+      text: payload.text,
+      names: said.names,
+      roster: read.roster,
+    });
     const started = yield* step(
       "start",
       {
         returns: Schema.Array(RoomRun),
       },
-      Effect.forEach(said.names, (name: string) =>
+      Effect.forEach(awake, (name: string) =>
         Effect.map(
           start(
             bot,
@@ -1337,7 +1366,12 @@ workflow(
         ),
       ),
     );
-    const notice = roomNotice({ names: said.names, unknown: said.unknown, roster: read.roster });
+    const notice = roomNotice({
+      names: said.names,
+      unknown: said.unknown,
+      roster: read.roster,
+      asleep,
+    });
     const reported = notice === null ? false : yield* postRoom(notice);
     return { started, stopped: [], unknown: said.unknown, reported };
   }),

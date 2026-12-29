@@ -26,7 +26,9 @@ import {
   ExternalLinkIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
+  PauseIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
   SendIcon,
@@ -52,6 +54,7 @@ import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import type { WorkflowsSearch } from "../workflows/WorkflowsPage";
 import { BotFormDialog } from "./BotFormDialog";
 import { BotsOff } from "./BotsOff";
 import { DeleteBotDialog } from "./DeleteBotDialog";
@@ -81,10 +84,13 @@ function runStatusVariant(status: string): "info" | "warning" | "outline" {
 
 function BotCard({
   item,
+  page,
   providers,
   canOperate,
   personal,
   stopping,
+  pauses,
+  onPause,
   openingChat,
   onChat,
   onEdit,
@@ -93,6 +99,8 @@ function BotCard({
   onOpenRun,
 }: {
   readonly item: BotListItem;
+  /** Its own page. */
+  readonly page: { readonly to: "/workflows"; readonly search: WorkflowsSearch };
   /** One of the owner's own, which works in its chat alone: no branch, no room and no cap to show. */
   readonly personal: boolean;
   readonly openingChat: boolean;
@@ -100,12 +108,16 @@ function BotCard({
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly canOperate: boolean;
   readonly stopping: boolean;
+  /** Whether this server can pause it. */
+  readonly pauses: boolean;
+  readonly onPause: (name: string, paused: boolean) => void;
   readonly onEdit: (record: BotRecord) => void;
   readonly onDelete: (name: string) => void;
   readonly onStop: (name: string) => void;
   readonly onOpenRun: (runId: string) => void;
 }) {
   const { name, record, problems, spentToday, dayReached, activeRuns } = item;
+  const paused = item.pausedAt !== undefined;
   const taskCap =
     record === null
       ? null
@@ -119,7 +131,12 @@ function BotCard({
         <BotAvatar name={name} />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-semibold text-foreground">{botTitle(name)}</span>
+            <Link
+              {...page}
+              className="rounded-sm text-sm font-semibold text-foreground underline-offset-2 outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              {botTitle(name)}
+            </Link>
             {record ? (
               personal ? null : (
                 <>
@@ -152,6 +169,11 @@ function BotCard({
                 Invalid record
               </Badge>
             )}
+            {paused ? (
+              <Badge size="sm" variant="warning">
+                Paused
+              </Badge>
+            ) : null}
             {dayReached !== null ? (
               <Badge size="sm" variant="warning">
                 {dayReached.unknown ? "Unpriced spend today" : "Daily cap reached"}
@@ -211,6 +233,19 @@ function BotCard({
             >
               <PencilIcon />
               Edit
+            </Button>
+          ) : null}
+          {pauses && record ? (
+            <Button
+              size="xs"
+              variant={paused ? "outline" : "ghost"}
+              disabled={!canOperate}
+              aria-label={paused ? `Resume @${name}` : `Pause @${name}`}
+              title={paused ? undefined : "Pause: it takes no new task until you resume it"}
+              onClick={() => onPause(name, !paused)}
+            >
+              {paused ? <PlayIcon /> : <PauseIcon />}
+              {paused ? "Resume" : null}
             </Button>
           ) : null}
           <Button
@@ -328,6 +363,7 @@ export function ProjectBotsPanel({
 
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom);
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage);
+  const pauseBot = useAtomCommand(serverEnvironment.pauseBot);
 
   const [dialogTarget, setDialogTarget] = useState<
     | { readonly mode: "add" }
@@ -933,6 +969,22 @@ export function ProjectBotsPanel({
                         void chat.open({ environmentId, project: selectedProject, name })
                       }
                       stopping={stoppingTarget === item.name || stoppingTarget === "__all__"}
+                      page={{
+                        to: "/workflows",
+                        search: {
+                          env: environmentId,
+                          view: "bots",
+                          project: selectedProject,
+                          bot: item.name,
+                        },
+                      }}
+                      pauses={data.pauses === true}
+                      onPause={(name, paused) =>
+                        void pauseBot({
+                          environmentId,
+                          input: { project: selectedProject, name, paused },
+                        })
+                      }
                       onEdit={(record) =>
                         setDialogTarget({ mode: "edit", record, revision: item.revision })
                       }
