@@ -214,6 +214,8 @@ export const BotListItem = Schema.Struct({
   labelProblem: Schema.optional(Schema.String),
   /** Since when the owner has it paused: it takes no new task until it is resumed. */
   pausedAt: Schema.optional(Schema.String),
+  /** How many routines it suggests that wait for the owner. Absent when none do. */
+  suggestedRoutines: Schema.optional(Schema.Number),
 });
 export type BotListItem = typeof BotListItem.Type;
 
@@ -248,6 +250,8 @@ export const BotsListResult = Schema.Struct({
   pauses: Schema.optional(Schema.Boolean),
   /** Whether a bot's chat counts in its day's cap, which then holds its schedules. Absent from an older server. */
   countsChats: Schema.optional(Schema.Boolean),
+  /** Whether its bots have routines (`bots.routines`). Absent from an older server. */
+  routines: Schema.optional(Schema.Boolean),
   /** Why the list is empty when the path isn't a registered project; read from the registry alone, never the disk. */
   unregistered: Schema.optional(Schema.String),
 });
@@ -287,6 +291,54 @@ export type BotsPauseInput = typeof BotsPauseInput.Type;
 
 export const BotsPauseResult = Schema.Struct({ paused: Schema.Boolean });
 export type BotsPauseResult = typeof BotsPauseResult.Type;
+
+export const BOT_ROUTINE_TITLE_MAX_CHARS = 80;
+export const BOT_ROUTINE_MAX_CHARS = 1_500;
+/** How a bot does something it is asked for often: told to it in its tasks and its chat, as the owner approved it. */
+export const BotRoutine = Schema.Struct({
+  id: Schema.String,
+  /** When it applies. */
+  title: Schema.String,
+  text: Schema.String,
+  /** When it was suggested, or last approved or edited. */
+  at: Schema.String,
+});
+export type BotRoutine = typeof BotRoutine.Type;
+
+/** A routine a bot's task suggests. Its id is that task's run. The bot isn't told it until the owner approves it. */
+export const BotRoutineSuggestion = Schema.Struct({
+  ...BotRoutine.fields,
+  /** The approved routine it would replace, by id. */
+  replaces: Schema.NullOr(Schema.String),
+  /** The item or bot whose words the task was given, when they weren't the owner's. */
+  about: Schema.NullOr(Schema.String),
+});
+export type BotRoutineSuggestion = typeof BotRoutineSuggestion.Type;
+
+export const BotsRoutinesInput = Schema.Struct({ project: BotProjectPath, name: BotName });
+export type BotsRoutinesInput = typeof BotsRoutinesInput.Type;
+
+export const BotsRoutinesResult = Schema.Struct({
+  approved: Schema.Array(BotRoutine),
+  suggested: Schema.Array(BotRoutineSuggestion),
+});
+export type BotsRoutinesResult = typeof BotsRoutinesResult.Type;
+
+export const BotsRoutineSaveInput = Schema.Struct({
+  ...BotsRoutinesInput.fields,
+  /** A suggestion, approved in these words, or an approved routine, edited. Absent: a new one of the owner's. */
+  id: Schema.optional(TrimmedNonEmptyString),
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(BOT_ROUTINE_TITLE_MAX_CHARS)),
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(BOT_ROUTINE_MAX_CHARS)),
+});
+export type BotsRoutineSaveInput = typeof BotsRoutineSaveInput.Type;
+
+/** Takes an approved routine away, or turns a suggestion down. */
+export const BotsRoutineRemoveInput = Schema.Struct({
+  ...BotsRoutinesInput.fields,
+  id: TrimmedNonEmptyString,
+});
+export type BotsRoutineRemoveInput = typeof BotsRoutineRemoveInput.Type;
 
 export const BotsHistoryInput = Schema.Struct({ project: BotProjectPath, name: BotName });
 export type BotsHistoryInput = typeof BotsHistoryInput.Type;
@@ -338,6 +390,8 @@ export const BotOverviewItem = Schema.Struct({
   about: Schema.String,
   deliver: Schema.optional(BotDeliver),
   paused: Schema.optional(Schema.Boolean),
+  /** How many routines it suggests that wait for the owner. Absent when none do. */
+  suggestedRoutines: Schema.optional(Schema.Number),
   dayReached: Schema.Boolean,
   activeRuns: Schema.Array(BotActiveRun),
   chatThreadId: Schema.NullOr(Schema.String),

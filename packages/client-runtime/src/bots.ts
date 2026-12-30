@@ -5,6 +5,7 @@ import {
   type BotListItem,
   type BotRecord,
   type BotRecordInput,
+  type BotRoutineSuggestion,
   type BotSpentDay,
 } from "@t3tools/contracts/bots";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
@@ -764,3 +765,26 @@ export function botAnswer(ask: BotAsk, picked: string | null, words: string) {
 }
 
 export const BOT_STOP_ANSWER = STOP;
+
+/** What a bot's page says routines are; one of the owner's own bots has no tasks to suggest one from. */
+export const routinesAbout = (personal: boolean): string =>
+  personal
+    ? "Write how it should do what you ask for often. It follows that in its chat."
+    : "How it does what you ask for often. It may suggest one from what it read in a task. You approve it first.";
+
+/** What to weigh before approving a routine written after a task whose words weren't the owner's; null when they were. */
+export function routineCaution({ about }: Pick<BotRoutineSuggestion, "about">): string | null {
+  if (about === null) return null;
+  const task = about.startsWith("@") ? `a task ${about} gave it` : `a task about ${about}`;
+  return `It wrote this after ${task}, so some of it may be someone else's words. Read it closely.`;
+}
+
+/** What the owner writes a routine for: a new one, an approved one, or a suggestion they approve in their own words. */
+export type RoutineForm = "new" | "approved" | "suggested";
+export const ROUTINE_FORMS: Readonly<
+  Record<RoutineForm, { readonly title: string; readonly save: string; readonly saving: string }>
+> = {
+  new: { title: "Add a routine", save: "Add", saving: "Adding…" },
+  approved: { title: "Edit the routine", save: "Save", saving: "Saving…" },
+  suggested: { title: "Edit and approve", save: "Approve", saving: "Approving…" },
+};

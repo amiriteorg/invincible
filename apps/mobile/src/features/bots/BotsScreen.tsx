@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import { type PendingRoomSendKey } from "@t3tools/client-runtime/bot-room";
+import { routinesToReview } from "@t3tools/client-runtime/bot-sides";
 import {
   botTodaySummary,
   defaultRoomPrompt,
@@ -114,6 +115,7 @@ function BotRow(props: {
           .filter((cap) => cap !== null)
           .join(" · ");
   const running = bot.activeRuns.length;
+  const toReview = routinesToReview(bot);
   const paused = bot.pausedAt !== undefined;
   const { onPause } = props;
   return (
@@ -153,6 +155,7 @@ function BotRow(props: {
       {bot.labelProblem === undefined ? null : (
         <Text className="text-sm text-danger-foreground">{bot.labelProblem}</Text>
       )}
+      {toReview === null ? null : <Text className="text-sm text-primary-text">{toReview}</Text>}
       {running === 0 ? null : (
         <Text className="text-sm text-foreground">
           {running === 1 ? "1 task running" : `${running} tasks running`}

@@ -41,6 +41,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { WORKFLOW_TONE_CLASS } from "../workflows/WorkflowsScreen";
 import { BotAsks } from "./BotAsks";
 import { BotAvatar } from "./BotAvatar";
+import { BotRoutines } from "./BotRoutines";
 import { useOpenBotChat } from "./BotsHome";
 import { BotsWithoutProject } from "./BotsScreen";
 import { botsRouteProject } from "./botsScreenModel";
@@ -319,6 +320,15 @@ function BotPage(props: BotParams & { readonly project: string }) {
         {record === null ? null : (
           <>
             <Instructions text={record.instructions} />
+            {data.routines === true ? (
+              <BotRoutines
+                environmentId={environmentId}
+                project={project}
+                name={name}
+                personal={personal}
+                connected={connected}
+              />
+            ) : null}
             <Settings
               facts={[
                 ...botFacts(record, { personal }),

@@ -64,8 +64,9 @@ export function DeleteBotDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{`Delete @${name}?`}</AlertDialogTitle>
           <AlertDialogDescription>
-            This removes what it&apos;s told and what it noted. Its chat moves to Settings →
-            Archived. A task it has running isn&apos;t stopped; stop it first if it should be.
+            This removes what it&apos;s told, what it noted and its routines. Its chat moves to
+            Settings → Archived. A task it has running isn&apos;t stopped; stop it first if it
+            should be.
           </AlertDialogDescription>
           {error === null ? null : (
             <Alert variant="error" size="compact">

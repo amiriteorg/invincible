@@ -42,6 +42,7 @@ import { RelativeLabel, WorkflowStateWord } from "../workflows/WorkflowRunFeed";
 import { BotAsks } from "./BotAsks";
 import { BotAvatar } from "./BotAvatar";
 import { BotEditor } from "./BotEditor";
+import { BotRoutines } from "./BotRoutines";
 import { DeleteBotDialog } from "./DeleteBotDialog";
 import { useOpenBotChat } from "./useOpenBotChat";
 
@@ -320,6 +321,14 @@ export function BotPage({
         {record === null ? null : (
           <>
             <Instructions text={record.instructions} />
+            {data.routines === true ? (
+              <BotRoutines
+                environmentId={environmentId}
+                project={project}
+                name={name}
+                personal={personal}
+              />
+            ) : null}
             <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
               {[
                 { label: "Agent", value: botAgentLabel(record, providers) },

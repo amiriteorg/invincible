@@ -84,7 +84,14 @@ function aboutBot({ name, about }: Pick<BotSectionItem, "name" | "about">): stri
 export function botStanding(
   bot: Pick<
     BotSectionItem,
-    "name" | "asks" | "about" | "agent" | "paused" | "dayReached" | "activeRuns"
+    | "name"
+    | "asks"
+    | "about"
+    | "agent"
+    | "paused"
+    | "dayReached"
+    | "activeRuns"
+    | "suggestedRoutines"
   >,
   chat: ThreadListRowStatusInput | null,
 ): BotStanding {
@@ -107,6 +114,8 @@ export function botStanding(
     return { tone: "stopped", text: "Couldn't answer" };
   }
   if (chat !== null && hasUnseenCompletion(chat)) return { tone: "new", text: "New answer" };
+  const toReview = routinesToReview(bot);
+  if (toReview !== null) return { tone: "new", text: toReview };
   const heldBack = botHeldBack(bot);
   // A cap stopped it; a pause is the owner's own doing, so nothing to alarm them with.
   if (heldBack !== null) return { tone: bot.paused === true ? "quiet" : "stopped", text: heldBack };
@@ -117,6 +126,16 @@ export function botStanding(
 export function botChatPulse(chat: ThreadListRowStatusInput): "needs-you" | "new" | null {
   if (CHAT_NEEDS_YOU.has(resolveThreadListStatus(chat))) return "needs-you";
   return hasUnseenCompletion(chat) ? "new" : null;
+}
+
+/** How many routines a bot suggests that the owner hasn't answered, in words, or null when none wait. */
+export function routinesToReview({
+  suggestedRoutines = 0,
+}: Pick<BotOverviewItem, "suggestedRoutines">): string | null {
+  if (suggestedRoutines === 0) return null;
+  return suggestedRoutines === 1
+    ? "1 routine to review"
+    : `${suggestedRoutines} routines to review`;
 }
 
 /** Why a bot takes no new task now, or null when it does. */

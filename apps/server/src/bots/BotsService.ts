@@ -18,6 +18,10 @@ import {
   type BotsListResult,
   type BotsPauseInput,
   type BotsPauseResult,
+  type BotsRoutineRemoveInput,
+  type BotsRoutineSaveInput,
+  type BotsRoutinesInput,
+  type BotsRoutinesResult,
   type BotsMemoryDeleteAllInput,
   type BotsMemoryDeleteAllResult,
   type BotsMemoryDeleteInput,
@@ -72,8 +76,11 @@ import {
   pushReportKey,
   readBot,
   releaseClaim,
+  removeRoutine,
   roomThread,
   rosterOf,
+  routinesOf,
+  saveRoutine,
   settleRoom,
   STALE_RPC_CLAIM_MS,
   withChat,
@@ -85,6 +92,7 @@ import {
   botChatKey,
   botOfChat,
   parseBotChat,
+  botRoutinesKey,
   parseBotHome,
   storedChat,
 } from "./botChat.ts";
@@ -250,6 +258,11 @@ const modelSelectionOf = (agent: BotAgent): ModelSelection => ({
 const pausedAtOf = (stored: unknown): Pick<BotListItem, "pausedAt"> =>
   isRecord(stored) && typeof stored.at === "string" ? { pausedAt: stored.at } : {};
 
+const suggestedRoutinesOf = (stored: unknown): Pick<BotListItem, "suggestedRoutines"> => {
+  const { length } = routinesOf(stored).suggested;
+  return length === 0 ? {} : { suggestedRoutines: length };
+};
+
 /** How many of a bot's tasks its page lists. */
 const HISTORY_TASKS = 50;
 
@@ -278,6 +291,16 @@ export class BotsService extends Context.Service<
     readonly delete: (input: BotsDeleteInput) => Effect.Effect<BotsDeleteResult, BotsRequestError>;
     /** Pauses a project's bot, or resumes it: a paused one takes no new task (fork/workflows/BOTS.md, "Pausing one"). */
     readonly pause: (input: BotsPauseInput) => Effect.Effect<BotsPauseResult, BotsRequestError>;
+    /** What a bot was taught: its approved routines, and those it suggests (fork/workflows/BOTS.md, "Routines"). */
+    readonly routines: (
+      input: BotsRoutinesInput,
+    ) => Effect.Effect<BotsRoutinesResult, BotsRequestError>;
+    readonly saveRoutine: (
+      input: BotsRoutineSaveInput,
+    ) => Effect.Effect<BotsRoutinesResult, BotsRequestError>;
+    readonly removeRoutine: (
+      input: BotsRoutineRemoveInput,
+    ) => Effect.Effect<BotsRoutinesResult, BotsRequestError>;
     readonly openRoom: (
       input: BotsOpenRoomInput,
     ) => Effect.Effect<BotsOpenRoomResult, BotsRequestError>;
@@ -401,7 +424,7 @@ const make = Effect.gen(function* () {
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation' OR key LIKE 'bots/%/label' OR key LIKE 'bots/%/paused' OR key LIKE 'bots/%/chat')`,
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation' OR key LIKE 'bots/%/label' OR key LIKE 'bots/%/paused' OR key LIKE 'bots/%/routines' OR key LIKE 'bots/%/chat')`,
       ])}
       ORDER BY key
     `.pipe(Effect.orDie);
@@ -743,6 +766,7 @@ const make = Effect.gen(function* () {
         revision,
         ...(labelProblem === null ? {} : { labelProblem }),
         ...pausedAtOf(stored.get(botPausedKey(name))),
+        ...suggestedRoutinesOf(stored.get(botRoutinesKey(name))),
       };
     });
 
@@ -761,6 +785,7 @@ const make = Effect.gen(function* () {
       // The owner's own bots have no tasks to hold back: they work in their chat alone.
       pauses: !personal,
       countsChats: true,
+      routines: true,
       bots,
     };
   });
@@ -855,6 +880,7 @@ const make = Effect.gen(function* () {
           yield* kvDelete(key);
           // Clear learned memory on delete so a recreated bot starts clean, while preserving spent/* daily caps.
           yield* kvDelete(botMemoryKey(input.name));
+          yield* kvDelete(botRoutinesKey(input.name));
           yield* kvDelete(botGenerationKey(input.name));
           // A bot made again under the name starts a chat of its own.
           yield* kvDelete(botChatKey(input.name));
@@ -918,6 +944,38 @@ const make = Effect.gen(function* () {
     },
   );
 
+  /** Whether the project's bot of that name is there, whatever else its record says. */
+  const hasBot = Effect.fnUntraced(function* (projectRoot: string, name: string) {
+    const existing = parseJson((yield* kvGet(botKey(name))) ?? "null");
+    return (
+      isRecord(existing) &&
+      typeof existing.project === "string" &&
+      normalizeProjectPathForComparison(existing.project) ===
+        normalizeProjectPathForComparison(projectRoot)
+    );
+  });
+
+  const changeRoutines = Effect.fnUntraced(function* (
+    input: BotsRoutinesInput,
+    change?: (stored: unknown) => ReturnType<typeof saveRoutine>,
+  ) {
+    const project = yield* resolveRegisteredProject(input.project);
+    const key = botRoutinesKey(input.name);
+    const { next, problem } = yield* withStoreTransaction(
+      Effect.gen(function* () {
+        const stored = parseJson((yield* kvGet(key)) ?? "null");
+        if (!(yield* hasBot(project.workspaceRoot, input.name))) {
+          return { next: routinesOf(null), problem: `This project has no bot @${input.name}.` };
+        }
+        const changed = change?.(stored) ?? { next: routinesOf(stored), problem: null };
+        if (change !== undefined && changed.problem === null) yield* kvSet(key, changed.next);
+        return changed;
+      }),
+    );
+    if (problem !== null) return yield* new BotsRequestError({ message: problem });
+    return { approved: next.approved, suggested: next.suggested };
+  });
+
   const pause: BotsService["Service"]["pause"] = Effect.fn("BotsService.pause")(function* (input) {
     const project = yield* resolveRegisteredProject(input.project);
     if (yield* isPersonal(project.workspaceRoot)) {
@@ -928,15 +986,7 @@ const make = Effect.gen(function* () {
     const at = DateTime.formatIso(yield* DateTime.now);
     const found = yield* withStoreTransaction(
       Effect.gen(function* () {
-        const existing = parseJson((yield* kvGet(botKey(input.name))) ?? "null");
-        if (
-          !isRecord(existing) ||
-          typeof existing.project !== "string" ||
-          normalizeProjectPathForComparison(existing.project) !==
-            normalizeProjectPathForComparison(project.workspaceRoot)
-        ) {
-          return false;
-        }
+        if (!(yield* hasBot(project.workspaceRoot, input.name))) return false;
         const key = botPausedKey(input.name);
         if (!input.paused) yield* kvDelete(key);
         else if ((yield* kvGet(key)) === undefined) yield* kvSet(key, { at });
@@ -1261,7 +1311,7 @@ const make = Effect.gen(function* () {
         WHERE ${sql.and([
           sql`key >= ${BOTS_PREFIX}`,
           ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-          sql`(key NOT LIKE 'bots/%/%' OR key LIKE 'bots/%/chat' OR key LIKE 'bots/%/paused' OR key LIKE ${`bots/%/spent/${day}`})`,
+          sql`(key NOT LIKE 'bots/%/%' OR key LIKE 'bots/%/chat' OR key LIKE 'bots/%/paused' OR key LIKE 'bots/%/routines' OR key LIKE ${`bots/%/spent/${day}`})`,
         ])}
         ORDER BY key`.pipe(Effect.orDie)).map((row) => [row.key, row.value_json]),
     );
@@ -1282,6 +1332,7 @@ const make = Effect.gen(function* () {
           about: record === null ? "" : aboutOf(record.instructions),
           ...(record === null ? {} : { deliver: record.deliver }),
           ...(stored.has(botPausedKey(name)) ? { paused: true } : {}),
+          ...suggestedRoutinesOf(parseJson(stored.get(botRoutinesKey(name)))),
           dayReached:
             record !== null &&
             dayReached(
@@ -1566,6 +1617,28 @@ const make = Effect.gen(function* () {
     give,
     history,
     pause,
+    routines: Effect.fn("BotsService.routines")(function* (input) {
+      return yield* changeRoutines(input);
+    }),
+    saveRoutine: Effect.fn("BotsService.saveRoutine")(function* (input) {
+      const at = DateTime.formatIso(yield* DateTime.now);
+      const newId = yield* nextUuid();
+      return yield* changeRoutines(input, (stored) => {
+        const { next, problem } = saveRoutine(stored, {
+          ...input,
+          id: input.id ?? null,
+          newId,
+          at,
+        });
+        return { next, problem: problem === null ? null : `Not saved: ${problem}.` };
+      });
+    }),
+    removeRoutine: Effect.fn("BotsService.removeRoutine")(function* (input) {
+      return yield* changeRoutines(input, (stored) => ({
+        next: removeRoutine(stored, input.id),
+        problem: null,
+      }));
+    }),
     memoryList: Effect.fn("BotsService.memoryList")(function* (input) {
       return yield* inMemory(
         Effect.gen(function* () {
@@ -1612,6 +1685,9 @@ export const disabled = BotsService.of({
   give: refuseUnavailable,
   history: refuseUnavailable,
   pause: refuseUnavailable,
+  routines: refuseUnavailable,
+  saveRoutine: refuseUnavailable,
+  removeRoutine: refuseUnavailable,
   memoryList: refuseUnavailable,
   memoryUpdate: refuseUnavailable,
   memoryDelete: refuseUnavailable,

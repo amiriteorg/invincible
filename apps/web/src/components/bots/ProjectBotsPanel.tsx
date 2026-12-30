@@ -9,7 +9,7 @@ import {
   stopBotCommand,
   type BotStarter,
 } from "@t3tools/client-runtime/bots";
-import { botTitle } from "@t3tools/client-runtime/bot-sides";
+import { botTitle, routinesToReview } from "@t3tools/client-runtime/bot-sides";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   isAtomCommandInterrupted,
@@ -121,6 +121,7 @@ function BotCard({
 }) {
   const { name, record, problems, dayReached, activeRuns } = item;
   const paused = item.pausedAt !== undefined;
+  const toReview = routinesToReview(item);
   const taskCap =
     record === null
       ? null
@@ -180,6 +181,15 @@ function BotCard({
             {dayReached !== null ? (
               <Badge size="sm" variant="warning">
                 {dayReached.unknown ? "Unpriced spend today" : "Daily cap reached"}
+              </Badge>
+            ) : null}
+            {toReview !== null ? (
+              <Badge
+                size="sm"
+                variant="info"
+                render={<Link {...page} aria-label={`${toReview}, @${name}`} />}
+              >
+                {toReview}
               </Badge>
             ) : null}
           </div>
