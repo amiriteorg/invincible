@@ -1019,7 +1019,8 @@ A `v*` tag runs `.github/workflows/release-mac.yml` in two jobs, so that the cod
 signing key is. "Build" runs on a GitHub-hosted Mac, which holds nothing to take (`macos-26`, arm64, pinned: not `macos-latest`,
 which moves by itself; the app needs its Xcode 26): `fork/mac/build.sh` installs the
 dependencies and builds the app unsigned, with the fork's icons and words, the compile cache's script reworded too, and no
-update feed, and hands it on as an artifact. "Sign" runs on a self-hosted runner on the Mac mini (user `galahad`,
+update feed, and hands it on as an artifact. Upstream's compiled icon (`Assets.car`, T3's artwork, which macOS 26 draws
+before the `.icns`) is left out (`fork/reword.mjs`). "Sign" runs on a self-hosted runner on the Mac mini (user `galahad`,
 `~/actions-runner-invincible`, a LaunchAgent at nice 10, its one label `invincible-release`), where `fork/mac/release.sh`
 runs Apple's tools and the fork's signing scripts alone. It signs the app with the Developer ID in
 `~/Library/Keychains/invincible-signing.keychain-db`, unlocked only to sign and notarize, then locked again, and set to

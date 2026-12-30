@@ -42,6 +42,27 @@ export const EDITS = [
     from: 'afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),\n',
     to: "afterPack: undefined,\n",
   },
+  // T3's own artwork, compiled: macOS 26 would draw it over the .icns, which is the fork's (fork/icons.mjs).
+  {
+    file: "scripts/build-desktop-artifact.ts",
+    from: `      extraResources: [
+        {
+          from: path.join(
+            repoRoot,
+            "assets",
+            updateChannel === "nightly" ? "nightly" : "prod",
+            "Assets.car",
+          ),
+          to: "Assets.car",
+        },
+      ],
+      category: "public.app-category.developer-tools",
+      extendInfo: {
+        CFBundleIconName: "app-icon",\n`,
+    to: `      extraResources: [],
+      category: "public.app-category.developer-tools",
+      extendInfo: {\n`,
+  },
 ];
 
 /** A file (its path from the repository's root) as the copy's build runs it: the wording, then its edits. */

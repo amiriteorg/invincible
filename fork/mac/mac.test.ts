@@ -280,6 +280,21 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("a Mac build ships none of T3's compiled icons, which macOS 26 draws first", () => {
+  const file = "scripts/build-desktop-artifact.ts";
+  const upstreams = NodeFS.readFileSync(NodePath.join(HERE, "../..", file), "utf8");
+  // While upstream ships its Assets.car, whose artwork fork/icons.mjs can't draw over, the fork's build leaves it out.
+  NodeAssert.match(upstreams, /"Assets\.car"/);
+  NodeAssert.match(upstreams, /CFBundleIconName/);
+  const built = reworded(upstreams, file);
+  NodeAssert.doesNotMatch(built, /Assets\.car|CFBundleIconName/);
+  // The icon left is the one drawn from the fork's mark, and the rest of the Mac's settings stay.
+  NodeAssert.match(
+    built,
+    /icon: "icon\.icns",\s+(\/\/[^\n]*\s+)?extraResources: \[\],\s+category: "public\.app-category\.developer-tools",\s+extendInfo: \{\s+\/\/[^\n]*\s+NSAutoFill/,
+  );
+});
+
 NodeTest.test(
   "both Mac builds package with the fork's afterPack, which says the fork's name",
   () => {
