@@ -291,32 +291,44 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "no server page on the phone offers Check for updates: it looked T3's releases up on GitHub, nowhere in a build",
+  "no server page on the phone looks for updates, by itself or when asked: it looked T3's releases up on GitHub, nowhere in a build",
   () => {
     const dir = "apps/mobile/src/features/settings";
     const read = (file: string) => NodeFS.readFileSync(NodePath.join(ROOT, dir, file), "utf8");
-    const detail = read("SettingsEnvironmentDetailRouteScreen.tsx");
-    const outdated = read("OutdatedServerUpdateSection.tsx");
-    for (const source of [detail, outdated]) {
+    const one = read("useEnvironmentUpdate.ts");
+    const all = read("UpdateAllServersSection.tsx");
+    for (const source of [one, all])
       NodeAssert.match(source, /^const FORK_RELEASE_LOOKUP: boolean = false;$/m);
-      NodeAssert.equal(source.split("label={gt`Check for updates`}").length - 1, 1);
-    }
-    // Each row behind the guard; a release ("Update to") is only ever what a check found.
+    // A server's own page: the look it takes as it opens and the row's Check for updates, both behind the guard.
+    NodeAssert.match(one, /const mayCheck =\s+FORK_RELEASE_LOOKUP &&\s+\(outdated \|\|/);
     NodeAssert.match(
-      detail,
-      /\{updatesDenial \|\| !FORK_RELEASE_LOOKUP \? null : \(\s*<SettingsActionRow\s+icon="arrow\.clockwise"\s+label=\{gt`Check for updates`\}/,
+      one,
+      /if \(!mayCheck \|\| checked\.current\) return;\s+checked\.current = true;\s+checkOnce\(\);/,
     );
+    NodeAssert.match(one, /^ {4}check: mayCheck \? runCheck : undefined,$/m);
+    NodeAssert.deepEqual(one.match(/\b(runCheck|checkOnce|startCheck)\b/g)!.sort(), [
+      ...["checkOnce", "checkOnce"],
+      ...["runCheck", "runCheck", "runCheck"],
+      ...["startCheck", "startCheck"],
+    ]);
+    // The list's look at every server.
     NodeAssert.match(
-      outdated,
-      /\{FORK_RELEASE_LOOKUP && \(\s*<SettingsActionRow\s+icon="arrow\.clockwise"\s+label=\{gt`Check for updates`\}/,
+      all,
+      /const findUpdate = async \(version: string\) =>\s+FORK_RELEASE_LOOKUP\s+\? findEnvironmentUpdate\(version, [^\n]+\)\s+: null;/,
     );
+    NodeAssert.equal(all.split("findEnvironmentUpdate(").length - 1, 1);
     // Nothing else on the phone starts the lookup.
-    NodeAssert.deepEqual(
+    const callers = (call: string) =>
       shippedSources()
-        .filter(([, text]) => text.includes("environmentReleaseCheckAtom("))
+        .filter(([, text]) => text.replaceAll(`function ${call}`, "").includes(call))
         .map(([file]) => file)
-        .sort(),
-      [`${dir}/OutdatedServerUpdateSection.tsx`, `${dir}/SettingsEnvironmentDetailRouteScreen.tsx`],
-    );
+        .sort();
+    NodeAssert.deepEqual(callers("environmentReleaseCheckAtom("), [
+      `${dir}/useEnvironmentUpdate.ts`,
+    ]);
+    NodeAssert.deepEqual(callers("findEnvironmentUpdate("), [
+      `${dir}/UpdateAllServersSection.tsx`,
+      `${dir}/environmentUpdateCheck.ts`,
+    ]);
   },
 );
