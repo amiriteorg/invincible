@@ -74,7 +74,8 @@ and the room is told why. Both `bots.set` and task start (`threads.provider`) re
 `"taskUsd": "none"` (no `ceiling: true`), `ceiling: true` is accepted only for Claude Code and managed Invincible-Agent
 instances, and unknown instances are refused.
 
-Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), each day's spend,
+Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), its routines,
+`bots/<name>/routines` (see "Routines"), each day's spend,
 `bots/<name>/spent/<YYYY-MM-DD>`, the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
 has counted its spend, its generation, `bots/<name>/generation` (see "Memory"), and, while it is paused,
 `bots/<name>/paused` (see "Pausing one").
@@ -84,7 +85,7 @@ Set a record with the Bots panel (`bots.set`, which requires `source-control:wri
 `rooms/` and `bots/` keys so agents cannot alter bot records or mark arbitrary threads keeper-less; workflows' own store
 API and the `bots.*` RPCs are the writers, while `invapp workflow store list bots/docs/` remains readable. A change
 reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes `bots/<name>`,
-`bots/<name>/memory`, `bots/<name>/label`, `bots/<name>/paused` and `bots/<name>/generation` while keeping
+`bots/<name>/memory`, `bots/<name>/routines`, `bots/<name>/label`, `bots/<name>/paused` and `bots/<name>/generation` while keeping
 `bots/<name>/spent/*`, so one made again under the name has what the tasks spent that day against its cap. What the chat
 spent goes with the chat.
 
@@ -95,8 +96,8 @@ all. A bot that would open a pull request answers in the room instead where the 
 ## A bot's chat
 
 Each bot has one chat, an ordinary thread at `bots/<name>/chat` in the store, made the first time it is opened
-(`bots.openChat`). Every turn in it is given what the bot is told and what it noted (`BotChatBrief`), so an edit to the
-bot reaches its next message. As a thread it streams, takes files, asks and schedules itself; it runs in the project's own
+(`bots.openChat`). Every turn in it is given what the bot is told, its approved routines and what it noted
+(`BotChatBrief`), so an edit to the bot reaches its next message. As a thread it streams, takes files, asks and schedules itself; it runs in the project's own
 checkout, not in a worktree.
 
 - **The owner's own bots** belong to no repository. They live in Personal, a project the server makes for them
@@ -223,17 +224,18 @@ The `bot` workflow, version 4:
 5. It opens the task's thread with a short turn, `thread`, in that worktree, with the bot's agent and its ceiling on
    the model: the agent replies `ready`. The thread is listed in the store before the work starts (see "Spend").
 6. It runs `work/0` (and up to 2 follow-up rounds `work/1`, `work/2`) on that same thread and worktree, each with a
-   2-hour timeout. The brief carries the instructions, the memory fenced as data, the message (fenced as untrusted data
+   2-hour timeout. The brief carries the instructions, the approved routines, the memory fenced as data, the message (fenced as untrusted data
    when handed off from another bot, plus any workflow-verified branch/PR ref from the sender), reachable peers, what
-   its `deliver` lets it do, and its ceiling. The agent returns `{ answer, remember, forget, question, handoff }`.
+   its `deliver` lets it do, and its ceiling. The agent returns `{ answer, remember, forget, routine, question, handoff }`.
    - **Questions (`ask/0`, `ask/1`, kind `question`):** When `question.text` is non-blank and fewer than 2 questions
-     have been asked, the workflow ignores `answer`/`remember`/`forget`/`handoff` for that turn and calls `T3.ask`
+     have been asked, the workflow ignores `answer`/`remember`/`forget`/`routine`/`handoff` for that turn and calls `T3.ask`
      (pushing to the owner's phone, 3-day timeout, up to 3 suggested choices plus free-text `reply` and `stop`).
      Answering resumes on the same thread and worktree after a `budget/<n>` check that stops the run cleanly if
      cumulative thread usage is unpriced or leaves under `$0.01` of the task ceiling. Choosing `stop` or leaving the
      question unanswered ends the run `stopped`, counts spend once, reports to the room, and lets `onEnd` clean up the
      worktree. At round 2, any further `question` is ignored (or stops cleanly if `answer` is blank).
-7. It merges `remember` and `forget` into the memory, and, before reporting, records the task in the owner's memory (see "The owner's memory").
+7. It merges `remember` and `forget` into the memory, keeps a `routine` it suggests for the owner to answer (see
+   "Routines"), and, before reporting, records the task in the owner's memory (see "The owner's memory").
 8. For `"branch"` and `"pr"`, it delivers (see "Deliver").
 9. **Hand-offs (`handoff/check`, `handoff/start`):** When `handoff` is non-null, `planHandoff` normalizes `to` and
    deterministically enforces delivery success, `MAX_HOPS = 2`, self/cycle guards, and the 4,000-character text cap.
@@ -243,7 +245,7 @@ The `bot` workflow, version 4:
    failed hand-off is noted in the sender's report without failing the sender's completed answer.
 10. It adds the task's spend to its day, and reports into the room, continuing the room's thread:
     `[bot report] @name: <answer> · /workflows?run=<run>`. Hand-off lineage, delivery outcome, hand-off link/refusal,
-    a task with no cap of its own, and what the memory dropped or refused come before the link. An answer past 4,000
+    a task with no cap of its own, a routine it suggests, and what the memory dropped or refused come before the link. An answer past 4,000
     characters is cut, and says the whole one is in the run.
 11. However it ends, a cancel too, `onEnd` adds the listed thread's spend to its day if the body didn't, and takes it
     off the list. Then it removes the worktree, and deletes the branch when it holds no commit that origin's branches
@@ -344,6 +346,30 @@ or `fact`) and the MCP servers it came from. Recording is on until the owner tur
   both), never leaky.
 - **Only Bots writes it:** `t3_workflow` refuses `store_set` and `store_delete` under `memory/`, as under `bots/` and
   `rooms/`, so no agent can forge or erase it.
+
+## Routines
+
+A routine is how a bot does something it is asked for often: a title, which says when it applies, and up to 1,500
+characters of steps. A bot keeps up to 10. The owner writes one on the bot's page, or a task suggests one.
+
+- **A suggestion reaches no brief until the owner approves it.** The bot's page has Approve, Edit first and Turn down.
+  What is saved is the text the page showed, so a suggestion can't change between the reading and the approval.
+- **Why it waits:** an approved routine is in every brief unfenced, as the owner's words. What a task remembers by itself
+  is fenced as data (see "Memory"), so words from an issue or a web page never become instructions without the owner. A
+  suggestion written after a given item or another bot's hand-off keeps that in `about`, and the page warns of it.
+- **Nothing in it is hidden.** Characters a page shows nothing for (zero-width ones, direction marks, tags) are taken out
+  before a suggestion is kept: they could tell the bot what its owner never saw.
+- **One a task, three waiting.** While three wait, the brief asks for none. A run's suggestion is kept once, by its run's
+  id. One that holds a secret, is too long, or has a title that already waits or that the owner turned down (the last 20) isn't kept, and the report says why, never what it said.
+- **Improving one:** a suggestion that names an approved routine, or has its title, takes its place once approved. The
+  page shows both.
+- **Where it applies:** the brief of each task from then on, and every turn of the bot's chat. The bot's instructions
+  come first where the two differ.
+- **Whose it is:** as with the memory, a task of a bot deleted since keeps none. "Delete all memory" clears what was
+  suggested and keeps what the owner approved. Deleting the bot clears both.
+
+`bots.routines` needs read access, `bots.routines.save` and `bots.routines.remove` operate access. An agent has neither:
+`t3_workflow` refuses `bots/` keys.
 
 ## Tools
 
@@ -520,7 +546,7 @@ A label does the same without you there: see the next section.
 ## A bot's page
 
 ⓘ beside a bot on the Bots page, or its name in its project's Bots panel, opens its page, on the web and on the phone. It
-shows what the bot is told, what it may do and spend, and what today came to. For a project's bot it shows its 50 newest
+shows what the bot is told, its routines, what it may do and spend, and what today came to. For a project's bot it shows its 50 newest
 tasks too: how each ended, how its answer starts and what it cost, with the last 30 days' cost over them
 (`bots.history`). Chat, Pause, Edit and Delete are there as well.
 
@@ -590,6 +616,9 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
   to that (see "Writes"). An author can also edit an issue or add comments after you label or give it: the brief has the text as
   first read, and the bot may read the rest itself. For a bot whose label goes on strangers' issues, name its `tools`, and
   read what it did before you merge it.
+- **A suggested routine can repeat a stranger's words** without the page's warning, when the bot found them by itself: a
+  pull request it looked up, a web page. Read each before you approve it.
+- **A chat suggests no routine:** only a task does. Your own bots, which have no tasks, keep the ones you write.
 - **A chat's own turn has no cap.** The day's is looked at before a scheduled message is sent, so one long turn can pass
   it. A model with no price holds nothing: give it one (see "Spend"). What the chat's agent hands to other threads, and
   the turns its own background work wakes, aren't held, and the other threads' cost isn't counted.

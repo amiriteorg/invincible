@@ -324,17 +324,21 @@ describe("Bots RPC contracts", () => {
       WS_METHODS.botsGive,
       WS_METHODS.botsPause,
       WS_METHODS.botsHistory,
+      WS_METHODS.botsRoutines,
     ]) {
       expect(WsRpcGroup.requests.has(method), method).toBe(true);
     }
     expect(clientRpcRequiredScopes(WS_METHODS.botsList, {})).toEqual([]);
     expect(clientRpcRequiredScopes(WS_METHODS.botsHistory, {})).toEqual([]);
+    expect(clientRpcRequiredScopes(WS_METHODS.botsRoutines, {})).toEqual([]);
     for (const writeMethod of [
       WS_METHODS.botsDelete,
       WS_METHODS.botsOpenRoom,
       WS_METHODS.botsSend,
       WS_METHODS.botsGive,
       WS_METHODS.botsPause,
+      WS_METHODS.botsRoutineSave,
+      WS_METHODS.botsRoutineRemove,
     ]) {
       expect(clientRpcRequiredScopes(writeMethod, {})).toEqual([AuthOrchestrationOperateScope]);
     }

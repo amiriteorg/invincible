@@ -30,7 +30,12 @@ import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { WorkflowHome } from "./WorkflowHome.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import { threads as threadsApi } from "./threadsApi.ts";
-import { dayOf, normalizeProjectPath } from "../../../../fork/workflows/lib/bot.mjs";
+import {
+  dayOf,
+  normalizeProjectPath,
+  routinesOf,
+  saveRoutine,
+} from "../../../../fork/workflows/lib/bot.mjs";
 import * as BotMemory from "../fork/botMemory.ts";
 import * as BotSeen from "../fork/botSeen.ts";
 import { verifiedReport } from "../ownPush/OwnPush.ts";
@@ -1579,6 +1584,63 @@ describe("bot owner's memory", () => {
           "unseen",
         ]);
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a routine a task suggests reaches no brief until the owner approves it", () =>
+    Effect.gen(function* () {
+      const { project, agentCalls, threadPosts, setWorkHandler, runtime } = yield* setup(new Map());
+      setWorkHandler(() => ({
+        answer: "All links work.",
+        remember: [],
+        forget: [],
+        question: null,
+        handoff: null,
+        routine: { title: "Check the links", text: "Run make links.", replaces: null },
+      }));
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.storeSet("bots/docs", {
+          project,
+          agent: { instanceId: "claudeAgent", model: "claude-haiku-4-5", ceiling: true },
+          instructions: "Maintain docs.",
+          budget: { taskUsd: 1, dayUsd: 50 },
+        });
+        yield* workflows.storeSet(`rooms/${project}`, { threadId: "room-docs", keeper: false });
+        const task = (key: string) =>
+          Effect.gen(function* () {
+            const input = { name: "docs", project, text: "Do the links work?" };
+            const { runId } = yield* workflows.start("bot", input, { idempotencyKey: key });
+            yield* workflows.waitFor(runId, (run) => run.endedAt !== null);
+            return runId;
+          });
+        const first = yield* task("first");
+        const [entry] = yield* workflows.stored("bots/docs/routines");
+        const stored = routinesOf(entry!.value);
+        const { approved, suggested } = stored;
+        assert.deepEqual(approved, []);
+        assert.deepInclude(suggested[0], { id: first, title: "Check the links", about: null });
+        yield* task("second");
+        const save = {
+          id: first,
+          newId: "",
+          title: "Check the links",
+          text: "Run it.",
+          at: "2026",
+        };
+        yield* workflows.storeSet(
+          "bots/docs/routines",
+          structuredClone(saveRoutine(stored, save).next) as unknown as Schema.Json,
+        );
+        yield* task("third");
+      }).pipe(Effect.provide(runtime));
+      const briefs = agentCalls.filter(({ step }) => step === "work/0").map(({ prompt }) => prompt);
+      assert.deepEqual(
+        briefs.map((brief) => brief.includes("Check the links")),
+        [false, false, true],
+      );
+      assert.include(threadPosts[0]!.text, 'It suggests a routine, "Check the links"');
+      assert.include(threadPosts[1]!.text, "wasn't kept: one like it already waits for you");
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it.live(

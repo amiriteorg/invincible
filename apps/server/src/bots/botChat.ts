@@ -1,5 +1,5 @@
 // A bot's own chat (fork/workflows/BOTS.md, "A bot's chat"): an ordinary thread, kept at `bots/<name>/chat`, whose
-// every turn is given what the bot is told and what it noted. So it streams, speaks, takes files, schedules itself and
+// every turn is given what the bot is told, its routines and what it noted. So it streams, speaks, takes files, schedules itself and
 // asks as any thread does, and an edit to the bot reaches its next turn.
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -9,11 +9,17 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
-import { memoryOf, readBot } from "../../../../fork/workflows/lib/bot.mjs";
+import {
+  memoryOf,
+  readBot,
+  routineLines,
+  routinesOf,
+} from "../../../../fork/workflows/lib/bot.mjs";
 
 /** The id prefix of a bot's chat thread, which `bots.openChat` alone makes. */
 export const BOT_CHAT_THREAD_PREFIX = "bot-chat:";
 export const botChatKey = (name: string) => `bots/${name}/chat`;
+export const botRoutinesKey = (name: string) => `bots/${name}/routines`;
 /** No bot has an empty name, so none can own this key; `t3_workflow` refuses writes to it as to every `bots/` key. */
 export const BOT_HOME_KEY = "bots//home";
 
@@ -57,6 +63,8 @@ export const botOfChat = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, 
 function botChatInstructions(input: {
   readonly name: string;
   readonly instructions: string;
+  /** The routines the owner approved (fork/workflows/BOTS.md, "Routines"). */
+  readonly routines: ReturnType<typeof routinesOf>["approved"];
   readonly memory: ReadonlyArray<string>;
   /** Whether it lives in the owner's Personal project rather than a repository's. */
   readonly personal: boolean;
@@ -65,6 +73,7 @@ function botChatInstructions(input: {
     `You are @${input.name}, one of the owner's bots, in the one ongoing chat they have with you. The owner's instructions to you:`,
     "",
     input.instructions.trim(),
+    ...routineLines(input.routines),
     "",
     "In this chat:",
     "- They come back to it for weeks, often on a phone. Lead with the result, keep it short, and don't repeat what they know.",
@@ -114,6 +123,7 @@ const make = Effect.gen(function* () {
       return botChatInstructions({
         name,
         instructions: bot.instructions,
+        routines: routinesOf(parseAny(yield* stored(botRoutinesKey(name)))).approved,
         memory: memoryOf(parseAny(yield* stored(`bots/${name}/memory`))).lines,
         personal: parseBotHome(yield* stored(BOT_HOME_KEY)) === bot.project,
       });
