@@ -86,9 +86,16 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const libFiles = (yield* fs.exists(path.join(from, "lib")))
-    ? (yield* fs.readDirectory(path.join(from, "lib"))).toSorted().map((name) => `lib/${name}`)
-    : [];
+  // Listed without asking whether it exists: in the Windows app this is inside an archive, whose folders Electron's
+  // fs.access doesn't find.
+  const libFiles = (yield* fs.readDirectory(path.join(from, "lib")).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed<Array<string>>([]),
+    ),
+  ))
+    .toSorted()
+    .map((name) => `lib/${name}`);
   const sharers: Array<string> = [];
   for (const file of SHARERS) {
     if (yield* fs.exists(path.join(from, file))) sharers.push(file);
