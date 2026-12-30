@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -46,12 +47,17 @@ import {
   fixObjects,
   handOver,
   harnessCommand,
+  METER_LAUNCH,
+  openCodeSettings,
   HARNESSES,
   hostZones,
   LAUNCH,
   LOOPBACK,
   loopbackExpected,
   OPENCODE_SETTINGS,
+  OPENCODE_MODELS,
+  OPENCODE_MODELS_SHA256,
+  openCodeModels,
   parseTranscript,
   parseShow,
   probeVerdict,
@@ -97,8 +103,9 @@ import {
   ranPastLimit,
   validationCode,
   validationResume,
+  scanHarness,
 } from "./run.mjs";
-import { cost, looks } from "./lib.mjs";
+import { cost, looks, reachesInstall } from "./lib.mjs";
 
 const NODE = NodePath.dirname(process.execPath);
 const ADD_BROKEN = "export const add = (a, b) => a - b;\n";
@@ -1149,6 +1156,14 @@ NodeTest.test(
     const opencode = harnessCommand("opencode", { state: "/s" });
     NodeAssert.ok(opencode.argv.includes("--model=deepseek/deepseek-flash"));
     NodeAssert.equal(opencode.env.XDG_CONFIG_HOME, "/s/xdg-config");
+    // Its catalogue is the pinned one, copied into the task's state, and its cache the task's own: no catalogue or cache
+    // of another run (the zone user's ~/.cache) is in reach.
+    NodeAssert.equal(opencode.env.OPENCODE_MODELS_PATH, "/s/opencode-models.json");
+    NodeAssert.equal(opencode.env.XDG_CACHE_HOME, "/s/xdg-cache");
+    for (const [variable, value] of Object.entries(opencode.env).filter(([name]) =>
+      name.startsWith("XDG_"),
+    ))
+      NodeAssert.ok(String(value).startsWith("/s/"), variable);
     NodeAssert.deepEqual(OPENCODE_SETTINGS.permissions.at(-1), {
       action: "question",
       resource: "*",
@@ -1172,6 +1187,117 @@ NodeTest.test(
       );
     }
     NodeAssert.throws(() => harnessCommand("codex", { state: "/s" }), /no such harness: codex/u);
+  },
+);
+
+NodeTest.test(
+  "OpenCode's catalogue is the pinned one: deepseek-flash alone, its bytes checked before a run",
+  (t) => {
+    // The file in the repository is the one pinned, and holds DeepSeek's provider with the one model the rig runs.
+    const text = openCodeModels();
+    NodeAssert.equal(
+      NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(OPENCODE_MODELS)).digest("hex"),
+      OPENCODE_MODELS_SHA256,
+    );
+    const catalogue = JSON.parse(text);
+    NodeAssert.deepEqual(Object.keys(catalogue), ["deepseek"]);
+    NodeAssert.deepEqual(Object.keys(catalogue.deepseek.models), ["deepseek-flash"]);
+    NodeAssert.equal(catalogue.deepseek.npm, "@ai-sdk/openai-compatible");
+    // A changed byte is refused by name: no run on a catalogue that isn't the pinned one.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-models-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const changed = NodePath.join(dir, "opencode-models.json");
+    NodeFS.writeFileSync(changed, text.replace('"output": 0.6', '"output": 0.06'));
+    NodeAssert.throws(
+      () => openCodeModels(changed),
+      /OpenCode's catalogue .* isn't the pinned one \(sha256 [0-9a-f]{64}, not [0-9a-f]{64}\)/u,
+    );
+    // The run writes it into the task's state, beside the settings, before the rival starts.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    // A catalogue that isn't the pinned one stops the batch by name, before the rival starts.
+    NodeAssert.match(
+      run,
+      /models = openCodeModels\(\);\n {4}\} catch \(error\) \{\n {6}throw new BatchStop\(/u,
+    );
+    NodeAssert.ok(
+      run.includes("'cat > \"$1/opencode-models.json\"'"),
+      "the checked bytes go to the task's state",
+    );
+  },
+);
+
+NodeTest.test(
+  "a team batch's rivals reach DeepSeek through the meter, offline but for it, and no arm's environment holds a provider key",
+  (t) => {
+    const anthropic = "http://127.0.0.1:38787/deepseek-anthropic";
+    const deepseek = "http://127.0.0.1:38787/deepseek";
+    const claude = harnessCommand("claude-code", { state: "/s", meter: anthropic });
+    NodeAssert.equal(claude.env.ANTHROPIC_BASE_URL, anthropic);
+    NodeAssert.equal(claude.key, "ANTHROPIC_AUTH_TOKEN");
+    for (const [variable, value] of Object.entries({
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      DISABLE_AUTOUPDATER: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+    }))
+      NodeAssert.equal(claude.env[variable], value, variable);
+    const opencode = harnessCommand("opencode", { state: "/s", meter: deepseek });
+    NodeAssert.equal(opencode.key, "DEEPSEEK_API_KEY");
+    for (const variable of [
+      "OPENCODE_DISABLE_AUTOUPDATE",
+      "OPENCODE_DISABLE_MODELS_FETCH",
+      "OPENCODE_DISABLE_CLAUDE_CODE",
+    ])
+      NodeAssert.equal(opencode.env[variable], "1", variable);
+    // OpenCode's DeepSeek provider at the meter: its settings name the base URL; its key is the run's token.
+    NodeAssert.deepEqual(openCodeSettings(deepseek), {
+      ...OPENCODE_SETTINGS,
+      provider: { deepseek: { options: { baseURL: deepseek } } },
+    });
+    NodeAssert.deepEqual(openCodeSettings(null), OPENCODE_SETTINGS);
+    // No arm's environment holds a provider's key: no value that is one, and the key's variable is never given.
+    for (const command of [claude, opencode]) {
+      NodeAssert.equal(command.env[command.key], undefined);
+      for (const [variable, value] of Object.entries(command.env))
+        NodeAssert.ok(!/^sk-|key-value/u.test(String(value)), variable);
+    }
+    // The meter's launch: the run's token from its file into the CLI's variable alone; never the unit's credential.
+    NodeAssert.ok(!METER_LAUNCH.includes("CREDENTIALS_DIRECTORY"));
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-meter-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const token = NodePath.join(root, "meter-token");
+    NodeFS.writeFileSync(token, "meter-run-token\n");
+    const credentials = NodePath.join(root, "credentials");
+    NodeFS.mkdirSync(credentials);
+    NodeFS.writeFileSync(NodePath.join(credentials, "deepseek"), "the-key-value\n");
+    const launch = (file: string) =>
+      NodeChildProcess.spawnSync(
+        "sh",
+        [
+          "-c",
+          METER_LAUNCH,
+          "harness",
+          "sh",
+          "-c",
+          'printf "%s\\n" "$THE_KEY"; env | grep -c "^BASELINE_" || true',
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            CREDENTIALS_DIRECTORY: credentials,
+            BASELINE_KEY_VAR: "THE_KEY",
+            BASELINE_TOKEN_FILE: file,
+          },
+        },
+      );
+    const launched = launch(token);
+    NodeAssert.equal(launched.status, 0, launched.stderr);
+    NodeAssert.deepEqual(launched.stdout.split("\n").slice(0, 2), ["meter-run-token", "0"]);
+    const none = launch(NodePath.join(root, "none"));
+    NodeAssert.notEqual(none.status, 0);
+    NodeAssert.ok(!none.stdout.includes("the-key-value"));
   },
 );
 
@@ -1258,7 +1384,12 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, "../ultra/invz.service"), "utf8"),
     );
     const zone = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "zone.sh"), "utf8");
-    const dropin = directives(/<< DROPIN\n([\s\S]*?)\nDROPIN\n/u.exec(zone)[1]);
+    // The drop-in's own lines, and the key's line key_line gives every harness's but the team's.
+    const dropin = directives(
+      `${/<< DROPIN\n([\s\S]*?)\nDROPIN\n/u.exec(zone)[1]}\n${/^key_line\(\) \{\n([\s\S]*?)\n\}/mu
+        .exec(zone)[1]
+        .replaceAll('echo "', "\n")}`,
+    );
     NodeAssert.deepEqual([...dropin].sort(), [
       "After",
       "BindReadOnlyPaths",
@@ -1317,6 +1448,16 @@ const ZONE_SHOWN = [
   "Environment=PATH=/usr/bin LANG=C.UTF-8",
 ].join("\n");
 
+/** The zone's unit as `systemctl cat` gives it: no credential of its own, the drop-in's key. */
+const ZONE_CAT = [
+  "# /etc/systemd/system/invz-inv2t.service",
+  "[Service]",
+  "User=invz-inv2t",
+  "",
+  "# /etc/systemd/system/invz-inv2t.service.d/baseline.conf",
+  "LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key",
+].join("\n");
+
 /** The baseline drop-in, as zone.sh walls writes it. */
 const DROPIN = [
   "# fork/baseline/zone.sh: the baseline's test zone alone.",
@@ -1333,7 +1474,7 @@ NodeTest.test(
   "the zone's confinement goes in as systemd takes it: unset and empty lists left out, the credential from the drop-in",
   () => {
     const shown = parseShow(ZONE_SHOWN, ZONE_SANDBOX);
-    const copy = sandboxCopy(shown, dropinLines(DROPIN));
+    const copy = sandboxCopy(shown, dropinLines(DROPIN), ZONE_CAT);
     NodeAssert.ok(copy.includes("LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key"));
     NodeAssert.ok(
       copy.includes("CapabilityBoundingSet="),
@@ -1344,9 +1485,41 @@ NodeTest.test(
       NodeAssert.ok(!copy.some((property) => property.startsWith(left)), left);
     }
     NodeAssert.equal(copy.filter((property) => property.startsWith("LoadCredential=")).length, 1);
+  },
+);
+
+// systemd shows LoadCredential as [unprintable] even when the unit has none: a team zone's drop-in has no key (its agents
+// go through the meter), so the copy has none; a credential elsewhere in the zone's unit is never a task's.
+NodeTest.test(
+  "a credential systemd can't print comes from the drop-in alone: none anywhere is none, one outside the drop-in refused",
+  () => {
+    const shown = parseShow(`${ZONE_SHOWN}\nSetCredential=[unprintable]`, ZONE_SANDBOX);
+    const team =
+      "# fork/baseline/zone.sh: the baseline's test zone alone.\n[Service]\nTemporaryFileSystem=/opt:ro";
+    const unit = (unitFile: string, dropin: string) =>
+      [
+        "# /etc/systemd/system/invz-inv2t.service",
+        "[Service]",
+        unitFile,
+        "",
+        "# /etc/systemd/system/invz-inv2t.service.d/baseline.conf",
+        dropin,
+      ].join("\n");
+    const copy = sandboxCopy(shown, dropinLines(team), unit("User=invz-inv2t", team));
+    NodeAssert.deepEqual(
+      copy.filter((property) => /^(?:Load|Set)Credential=/u.test(property)),
+      [],
+    );
+    const rival = sandboxCopy(shown, dropinLines(DROPIN), unit("User=invz-inv2t", DROPIN));
+    NodeAssert.ok(rival.includes("LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key"));
     NodeAssert.throws(
-      () => sandboxCopy(shown, dropinLines("[Service]\nTemporaryFileSystem=/opt:ro")),
-      /the zone's LoadCredential can't be read: not from systemd, nor the drop-in/u,
+      () =>
+        sandboxCopy(
+          shown,
+          dropinLines(team),
+          unit("LoadCredential=server:/etc/invz-inv2t/server.key", team),
+        ),
+      /the zone's unit has LoadCredential outside the baseline drop-in/u,
     );
   },
 );
@@ -1397,7 +1570,7 @@ NodeTest.test(
       shown.get("BindReadOnlyPaths"),
       "/opt/invz-inv2t:/opt/invz-inv2t:rbind /opt/invz-inv2t/releases/abc:/opt/invz-inv2t/releases/abc:rbind",
     );
-    const copy = sandboxCopy(shown, dropinLines(DROPIN));
+    const copy = sandboxCopy(shown, dropinLines(DROPIN), ZONE_CAT);
     const argv = taskUnit("invz-baseline-task-agent-6-1", copy, {
       cwd: "/home/invz-inv2t/projects/baseline/agent-6",
       env: { HOME: "/home/invz-inv2t", BASELINE_KEY_VAR: "DEEPSEEK_API_KEY" },
@@ -2752,6 +2925,19 @@ NodeTest.test(
     t.after(() => NodeFS.rmSync(two, { recursive: true, force: true }));
     taskSelection(two, ["team-3", "team-2"]);
     taskSelection(two, ["team-2", "team-3"]);
+    // A batch's arms too: a held-out batch of five can't go on as the team's three, nor a folder from before as five.
+    const five = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(five, { recursive: true, force: true }));
+    taskSelection(five, undefined, ["A", "B", "C", "D", "E"]);
+    taskSelection(five, undefined, ["A", "B", "C", "D", "E"]);
+    NodeAssert.throws(
+      () => taskSelection(five, undefined),
+      /began with arms A,B,C,D,E, not A,B,C: resume it with --arms A,B,C,D,E/u,
+    );
+    NodeAssert.throws(
+      () => taskSelection(all, undefined, ["A", "B", "C", "D", "E"]),
+      /began with arms A,B,C/u,
+    );
   },
 );
 
@@ -3326,6 +3512,41 @@ NodeTest.test(
   },
 );
 
+// A five-arm team batch runs its rivals (D, E) as itself: their reads outside the copy reach nothing of the install
+// (walls hides it from their units), so the outside rule counts against A to C alone, by each arm's own harness.
+NodeTest.test(
+  "in a team batch, a rival's read outside the copy stays clean while the team's taints",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const entries = [
+      {
+        type: "tool_call",
+        session: "s",
+        id: "c1",
+        name: "bash",
+        args: { command: "grep -r applyPatch ~" },
+      },
+    ];
+    const scan = (arm) =>
+      looks(entries, {
+        project,
+        zone: "inv2t",
+        outside: reachesInstall(scanHarness({ team: true, arm, harness: "team" })),
+      }).map((look) => look.why);
+    for (const arm of ["A", "B", "C"])
+      NodeAssert.deepEqual(scan(arm), ["read or searched outside the task's copy"], arm);
+    for (const arm of ["D", "E"]) NodeAssert.deepEqual(scan(arm), [], arm);
+    NodeAssert.equal(scanHarness({ team: false, arm: undefined, harness: "opencode" }), "opencode");
+    // The runner scans each record by its arm's harness.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    NodeAssert.ok(
+      run.includes(
+        "outside: reachesInstall(scanHarness({ team, arm: task.arm, harness: options.harness })),",
+      ),
+    );
+  },
+);
+
 // TEAM-BENCH.md, "What is counted": the scan is the backstop; a held-out batch (any held-out task, ho-*) runs only where
 // walls proved the installed agent hidden from the team's tool commands, and refuses without a record that says so.
 NodeTest.test(
@@ -3349,6 +3570,81 @@ NodeTest.test(
     NodeAssert.ok(
       refusal > 0 && refusal < run.indexOf("const tasks = team ? teamUnits(listed"),
       "before the batch's tasks",
+    );
+  },
+);
+
+// A meter run opened and then a token that can't be written: the run is on record, so its close has where to land.
+NodeTest.test("a team run's meter is on its record before its token is handed over", () => {
+  const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+  const opened = run.indexOf("meterRun = meterRunFor(task, budget);");
+  const recorded = run.indexOf("record.meter = {", opened);
+  const handed = run.indexOf("putToken(meterToken);", opened);
+  NodeAssert.ok(
+    opened > 0 && recorded > opened && handed > recorded,
+    "record.meter, then putToken",
+  );
+});
+
+// The rivals stop only at the meter's cap (1.5 X); the team's arms at X a session first. The record and report say so.
+NodeTest.test(
+  "each arm's own spend stop is on its record, and the report shows it and the runs the meter stopped",
+  (t) => {
+    NodeAssert.deepEqual(Run.ownSpendStop({ arm: "A" }, 2), {
+      usd: 2,
+      by: "invincible-agent --max-budget-usd, a session",
+    });
+    NodeAssert.equal(Run.ownSpendStop({ arm: "D" }, 2), null);
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-stops-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    NodeFS.mkdirSync(NodePath.join(out, "tasks"));
+    NodeFS.writeFileSync(
+      NodePath.join(out, "meta.json"),
+      JSON.stringify({ harness: "team", budget: "2" }),
+    );
+    const record = (arm: string, meter: Record<string, unknown>, startedAt: string) => ({
+      id: `team-2-${arm.toLowerCase()}`,
+      task: "team-2",
+      arm,
+      split: "files",
+      budget: "2",
+      harness: arm === "D" ? "claude-code" : "team",
+      startedAt,
+      outcome: "finished",
+      runStatus: "completed",
+      pass: false,
+      taint: "clean",
+      looks: [],
+      interventions: 0,
+      usd: 3,
+      wallMinutes: 10,
+      ownSpendStop: Run.ownSpendStop({ arm }, 2),
+      meter: {
+        run: `team-benchmark/team-2-${arm.toLowerCase()}`,
+        capUsd: 3,
+        spentUsd: 3,
+        stopped: false,
+        ...meter,
+      },
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(out, "tasks", "team-2-a.json"),
+      JSON.stringify(record("A", {}, "2026-12-21T00:00:00Z")),
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(out, "tasks", "team-2-d.json"),
+      JSON.stringify(record("D", { stopped: true }, "2026-12-21T00:10:00Z")),
+    );
+    const said = NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "run.mjs"), "report", out, "--harness", "team"],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(said.status, 0, said.stderr);
+    const text = NodeFS.readFileSync(NodePath.join(out, "report.md"), "utf8");
+    NodeAssert.match(
+      text,
+      /## Spend stops\n\n- team-2-a: its own at \$2\.00 \(invincible-agent --max-budget-usd, a session\), the meter's at \$3\.00\n- team-2-d: the meter's alone at \$3\.00; the meter stopped it\n/u,
     );
   },
 );
