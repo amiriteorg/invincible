@@ -245,8 +245,9 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
   );
   const support =
     selectedProvider === undefined ? null : botProviderSupport(selectedProvider, supportOptions);
+  // Closed while it saved or deleted, the sheet is gone, and going on from it would take the page under it away.
   const close = () => {
-    if (navigation.canGoBack()) navigation.goBack();
+    if (navigation.isFocused() && navigation.canGoBack()) navigation.goBack();
   };
 
   const save = () => {
@@ -292,7 +293,8 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
               setComposerDraftText(scopedThreadKey(environmentId, threadId), starter.say);
             }
             setSaving(false);
-            navigation.dispatch(StackActions.replace("Thread", { environmentId, threadId }));
+            if (navigation.isFocused())
+              navigation.dispatch(StackActions.replace("Thread", { environmentId, threadId }));
             return;
           }
         }
@@ -318,7 +320,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
           built.name === "brief"
             ? MORNING_BRIEF_PROMPT
             : MORNING_BRIEF_PROMPT.replace(/^@brief\b/u, `@${built.name}`);
-        if (room !== null && projectEntry !== null) {
+        if (room !== null && projectEntry !== null && navigation.isFocused()) {
           scheduledTaskEditor.startEditor({
             environmentId,
             environmentLabel: environmentPresentation?.entry.target.label ?? "",
@@ -359,7 +361,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
           }
           list.refresh();
           // Not back to the page of the bot that is gone.
-          if (navigation.getState()?.routes.at(-2)?.name === "Bot") {
+          if (navigation.isFocused() && navigation.getState()?.routes.at(-2)?.name === "Bot") {
             navigation.dispatch(StackActions.pop(2));
           } else close();
         });

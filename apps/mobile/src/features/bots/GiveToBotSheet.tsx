@@ -83,9 +83,11 @@ export function GiveToBotSheet({ route }: StaticScreenProps<GiveToBotParams>) {
       setError(failure instanceof Error ? failure.message : String(failure));
       return;
     }
-    navigation.dispatch(
-      StackActions.replace("WorkflowRun", { environmentId, runId: result.value.runId }),
-    );
+    // Closed while it was given, the sheet is gone, and its place is the page it was opened from.
+    if (navigation.isFocused())
+      navigation.dispatch(
+        StackActions.replace("WorkflowRun", { environmentId, runId: result.value.runId }),
+      );
   };
 
   return (
