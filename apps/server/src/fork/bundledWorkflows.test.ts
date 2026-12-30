@@ -134,6 +134,34 @@ it.live(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.live(
+  "a release inside an app's archive, where a folder seems not to exist, puts lib/ in too",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* tempFolder;
+      const release = NodePath.join(root, "server.asar", "fork", "workflows");
+      const lib = NodePath.join(release, "lib");
+      NodeFS.mkdirSync(lib, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(release, "bot.ts"), "// bot\n");
+      const into = NodePath.join(root, "workflows");
+      // As the Windows app before this left it: the bot recorded, without its lib/.
+      yield* installBundledWorkflows(release, into);
+      NodeFS.writeFileSync(NodePath.join(lib, "bot.mjs"), "// lib\n");
+
+      // Electron's fs.access finds an archive's files, but not its folders, which readdir lists all the same.
+      const baseFs = yield* FileSystem.FileSystem;
+      const archiveFs = Layer.succeed(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({
+          ...baseFs,
+          exists: (target) => (target === lib ? Effect.succeed(false) : baseFs.exists(target)),
+        }),
+      );
+      const report = yield* installBundledWorkflows(release, into).pipe(Effect.provide(archiveFs));
+      assert.deepStrictEqual(report.installed, ["lib/bot.mjs"]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it("finds the release's fork/workflows above the running server, in its source or its build", () => {
   const found = bundledWorkflowsNear(NodePath.join(import.meta.dirname, "x.ts"));
   assert.strictEqual(Option.getOrUndefined(found), BUNDLED);
