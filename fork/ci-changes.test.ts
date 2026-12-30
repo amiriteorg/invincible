@@ -31,6 +31,16 @@ NodeTest.test("a change to the fork's own files runs none of upstream's jobs", (
     NodeAssert.equal(outputs[job], false, `${job} runs`);
 });
 
+// Upstream's jobs ask for Blacksmith's runners, which the fork has none of: such a job waits, and the required Check with it.
+NodeTest.test("every job of CI runs on a runner GitHub hosts", () => {
+  const ci = NodeFS.readFileSync(NodePath.join(ROOT, ".github/workflows/ci.yml"), "utf8");
+  const runners = [...ci.matchAll(/^ {4}runs-on: *(.*)$/gm)].map(([, runner]) => runner!);
+  NodeAssert.equal(runners.length, ci.split("runs-on:").length - 1);
+  NodeAssert.ok(runners.length > 0);
+  for (const runner of runners)
+    NodeAssert.match(runner, /^(?:ubuntu-24\.04|macos-\d+(?:-intel)?)$/);
+});
+
 /** Upstream's files that can import a fork file: the folder walked, not git's list, as a gate's tree has no .git. */
 function upstreamSources(): ReadonlyArray<string> {
   const out: Array<string> = [];
