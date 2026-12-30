@@ -347,7 +347,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
     if (name === undefined) return;
     Dialog.confirm({
       title: `Delete @${name}?`,
-      message: "This removes what it's told and what it noted. Its chat is archived.",
+      message: "This removes what it's told, what it noted and its routines. Its chat is archived.",
       confirmText: "Delete",
       destructive: true,
       onConfirm: () => {
