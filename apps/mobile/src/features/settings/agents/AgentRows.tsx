@@ -12,7 +12,6 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { SettingsProviderRow } from "../components/SettingsProviderRow";
 import type { SettingsTarget } from "../settings-environment-filter";
 import {
   agentControls,
@@ -26,6 +25,7 @@ import {
   type AgentRow,
 } from "./agent-list";
 import { readSavedAgents, useAgentCommand, useServerProviders } from "./agent-hooks";
+import { SettingsProviderRow } from "./SettingsProviderRow";
 
 // The fork's words, in English until it translates them (FORK.md).
 const INVINCIBLE_AGENT = "Invincible-Agent";
