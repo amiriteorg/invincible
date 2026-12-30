@@ -476,7 +476,8 @@ export function OwnerMemoryPanel({ environmentId }: { readonly environmentId: En
             <Button
               size="sm"
               variant="outline"
-              disabled={current === null || current.total === 0}
+              // Not off at no items: bots' own notes and suggested routines, which it clears too, aren't counted here.
+              disabled={current === null}
               onClick={() => setDeletingAll({ typed: "" })}
             >
               Delete all memory…

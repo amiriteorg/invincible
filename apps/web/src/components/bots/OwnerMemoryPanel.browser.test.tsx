@@ -286,6 +286,8 @@ describe("OwnerMemoryPanel", () => {
 
     await expect.element(screen.getByText("Nothing remembered yet")).toBeVisible();
     await expect.element(screen.getByText(/Recording is on\./)).toBeVisible();
+    // Bots' own notes and suggested routines aren't items, and this is what clears them.
+    await expect.element(screen.getByRole("button", { name: "Delete all memory…" })).toBeEnabled();
     const recording = screen.getByRole("switch");
     await expect.element(recording).toBeChecked();
     await recording.click();
