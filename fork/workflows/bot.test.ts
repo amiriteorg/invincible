@@ -2044,10 +2044,19 @@ NodeTest.test("an improved routine takes the place of the one it names, once app
     ["Old.", "Old."],
   );
   NodeAssert.equal(routinesOf(next).suggested[0]!.replaces, "a");
-  const { approved } = routinesOf(saveRoutine(next, { ...better, id: "run-1", at }).next);
+  // Another suggestion for the same routine still takes its place once the first one has.
+  const both = suggested(next, "run-2", { ...better, title: "Do a best" }).next;
+  const first = saveRoutine(both, { ...better, id: "run-1", at }).next;
+  NodeAssert.deepEqual(
+    routinesOf(first).approved.map(({ title }) => title),
+    ["Do a well", "Do b"],
+  );
+  const { approved } = routinesOf(
+    saveRoutine(first, { id: "run-2", title: "Do a best", text: "Best.", at }).next,
+  );
   NodeAssert.deepEqual(
     approved.map(({ title }) => title),
-    ["Do a well", "Do b"],
+    ["Do a best", "Do b"],
   );
 });
 

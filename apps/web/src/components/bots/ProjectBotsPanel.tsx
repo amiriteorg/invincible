@@ -184,7 +184,11 @@ function BotCard({
               </Badge>
             ) : null}
             {toReview !== null ? (
-              <Badge size="sm" variant="info" render={<Link {...page} />}>
+              <Badge
+                size="sm"
+                variant="info"
+                render={<Link {...page} aria-label={`${toReview}, @${name}`} />}
+              >
                 {toReview}
               </Badge>
             ) : null}

@@ -56,7 +56,7 @@ function Suggestion(props: {
 }) {
   const { routine, replaced, changes } = props;
   const [comparing, setComparing] = useState(false);
-  const [changing, setChanging] = useState<"approve" | "decline" | null>(null);
+  const [changing, setChanging] = useState<"approve" | "decline" | "done" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const caution = routineCaution(routine);
   const disabled = props.disabled || changing !== null;
@@ -68,11 +68,11 @@ function Suggestion(props: {
     const refused = await (kind === "approve"
       ? changes.save({ id, title, text })
       : changes.remove(id));
-    // Done, it leaves the list: until then the buttons stay off.
-    if (refused === null) return;
-    setChanging(null);
+    setChanging(refused === null ? "done" : null);
     setError(refused);
   };
+  // Answered, it is gone at once, even while the list that no longer has it can't be read.
+  if (changing === "done") return null;
   return (
     <View className="gap-2.5 rounded-2xl border border-separator bg-grouped-card px-4 py-3">
       <Text className="font-t3-medium text-sm text-primary-text">Suggested routine</Text>
@@ -206,7 +206,7 @@ export function BotRoutines({
 }) {
   const { environmentId, project, name } = bot;
   const navigation = useNavigation();
-  const { data, error } = useEnvironmentQuery(
+  const { data, error, refresh } = useEnvironmentQuery(
     serverEnvironment.botRoutines({ environmentId, input: { project, name } }),
   );
   const canChange = useAtomValue(serverEnvironment.saveBotRoutine.permissionAtom(environmentId));
@@ -249,16 +249,22 @@ export function BotRoutines({
         />
       ))}
       <ListSection title="Routines" footer={routinesAbout(personal)}>
+        {error === null ? null : (
+          <View className="flex-row items-center gap-3 px-4 py-2.5">
+            <Text className="min-w-0 flex-1 text-sm text-danger-foreground">{error}</Text>
+            <Button size="compact" label="Try again" onPress={refresh} />
+          </View>
+        )}
         {data === null ? (
-          <Text className="px-4 py-3 text-sm text-foreground-muted">
-            {error ?? "Loading its routines…"}
-          </Text>
+          error === null ? (
+            <Text className="px-4 py-3 text-sm text-foreground-muted">Loading its routines…</Text>
+          ) : null
         ) : (
           data.approved.map((routine, index) => (
             <Approved
               key={routine.id}
               routine={routine}
-              separated={index > 0}
+              separated={index > 0 || error !== null}
               canChange={canChange}
               disabled={!connected}
               onEdit={() => edit("approved", routine)}
@@ -273,7 +279,7 @@ export function BotRoutines({
             disabled={!connected}
             className={cn(
               "min-h-[44px] justify-center px-4 py-2.5 active:bg-subtle disabled:opacity-45",
-              data.approved.length > 0 && "border-t border-border-subtle",
+              (data.approved.length > 0 || error !== null) && "border-t border-border-subtle",
             )}
             onPress={() => edit("new", null)}
           >

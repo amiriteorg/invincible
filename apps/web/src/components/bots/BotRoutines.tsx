@@ -23,6 +23,8 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ChevronDownIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useId, useState } from "react";
 
+import { textDirection } from "~/textDirection";
+
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -82,7 +84,10 @@ type RoutineChanges = ReturnType<typeof useRoutineChanges>;
 
 function RoutineText({ text }: { readonly text: string }) {
   return (
-    <p className="whitespace-pre-wrap break-words text-foreground text-sm leading-relaxed">
+    <p
+      dir={textDirection(text)}
+      className="whitespace-pre-wrap break-words text-foreground text-sm leading-relaxed"
+    >
       {text}
     </p>
   );
@@ -105,7 +110,7 @@ function Suggestion({
   readonly onEdit: () => void;
 }) {
   const titleId = useId();
-  const [changing, setChanging] = useState<"approve" | "decline" | null>(null);
+  const [changing, setChanging] = useState<"approve" | "decline" | "done" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const caution = routineCaution(routine);
   const change = async (kind: "approve" | "decline") => {
@@ -116,11 +121,11 @@ function Suggestion({
     const refused = await (kind === "approve"
       ? changes.save({ id, title, text })
       : changes.remove(id));
-    // Done, it leaves the list: until then the buttons stay off.
-    if (refused === null) return;
-    setChanging(null);
+    setChanging(refused === null ? "done" : null);
     setError(refused);
   };
+  // Answered, it is gone at once, even while the list that no longer has it can't be read.
+  if (changing === "done") return null;
   return (
     <article
       aria-labelledby={titleId}
@@ -400,7 +405,7 @@ export function BotRoutines({
   readonly personal: boolean;
 }) {
   const { environmentId, project, name } = bot;
-  const { data, error } = useEnvironmentQuery(
+  const { data, error, refresh } = useEnvironmentQuery(
     serverEnvironment.botRoutines({ environmentId, input: { project, name } }),
   );
   const canChange = useAtomValue(serverEnvironment.saveBotRoutine.permissionAtom(environmentId));
@@ -425,12 +430,18 @@ export function BotRoutines({
         </div>
         <p className="text-muted-foreground text-sm">{routinesAbout(personal)}</p>
       </div>
+      {error === null ? null : (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <p className="min-w-0 break-words text-destructive-foreground text-sm">{error}</p>
+          <Button size="xs" variant="outline" onClick={refresh}>
+            Try again
+          </Button>
+        </div>
+      )}
       {data === null ? (
         error === null ? (
           <Skeleton className="h-11" />
-        ) : (
-          <p className="text-destructive-foreground text-sm">{error}</p>
-        )
+        ) : null
       ) : (
         <>
           {data.suggested.map((routine) => (

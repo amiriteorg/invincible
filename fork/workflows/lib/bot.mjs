@@ -1329,11 +1329,19 @@ export function saveRoutine(stored, { id, newId, title: givenTitle, text: givenT
     return refuse(`a bot keeps ${MAX_ROUTINES} routines: remove one first`);
   }
   const routine = { id: id ?? newId, title, text, at };
+  const replaced = now.approved[place]?.id;
   return {
     next: {
       ...now,
       approved: place === -1 ? [...now.approved, routine] : now.approved.with(place, routine),
-      suggested: now.suggested.filter((one) => one !== suggestion),
+      // The routine takes the id of the suggestion it came from, so another one for the same place follows it there.
+      suggested: now.suggested
+        .filter((one) => one !== suggestion)
+        .map((one) =>
+          replaced !== undefined && one.replaces === replaced
+            ? { ...one, replaces: routine.id }
+            : one,
+        ),
     },
     problem: null,
   };

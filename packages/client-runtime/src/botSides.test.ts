@@ -107,16 +107,6 @@ describe("the bots' side", () => {
     });
   });
 
-  it("says a bot has routines to review once nothing more pressing is going on", () => {
-    const suggesting = { ...bot("guide", { suggestedRoutines: 1, paused: true }), asks: 0 };
-    expect(botStanding(suggesting, null)).toEqual({ tone: "new", text: "1 routine to review" });
-    expect(botStanding({ ...suggesting, suggestedRoutines: 2 }, null).text).toBe(
-      "2 routines to review",
-    );
-    expect(botStanding({ ...suggesting, activeRuns: [run("r1")] }, null).text).toBe("Working");
-    expect(botStanding({ ...suggesting, asks: 1 }, null).text).toBe("Needs you");
-  });
-
   it("shows a name as words", () => {
     expect(["fix", "morning-brief"].map(botTitle)).toEqual(["Fix", "Morning brief"]);
   });

@@ -2525,6 +2525,8 @@ export function createServerEnvironmentAtoms<R, E>(
     deleteAllBotMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:memory:delete-all",
       tag: WS_METHODS.botsMemoryDeleteAll,
+      // The routines that wait for the owner go with it.
+      onSuccess: noteBotChange,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     // Fork: skills installed once for every agent (apps/server/src/fork/skillInstaller.ts), a guarded read.

@@ -54,8 +54,9 @@ export function BotRoutineSheet({ route }: StaticScreenProps<BotRoutineParams>) 
       text: text.trim(),
     });
     setSaving(false);
-    if (refused === null) close();
-    else setError(refused);
+    if (refused !== null) setError(refused);
+    // Closed while it saved, the sheet is gone, and going back would close the page under it.
+    else if (navigation.isFocused()) close();
   };
   return (
     <View className="flex-1 bg-screen">
