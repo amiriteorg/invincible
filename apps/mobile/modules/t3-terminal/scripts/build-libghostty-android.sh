@@ -129,6 +129,9 @@ build_root="$(mktemp -d)"
 trap 'rm -rf "${build_root}"' EXIT
 mkdir -p "${VENDOR_DIR}/include"
 
+# Zig 0.17.0 crashes in a build whose lazy packages aren't cached yet, so they are fetched first.
+(cd "${GHOSTTY_SOURCE_DIR}" && "${GHOSTTY_ZIG}" build --fetch=all)
+
 for entry in "${targets[@]}"; do
   abi="${entry%%:*}"
   [[ "$requested_abi" == all || "$abi" == "$requested_abi" ]] || continue
