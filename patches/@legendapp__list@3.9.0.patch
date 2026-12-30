@@ -475,7 +475,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..b2670238f4b5a9f55119e44db0a3f4c1
          var _a3;
          return (_a3 = ctx.viewRefs.get(findContainerId(ctx, getId(state, index)))) == null ? void 0 : _a3.current;
 diff --git a/react.js b/react.js
-index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205d2ce8e7e 100644
+index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..30d6bb48fbb42ec44d9bcb8ea4b205e76a079f47 100644
 --- a/react.js
 +++ b/react.js
 @@ -1629,6 +1629,12 @@ function finishInitialScroll(ctx, options) {
@@ -621,20 +621,59 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
      }
    }, [ctx, containerLayoutEpoch]);
    return children;
-@@ -6402,6 +6453,12 @@ function createResizeObserver(element, callback) {
+@@ -6362,10 +6413,14 @@ function Separator({ ItemSeparatorComponent, leadingItem }) {
+ }
+ 
+ // src/hooks/createResizeObserver.ts
+-var globalResizeObserver = null;
+-function getGlobalResizeObserver() {
+-  if (!globalResizeObserver) {
+-    globalResizeObserver = new ResizeObserver((entries) => {
++// T3 patch: an observer reports when the window that made it draws, so each window gets its own.
++// One made by the main window misses resizes of a pop-out while the main window is idle.
++var resizeObservers = /* @__PURE__ */ new WeakMap();
++function getResizeObserver(element) {
++  const view = element.ownerDocument.defaultView || window;
++  let resizeObserver = resizeObservers.get(view);
++  if (!resizeObserver) {
++    resizeObserver = new view.ResizeObserver((entries) => {
+       batchItemSizeUpdates(() => {
+         for (const entry of entries) {
+           const callbacks = callbackMap.get(entry.target);
+@@ -6377,8 +6432,9 @@ function getGlobalResizeObserver() {
+         }
+       });
+     });
++    resizeObservers.set(view, resizeObserver);
+   }
+-  return globalResizeObserver;
++  return resizeObserver;
+ }
+ var callbackMap = /* @__PURE__ */ new WeakMap();
+ function createResizeObserver(element, callback) {
+@@ -6387,7 +6443,7 @@ function createResizeObserver(element, callback) {
+     return () => {
+     };
+   }
+-  const observer = getGlobalResizeObserver();
++  const observer = getResizeObserver(element);
+   const callbacks = (_a3 = callbackMap.get(element)) != null ? _a3 : /* @__PURE__ */ new Set();
+   if (callbacks.size === 0) {
+     callbackMap.set(element, callbacks);
+@@ -6402,6 +6458,12 @@ function createResizeObserver(element, callback) {
      }
    };
  }
 +function reobserveSize(element) {
 +  if (typeof ResizeObserver === "undefined" || !callbackMap.has(element)) return;
-+  const observer = getGlobalResizeObserver();
++  const observer = getResizeObserver(element);
 +  observer.unobserve(element);
 +  observer.observe(element, { box: "border-box" });
 +}
  function useLatestRef(value) {
    const ref = React3__namespace.useRef(value);
    ref.current = value;
-@@ -6415,7 +6472,8 @@ function useOnLayoutSync({
+@@ -6415,7 +6477,8 @@ function useOnLayoutSync({
    onLayoutProp,
    onLayoutChange,
    webLayoutResync,
@@ -644,7 +683,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
  }, deps) {
    const callbacks = useLatestRef({ onLayoutChange, onLayoutProp, webLayoutResync });
    const onExternalLayout = React3.useCallback(
-@@ -6448,7 +6506,7 @@ function useOnLayoutSync({
+@@ -6448,7 +6511,7 @@ function useOnLayoutSync({
        emit(toLayout(rect), true);
        prevRect = rect;
      }
@@ -653,7 +692,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
        var _a4, _b2, _c;
        const target = entry.target instanceof HTMLElement ? entry.target : void 0;
        const borderBoxSize = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
-@@ -6458,7 +6516,10 @@ function useOnLayoutSync({
+@@ -6458,7 +6521,10 @@ function useOnLayoutSync({
          top: entry.contentRect.top,
          width: borderBoxSize.inlineSize
        } : (_a4 = target == null ? void 0 : target.getBoundingClientRect()) != null ? _a4 : entry.contentRect;
@@ -665,7 +704,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
        const didSizeChange = previousRect === void 0 || rectObserved.width !== previousRect.width || rectObserved.height !== previousRect.height;
        prevRect = rectObserved;
        const shouldResyncLayout = !!((_c = (_b2 = callbacks.current).webLayoutResync) == null ? void 0 : _c.call(_b2));
-@@ -6466,7 +6527,26 @@ function useOnLayoutSync({
+@@ -6466,7 +6532,26 @@ function useOnLayoutSync({
          emit(toLayout(rectObserved), false);
        }
      });
@@ -693,7 +732,16 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
    return webExternalScroll ? { onLayout: onExternalLayout } : {};
  }
  function toLayout(rect) {
-@@ -7842,10 +7922,10 @@ function useStableRenderComponent(renderComponent, mapProps) {
+@@ -7024,7 +7109,7 @@ function ownsScrollInput(target, scroller, horizontal, direction = 0) {
+ // src/components/observeScrollLayout.ts
+ function observeScrollLayout(element, owner, onLayout) {
+   if (owner === null) return;
+-  const resizeObserver = new ResizeObserver(onLayout);
++  const resizeObserver = new (element.ownerDocument.defaultView || window).ResizeObserver(onLayout);
+   const mutationObserver = owner === void 0 ? void 0 : new MutationObserver(observe);
+   function observe() {
+     resizeObserver.disconnect();
+@@ -7842,10 +7927,10 @@ function useStableRenderComponent(renderComponent, mapProps) {
      [mapPropsRef, renderComponentRef]
    );
  }
@@ -706,7 +754,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
    return /* @__PURE__ */ React3__namespace.createElement("div", { ...rest, ref }, children);
  };
  var subscribeScreenReader = () => () => {
-@@ -7922,6 +8002,16 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -7922,6 +8007,16 @@ var ListComponent = typedMemo(function ListComponent2({
    );
    const ScrollComponent = renderScrollComponent ? CustomScrollComponent : ListComponentScrollView;
    const SnapOrScroll = snapToIndices ? SnapWrapper : ScrollComponent;
@@ -723,7 +771,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
    const updateFooterSize = React3.useCallback(
      (size, afterSizeUpdate) => {
        var _a4;
-@@ -7976,7 +8066,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -7976,7 +8071,7 @@ var ListComponent = typedMemo(function ListComponent2({
      },
      [horizontal, onLayoutFooter, updateFooterSize]
    );
@@ -732,7 +780,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
    const renderRows = canRender && !ListEmptyComponent;
    const extentFooter = void 0;
    return /* @__PURE__ */ React3__namespace.createElement(
-@@ -8000,7 +8090,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -8000,7 +8095,7 @@ var ListComponent = typedMemo(function ListComponent2({
        style: autoOtherAxisStyle ? [autoOtherAxisStyle, style] : style
      },
      Platform.OS !== "web",
@@ -741,7 +789,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
      ListEmptyComponent && getComponent(ListEmptyComponent),
      shouldRenderAlignItemsAtEndSpacer && /* @__PURE__ */ React3__namespace.createElement(AlignItemsAtEndSpacer, { horizontal }),
      (renderRows || extentFooter) && /* @__PURE__ */ React3__namespace.createElement(
-@@ -8909,7 +8999,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -8909,7 +9004,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          runScrollRequest(
            pendingScroll.token,
            state.pendingScrollResolve,
@@ -755,7 +803,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
            () => isScrollToIndexReady(state.props.data.length - 1, true)
          );
        }
-@@ -9024,7 +9119,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -9024,7 +9124,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,
@@ -768,7 +816,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..e51d16986b9e6f004de4a1183a85e205
          var _a3;
          return (_a3 = ctx.viewRefs.get(findContainerId(ctx, getId(state, index)))) == null ? void 0 : _a3.current;
 diff --git a/react.mjs b/react.mjs
-index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc71b88dcf0 100644
+index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..95b8caaf412995a0da822cda9f41444c1e7c5d11 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -1608,6 +1608,12 @@ function finishInitialScroll(ctx, options) {
@@ -914,20 +962,59 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
      }
    }, [ctx, containerLayoutEpoch]);
    return children;
-@@ -6381,6 +6432,12 @@ function createResizeObserver(element, callback) {
+@@ -6341,10 +6392,14 @@ function Separator({ ItemSeparatorComponent, leadingItem }) {
+ }
+ 
+ // src/hooks/createResizeObserver.ts
+-var globalResizeObserver = null;
+-function getGlobalResizeObserver() {
+-  if (!globalResizeObserver) {
+-    globalResizeObserver = new ResizeObserver((entries) => {
++// T3 patch: an observer reports when the window that made it draws, so each window gets its own.
++// One made by the main window misses resizes of a pop-out while the main window is idle.
++var resizeObservers = /* @__PURE__ */ new WeakMap();
++function getResizeObserver(element) {
++  const view = element.ownerDocument.defaultView || window;
++  let resizeObserver = resizeObservers.get(view);
++  if (!resizeObserver) {
++    resizeObserver = new view.ResizeObserver((entries) => {
+       batchItemSizeUpdates(() => {
+         for (const entry of entries) {
+           const callbacks = callbackMap.get(entry.target);
+@@ -6356,8 +6411,9 @@ function getGlobalResizeObserver() {
+         }
+       });
+     });
++    resizeObservers.set(view, resizeObserver);
+   }
+-  return globalResizeObserver;
++  return resizeObserver;
+ }
+ var callbackMap = /* @__PURE__ */ new WeakMap();
+ function createResizeObserver(element, callback) {
+@@ -6366,7 +6422,7 @@ function createResizeObserver(element, callback) {
+     return () => {
+     };
+   }
+-  const observer = getGlobalResizeObserver();
++  const observer = getResizeObserver(element);
+   const callbacks = (_a3 = callbackMap.get(element)) != null ? _a3 : /* @__PURE__ */ new Set();
+   if (callbacks.size === 0) {
+     callbackMap.set(element, callbacks);
+@@ -6381,6 +6437,12 @@ function createResizeObserver(element, callback) {
      }
    };
  }
 +function reobserveSize(element) {
 +  if (typeof ResizeObserver === "undefined" || !callbackMap.has(element)) return;
-+  const observer = getGlobalResizeObserver();
++  const observer = getResizeObserver(element);
 +  observer.unobserve(element);
 +  observer.observe(element, { box: "border-box" });
 +}
  function useLatestRef(value) {
    const ref = React3.useRef(value);
    ref.current = value;
-@@ -6394,7 +6451,8 @@ function useOnLayoutSync({
+@@ -6394,7 +6456,8 @@ function useOnLayoutSync({
    onLayoutProp,
    onLayoutChange,
    webLayoutResync,
@@ -937,7 +1024,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
  }, deps) {
    const callbacks = useLatestRef({ onLayoutChange, onLayoutProp, webLayoutResync });
    const onExternalLayout = useCallback(
-@@ -6427,7 +6485,7 @@ function useOnLayoutSync({
+@@ -6427,7 +6490,7 @@ function useOnLayoutSync({
        emit(toLayout(rect), true);
        prevRect = rect;
      }
@@ -946,7 +1033,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
        var _a4, _b2, _c;
        const target = entry.target instanceof HTMLElement ? entry.target : void 0;
        const borderBoxSize = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
-@@ -6437,7 +6495,10 @@ function useOnLayoutSync({
+@@ -6437,7 +6500,10 @@ function useOnLayoutSync({
          top: entry.contentRect.top,
          width: borderBoxSize.inlineSize
        } : (_a4 = target == null ? void 0 : target.getBoundingClientRect()) != null ? _a4 : entry.contentRect;
@@ -958,7 +1045,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
        const didSizeChange = previousRect === void 0 || rectObserved.width !== previousRect.width || rectObserved.height !== previousRect.height;
        prevRect = rectObserved;
        const shouldResyncLayout = !!((_c = (_b2 = callbacks.current).webLayoutResync) == null ? void 0 : _c.call(_b2));
-@@ -6445,7 +6506,26 @@ function useOnLayoutSync({
+@@ -6445,7 +6511,26 @@ function useOnLayoutSync({
          emit(toLayout(rectObserved), false);
        }
      });
@@ -986,7 +1073,16 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
    return webExternalScroll ? { onLayout: onExternalLayout } : {};
  }
  function toLayout(rect) {
-@@ -7821,10 +7901,10 @@ function useStableRenderComponent(renderComponent, mapProps) {
+@@ -7003,7 +7088,7 @@ function ownsScrollInput(target, scroller, horizontal, direction = 0) {
+ // src/components/observeScrollLayout.ts
+ function observeScrollLayout(element, owner, onLayout) {
+   if (owner === null) return;
+-  const resizeObserver = new ResizeObserver(onLayout);
++  const resizeObserver = new (element.ownerDocument.defaultView || window).ResizeObserver(onLayout);
+   const mutationObserver = owner === void 0 ? void 0 : new MutationObserver(observe);
+   function observe() {
+     resizeObserver.disconnect();
+@@ -7821,10 +7906,10 @@ function useStableRenderComponent(renderComponent, mapProps) {
      [mapPropsRef, renderComponentRef]
    );
  }
@@ -999,7 +1095,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
    return /* @__PURE__ */ React3.createElement("div", { ...rest, ref }, children);
  };
  var subscribeScreenReader = () => () => {
-@@ -7901,6 +7981,16 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -7901,6 +7986,16 @@ var ListComponent = typedMemo(function ListComponent2({
    );
    const ScrollComponent = renderScrollComponent ? CustomScrollComponent : ListComponentScrollView;
    const SnapOrScroll = snapToIndices ? SnapWrapper : ScrollComponent;
@@ -1016,7 +1112,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
    const updateFooterSize = useCallback(
      (size, afterSizeUpdate) => {
        var _a4;
-@@ -7955,7 +8045,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -7955,7 +8050,7 @@ var ListComponent = typedMemo(function ListComponent2({
      },
      [horizontal, onLayoutFooter, updateFooterSize]
    );
@@ -1025,7 +1121,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
    const renderRows = canRender && !ListEmptyComponent;
    const extentFooter = void 0;
    return /* @__PURE__ */ React3.createElement(
-@@ -7979,7 +8069,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -7979,7 +8074,7 @@ var ListComponent = typedMemo(function ListComponent2({
        style: autoOtherAxisStyle ? [autoOtherAxisStyle, style] : style
      },
      Platform.OS !== "web",
@@ -1034,7 +1130,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
      ListEmptyComponent && getComponent(ListEmptyComponent),
      shouldRenderAlignItemsAtEndSpacer && /* @__PURE__ */ React3.createElement(AlignItemsAtEndSpacer, { horizontal }),
      (renderRows || extentFooter) && /* @__PURE__ */ React3.createElement(
-@@ -8888,7 +8978,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -8888,7 +8983,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          runScrollRequest(
            pendingScroll.token,
            state.pendingScrollResolve,
@@ -1048,7 +1144,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..9cec65063862ffc671fc7614edcd5dc7
            () => isScrollToIndexReady(state.props.data.length - 1, true)
          );
        }
-@@ -9003,7 +9098,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -9003,7 +9103,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,

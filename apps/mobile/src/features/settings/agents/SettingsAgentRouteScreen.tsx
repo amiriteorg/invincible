@@ -2,6 +2,7 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import * as Clipboard from "expo-clipboard";
 import { withAgentModels } from "@t3tools/client-runtime/invincible-agent";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
+import { canUpdateProvider, isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
 import { usageAccessReadsLabel } from "@t3tools/client-runtime/state/usage-access";
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -26,7 +27,6 @@ import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
-import { canUpdateEnvironmentProvider } from "../environment-maintenance";
 import { usageProviderKind } from "../../usage/usageProviders";
 import type { SettingsTarget } from "../settings-environment-filter";
 import {
@@ -147,8 +147,7 @@ function AgentSections({
   const readsUsage = usageProviderKind(row.driver) !== null;
   const usageAccessAllowed = row.instance?.usageAccess === "allowed";
   const driverLabel = providerClients.get(row.driver)?.label ?? String(row.driver);
-  const updating =
-    provider?.updateState?.status === "running" || provider?.updateState?.status === "queued";
+  const updating = provider !== undefined && isProviderUpdateActive(provider);
   const recommendedVersion = provider?.compatibilityAdvisory?.recommendedVersion;
   const canInstallRecommended =
     provider !== undefined &&
@@ -156,7 +155,7 @@ function AgentSections({
     Boolean(recommendedVersion) &&
     provider.versionAdvisory?.canInstallVersion === true &&
     !updating;
-  const canUpdate = provider !== undefined && enabled && canUpdateEnvironmentProvider(provider);
+  const canUpdate = provider !== undefined && enabled && !updating && canUpdateProvider(provider);
   // Looked up on the user's word, whatever the server's update-checks setting.
   const canCheck = enabled && !canUpdate && !updating && agentUpdateCheck(provider).offered;
   // An agent the server updates itself runs another version than its release's (Invincible-Agent).
