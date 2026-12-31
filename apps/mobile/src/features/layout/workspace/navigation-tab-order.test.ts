@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { effectiveHiddenNavigationTabs, visibleNavigationTabs } from "./navigation-tab-order";
+import {
+  effectiveHiddenNavigationTabs,
+  moveNavigationTab,
+  overflowNavigationTabs,
+  visibleNavigationTabs,
+} from "./navigation-tab-order";
 
 describe("navigation tab order", () => {
   it("keeps the other shared entry available when its remembered holder is hidden", () => {
@@ -14,8 +19,9 @@ describe("navigation tab order", () => {
       "threads",
       "pullRequests",
       "workflows",
-      "usage",
     ]);
+    // Three sections and Settings fill the bar; the one left over opens from Settings.
+    expect(overflowNavigationTabs(undefined, activeHidden)).toEqual(["usage"]);
     expect(
       visibleNavigationTabs(
         undefined,
@@ -24,6 +30,18 @@ describe("navigation tab order", () => {
     ).toEqual(["threads", "workflows", "usage"]);
     expect(
       visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "threads", "issues")),
-    ).toEqual(["threads", "issues", "workflows", "usage"]);
+    ).toEqual(["threads", "issues", "workflows"]);
+  });
+
+  it("moves pull requests and issues together, as they share a slot", () => {
+    const down = moveNavigationTab(undefined, "issues", 2);
+    expect(down).toEqual(["threads", "workflows", "pullRequests", "issues", "usage"]);
+    expect(moveNavigationTab(down, "pullRequests", 0)).toEqual([
+      "pullRequests",
+      "issues",
+      "threads",
+      "workflows",
+      "usage",
+    ]);
   });
 });

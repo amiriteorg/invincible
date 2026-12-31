@@ -6,8 +6,11 @@ import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  BAR_TAB_CAPACITY,
   moveNavigationTab,
   navigationCustomizationAvailable,
+  navigationSlot,
+  navigationSlots,
   toggleNavigationTabVisibility,
   resolveHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tab-order";
@@ -34,8 +37,9 @@ export function SettingsNavigationRouteScreen() {
   const insets = useSafeAreaInsets();
   const order = useNavigationTabOrder();
   const { layout } = useAdaptiveWorkspaceLayout();
-  const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : 4;
-  const enabled = useEnabledNavigationTabs();
+  const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : BAR_TAB_CAPACITY;
+  const slots = navigationSlots(order);
+  const enabled = useEnabledNavigationTabs().map(navigationSlot);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const hidden = resolveHiddenNavigationTabs(
     AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
@@ -52,7 +56,10 @@ export function SettingsNavigationRouteScreen() {
       >
         <Text className="px-2 text-sm text-foreground-muted">
           {customizable
-            ? gt`Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.`
+            ? BAR_TAB_CAPACITY === 4
+              ? gt`Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.`
+              : // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, English until they join the catalogs (FORK.md)
+                "Phones show the first three enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device."
             : gt`Choose which links appear in navigation. Settings always stays visible. Saved on this device.`}
         </Text>
         <SettingsSection title={customizable ? gt`Tab order` : gt`Navigation entries`}>
@@ -63,7 +70,8 @@ export function SettingsNavigationRouteScreen() {
                 tab === "workflows" ||
                 OPTIONAL_NAVIGATION_ENTRIES.some((entry) => entry === tab),
             )
-            .map((tab, index) => (
+            .map((tab) => ({ tab, index: slots.indexOf(navigationSlot(tab)) }))
+            .map(({ tab, index }) => (
               <View key={tab} className="flex-row items-center gap-3 px-4 py-3">
                 <SymbolView
                   name={NAVIGATION_TAB_ICONS[tab]}
@@ -77,8 +85,9 @@ export function SettingsNavigationRouteScreen() {
                       ? gt({ context: "navigation tab visibility status" })`Hidden`
                       : !customizable
                         ? gt`Enabled`
-                        : enabled.indexOf(tab) >= 0 && enabled.indexOf(tab) < capacity
-                          ? gt`Tab ${{ position: enabled.indexOf(tab) + 1 }}`
+                        : enabled.indexOf(navigationSlot(tab)) >= 0 &&
+                            enabled.indexOf(navigationSlot(tab)) < capacity
+                          ? gt`Tab ${{ position: enabled.indexOf(navigationSlot(tab)) + 1 }}`
                           : gt`In Settings`}
                   </Text>
                 </View>
@@ -122,7 +131,7 @@ export function SettingsNavigationRouteScreen() {
                     <IconButton
                       icon="arrow.down"
                       accessibilityLabel={gt`Move ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }} down`}
-                      disabled={!ready || index === order.length - 1}
+                      disabled={!ready || index === slots.length - 1}
                       onPress={() => {
                         void save({
                           transform: (current) => ({
