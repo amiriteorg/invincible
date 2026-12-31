@@ -18,7 +18,7 @@ import { View, type NativeSyntheticEvent } from "react-native";
 import { Tabs, type TabSelectedEvent, type TabSelectionRejectedEvent } from "react-native-screens";
 
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
-import type { NavigationTab } from "./navigation-tab-order";
+import { BAR_TAB_CAPACITY, type NavigationTab } from "./navigation-tab-order";
 import {
   NATIVE_WORKSPACE_TAB_SLOTS,
   pinnedWorkspaceTabsAtom,
@@ -40,6 +40,8 @@ import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
+const BOTS_ICON = require("../../../../assets/icons/bots.png");
+const BOTS_SELECTED_ICON = require("../../../../assets/icons/bots-filled.png");
 
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
@@ -163,8 +165,8 @@ export function WorkspaceNativeTabs(props: {
   const m = useMessages();
   const workspace = useWorkspaceTabs()!;
   const order = useEnabledNavigationTabs();
-  const primaryTabs = order.slice(0, 4);
-  const overflow = order[4];
+  const primaryTabs = order.slice(0, BAR_TAB_CAPACITY);
+  const overflow = order[BAR_TAB_CAPACITY];
   const selectTab = useSelectWorkspaceTab();
   const [provenance, setProvenance] = useState(0);
   const systemTabBar = useSystemWorkspaceTabBar();
@@ -265,11 +267,23 @@ export function WorkspaceNativeTabs(props: {
                             imageSource: ISSUE_ICON,
                             renderingMode: "template",
                           }
-                        : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
+                        : tab === "workflows"
+                          ? {
+                              type: "imageSource",
+                              imageSource: BOTS_ICON,
+                              renderingMode: "template",
+                            }
+                          : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
                   selectedIcon:
                     !settings && tab === "threads"
                       ? { type: "sfSymbol", name: "text.bubble.fill" }
-                      : undefined,
+                      : !settings && tab === "workflows"
+                        ? {
+                            type: "imageSource",
+                            imageSource: BOTS_SELECTED_ICON,
+                            renderingMode: "template",
+                          }
+                        : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >

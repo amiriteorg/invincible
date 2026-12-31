@@ -163,6 +163,7 @@ import IconX from "@tabler/icons-react-native/IconX";
 import type { AndroidSymbol, SFSymbol, SymbolViewProps } from "expo-symbols";
 import { StyleSheet, View } from "react-native";
 import { withUniwind } from "uniwind";
+import { IBeamIcon } from "./IBeamIcon";
 
 const ANDROID_ICON_BY_SF_SYMBOL = {
   plusminus: IconPlusMinus,
@@ -170,6 +171,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "git.pull-request.draft": IconGitPullRequestDraft,
   "git.commit": IconGitCommit,
   "git.issue": IconCircleDot,
+  "i.beam": IBeamIcon,
   "arrow.branch": IconGitBranch,
   "arrow.left": IconArrowLeft,
   "arrow.right": IconArrowRight,
@@ -347,6 +349,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
     | "git.pull-request.draft"
     | "git.commit"
     | "git.issue"
+    | "i.beam"
     | "file.diff"
     | "robot"
     | "user.exclamation",
@@ -360,6 +363,7 @@ const SF_ICON_LOOKUP: Partial<
     | "git.pull-request.draft"
     | "git.commit"
     | "git.issue"
+    | "i.beam"
     | "file.diff"
     | "robot"
     | "user.exclamation",

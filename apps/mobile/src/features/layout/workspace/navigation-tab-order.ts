@@ -10,11 +10,23 @@ export const NAVIGATION_TAB_ORDER = [
 ] as const;
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number];
 
+/** Fork: upstream's is 4. With Bots, that and Settings crowd a phone's bar; a section left over opens from Settings. */
+export const BAR_TAB_CAPACITY: number = 3;
+
 const SHARED_SLOT_TABS = ["pullRequests", "issues"] as const;
 export type SharedSlotTab = (typeof SHARED_SLOT_TABS)[number];
 
 export function isSharedSlotTab(value: unknown): value is SharedSlotTab {
   return SHARED_SLOT_TABS.some((tab) => tab === value);
+}
+
+/** Fork: the two that share a slot stand together in the order and move as one. */
+export function navigationSlot(tab: NavigationTab): NavigationTab {
+  return isSharedSlotTab(tab) ? "pullRequests" : tab;
+}
+
+export function navigationSlots(order: readonly NavigationTab[]) {
+  return order.filter((tab) => tab === navigationSlot(tab));
 }
 
 /**
@@ -43,7 +55,7 @@ export function effectiveHiddenNavigationTabs(
 export function navigationCustomizationAvailable(
   registeredSections: number = NAVIGATION_TAB_ORDER.length - 1,
 ) {
-  return registeredSections > 4;
+  return registeredSections > BAR_TAB_CAPACITY;
 }
 
 export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>> = {
@@ -62,7 +74,9 @@ function isNavigationTab(value: unknown): value is NavigationTab {
 /** Complete older preferences without losing their order or retaining removed sections. */
 export function resolveNavigationTabOrder(saved?: readonly unknown[]): readonly NavigationTab[] {
   if (!saved?.length) return NAVIGATION_TAB_ORDER;
-  return [...new Set([...saved.filter(isNavigationTab), ...NAVIGATION_TAB_ORDER])];
+  return [...new Set([...saved.filter(isNavigationTab), ...NAVIGATION_TAB_ORDER])]
+    .filter((tab) => tab === navigationSlot(tab))
+    .flatMap((tab) => (isSharedSlotTab(tab) ? SHARED_SLOT_TABS : [tab]));
 }
 
 export function moveNavigationTab(
@@ -70,12 +84,11 @@ export function moveNavigationTab(
   tab: NavigationTab,
   position: number,
 ): readonly NavigationTab[] {
-  const order = [...resolveNavigationTabOrder(saved)];
-  const from = order.indexOf(tab);
-  const to = Math.max(0, Math.min(order.length - 1, position));
-  order.splice(from, 1);
-  order.splice(to, 0, tab);
-  return order;
+  const slots = navigationSlots(resolveNavigationTabOrder(saved));
+  const to = Math.max(0, Math.min(slots.length - 1, position));
+  slots.splice(slots.indexOf(navigationSlot(tab)), 1);
+  slots.splice(to, 0, navigationSlot(tab));
+  return resolveNavigationTabOrder(slots);
 }
 
 export function resolveHiddenNavigationTabs(saved?: readonly unknown[]): readonly NavigationTab[] {
@@ -98,13 +111,13 @@ export function enabledNavigationTabs(saved?: readonly unknown[], hidden?: reado
 export function visibleNavigationTabs(
   saved?: readonly unknown[],
   hidden?: readonly unknown[],
-  capacity = 4,
+  capacity = BAR_TAB_CAPACITY,
 ) {
   return enabledNavigationTabs(saved, hidden).slice(0, capacity);
 }
 
 export function overflowNavigationTabs(saved?: readonly unknown[], hidden?: readonly unknown[]) {
-  return enabledNavigationTabs(saved, hidden).slice(4);
+  return enabledNavigationTabs(saved, hidden).slice(BAR_TAB_CAPACITY);
 }
 
 export function selectedNavigationTab(
@@ -112,7 +125,7 @@ export function selectedNavigationTab(
   selected: NavigationTab,
   settingsOpen: boolean,
   hidden?: readonly unknown[],
-  capacity = 4,
+  capacity = BAR_TAB_CAPACITY,
 ): NavigationTab | "settings" {
   return settingsOpen || !visibleNavigationTabs(saved, hidden, capacity).includes(selected)
     ? "settings"
