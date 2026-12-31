@@ -643,7 +643,8 @@ export const make = Effect.gen(function* () {
     );
 
   // Without gh's marks read whole, the remotes are only a guess at gh's default, so none are used: a
-  // lookup falls back as when no remote answers. `read` tells the pull request guard whether both are whole.
+  // lookup falls back as when no remote answers. `complete` tells the pull request guard, and a lookup that
+  // keeps them, whether both are whole.
   const readRemotes = (cwd: string) =>
     Effect.all([
       gitRead(cwd, ["remote", "-v"]).pipe(
@@ -666,7 +667,7 @@ export const make = Effect.gen(function* () {
             return /^\S+$/u.test(mark) ? [`${key} ${mark}`] : [];
           })
           .join("\n"),
-        read: remotes !== null && remotes.whole && marks.whole,
+        complete: remotes !== null && remotes.whole && marks.whole,
       })),
     );
 
@@ -678,13 +679,22 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
     );
 
+  type Remotes = Effect.Success<ReturnType<typeof readRemotes>>;
+  const remotesByLookup = new WeakMap<object, Remotes>();
+  /** Only the first listing takes them: a later one follows a request, and git may have changed. */
+  const takeLookupRemotes = Effect.map(SourceControlProvider.BranchLookup, (lookup) => {
+    if (lookup === null) return undefined;
+    const remotes = remotesByLookup.get(lookup);
+    remotesByLookup.delete(lookup);
+    return remotes;
+  });
+
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
     function* (input: {
       readonly cwd: string;
       readonly host?: string | undefined;
       readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
-      /** The read to resolve from, when a guard checks that same read. */
-      readonly read?: { readonly remotes: string; readonly resolved: string } | undefined;
+      readonly remotes?: Remotes | undefined;
     }) {
       const envRepository = environment.GH_REPO?.trim();
       const hostHint = input.host ?? contextHost(input.context);
@@ -693,10 +703,8 @@ export const make = Effect.gen(function* () {
         const locator = parseGitHubRepositorySelector(envRepository, defaultHost);
         if (locator !== null) return locator;
       }
-      const { remotes, resolved } = input.read ?? (yield* readRemotes(input.cwd));
       const { host, locator } = resolveGitHubRepository({
-        remotes,
-        resolved,
+        ...(input.remotes ?? (yield* readRemotes(input.cwd))),
         hostHint,
         defaultHost,
       });
@@ -722,14 +730,14 @@ export const make = Effect.gen(function* () {
       readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
     }) {
       // One read chooses the target and clears the guard, so a later whole read can't pass a choice made without it.
-      const { remotes, resolved, read } = yield* readRemotes(input.cwd);
-      const locator = yield* resolveRepository({ ...input, read: { remotes, resolved } });
+      const remotes = yield* readRemotes(input.cwd);
+      const locator = yield* resolveRepository({ ...input, remotes });
       const listed = yield* readListed(input.cwd);
       // A guard that can't see the remotes, gh's marks or the list whole refuses.
       const refusal =
-        read && listed !== null
+        remotes.complete && listed !== null
           ? pullRequestRepositoryRefusal({
-              remotes,
+              remotes: remotes.remotes,
               listed,
               target: locator,
               fromEnvironment:
@@ -795,6 +803,7 @@ export const make = Effect.gen(function* () {
     readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
     readonly host?: string | undefined;
     readonly repository?: string | undefined;
+    readonly remotes?: Remotes | undefined;
     readonly allowReserve: boolean;
   }) {
     const base = yield* resolveRepository(input);
@@ -1260,8 +1269,14 @@ export const make = Effect.gen(function* () {
           const selected = `${owner}/${name}`.toLowerCase();
           return selected === target || (yield* sameRepository(host, selected, target));
         }
+        const remotes = yield* readRemotes(cwd);
+        const lookup = yield* SourceControlProvider.BranchLookup;
+        if (lookup !== null) {
+          if (remotes.complete) remotesByLookup.set(lookup, remotes);
+          else remotesByLookup.delete(lookup);
+        }
         const { locator } = resolveGitHubRepository({
-          ...(yield* readRemotes(cwd)),
+          ...remotes,
           hostHint: host ?? undefined,
           defaultHost: host ?? "github.com",
         });
@@ -1299,8 +1314,8 @@ export const make = Effect.gen(function* () {
     listChangeRequests: Effect.fn("GitHubSourceControlProvider.listChangeRequests")(
       function (input) {
         // Background branch refreshes also look up open PRs. Only user actions may use the reserve.
-        return SourceControlRateLimit.Interactive.pipe(
-          Effect.flatMap((allowReserve) =>
+        return Effect.all([SourceControlRateLimit.Interactive, takeLookupRemotes]).pipe(
+          Effect.flatMap(([allowReserve, remotes]) =>
             listByHead({
               cwd: input.cwd,
               headSelector: input.headSelector,
@@ -1309,6 +1324,7 @@ export const make = Effect.gen(function* () {
               host: contextHost(input.context),
               context: input.context,
               repository: input.repository,
+              remotes,
               allowReserve,
             }),
           ),
