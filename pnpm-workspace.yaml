@@ -101,7 +101,7 @@ catalog:
   undici: 8.12.4
   vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
   vite-plus: 1.12.0
-  ws: 8.22.0
+  ws: 8.23.4
   yaml: ^2.9.0
   # Markdown pipeline: the server counts find matches with the same parser the
   # web renders with, so both must resolve to one version.
@@ -125,6 +125,15 @@ catalog:
 overrides:
   # GHSA-ghv9-86vm-4v8m: command injection on Windows when spawning batch files.
   "cross-spawn@>=7.0.0 <7.1.0": 7.1.2
+  # GHSA-wp8c-jm64-5g84 (parse5) and GHSA-hrxw-jjj6-2g2j (dompurify): HTML from others. hast-util-raw 9.2 takes parse5 8.
+  "parse5@>=8.0.0 <8.1.1": 8.1.1
+  "hast-util-raw@>=9.0.0 <9.2.2": 9.2.2
+  "dompurify@>=3.0.0 <3.5.0": 3.5.0
+  # GHSA-25qv-j4h4-x525 and four before it (ws), GHSA-9qhm-wq3j-j774 (node-forge) and GHSA-f27v-pv5m-c5g6
+  # (http-cache-semantics): development, signing and build tools. The server's own ws is 8, in the catalog.
+  "ws@>=7.0.0 <7.5.16": 7.5.16
+  "node-forge@>=1.0.0 <1.5.0": 1.5.0
+  "http-cache-semantics@>=4.0.0 <4.3.0": 4.3.0
   # Pin every patched package, including transitive dependencies, so lockfile-free
   # release installs cannot drift past the patch. Update these with patchedDependencies.
   react-native-image-viewing: 0.2.2
@@ -382,7 +391,7 @@ patchedDependencies:
   prosemirror-view@1.42.3: patches/prosemirror-view@1.42.3.patch
   # Small compressed messages skip libuv's thread pool, so slow file reads no longer hold up
   # pings and other short RPC messages.
-  ws@8.22.0: patches/ws@8.22.0.patch
+  ws@8.23.4: patches/ws@8.23.4.patch
   # A hover trigger whose `render` switches element (a disabled button in a span, a row that becomes a
   # button) moves its native hover listeners to the new node; its tooltip never opened again before.
   "@base-ui/react@1.9.0": patches/@base-ui__react@1.9.0.patch

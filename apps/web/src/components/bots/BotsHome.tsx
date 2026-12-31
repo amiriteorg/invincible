@@ -146,8 +146,8 @@ function Section({
 }) {
   return (
     <section aria-label={title} className="space-y-3">
-      <div className="flex min-h-7 items-center justify-between gap-3">
-        <div className="min-w-0">
+      <div className="flex min-h-7 flex-wrap items-center justify-between gap-3">
+        <div className={detail === undefined ? "min-w-0" : "min-w-0 flex-1 basis-56"}>
           <h2 className="truncate font-semibold text-foreground text-sm">{title}</h2>
           {detail === undefined ? null : <p className="text-muted-foreground text-xs">{detail}</p>}
         </div>
@@ -241,7 +241,7 @@ export function BotsHome({
       title={personal.length === 0 ? "Start with one of these" : "Add a bot"}
       detail="Each has its own chat, remembers what you tell it, and can come back on a schedule."
       action={
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {homes.length > 1 ? (
             <Select
               value={home.environmentId}

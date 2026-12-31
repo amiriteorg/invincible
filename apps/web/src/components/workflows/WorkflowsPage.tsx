@@ -289,7 +289,8 @@ export function WorkflowsPage() {
                     <WorkspaceBreadcrumbText>{BOTS_TITLE}</WorkspaceBreadcrumbText>
                   </Link>
                 ) : (
-                  <h1 className="truncate">
+                  // On a phone the switch beside it, four wide here, leaves it no room and says the same.
+                  <h1 className={environmentId === null ? "truncate" : "truncate max-sm:sr-only"}>
                     {bots ? (
                       BOTS_TITLE
                     ) : memory ? (

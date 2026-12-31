@@ -214,7 +214,10 @@ export const remove = Effect.fn("botMemory.remove")(function* (key: string) {
   return { removed: removed.length > 0, walCleared };
 });
 
-/** Deletes every item and every bot's own memory (`bots/<name>/memory`); the bots themselves stay. */
+/**
+ * Deletes every item, every bot's own memory (`bots/<name>/memory`) and the routines bots suggested; the bots themselves
+ * stay, and so do the routines the owner approved, which are their own words now.
+ */
 export const removeAll = Effect.fn("botMemory.removeAll")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const { value, walCleared } = yield* overwriting(
@@ -223,6 +226,9 @@ export const removeAll = Effect.fn("botMemory.removeAll")(function* () {
         DELETE FROM workflow_store WHERE ${inItems(sql)} RETURNING key`;
       const botMemories = yield* sql<{ readonly key: string }>`
         DELETE FROM workflow_store WHERE key LIKE 'bots/%/memory' AND key NOT LIKE 'bots/%/%/%' RETURNING key`;
+      yield* sql`
+        UPDATE workflow_store SET value_json = json_set(value_json, '$.suggested', json('[]'))
+        WHERE key LIKE 'bots/%/routines' AND key NOT LIKE 'bots/%/%/%'`;
       return { items: items.length, botMemories: botMemories.length };
     }),
   );

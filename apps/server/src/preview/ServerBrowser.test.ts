@@ -4863,7 +4863,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
               for (let frame = 1; !document.hidden && current === changes; frame++) {
                 await new Promise(requestAnimationFrame);
                 if (frame === 10) news.textContent = "new";
-                if (frame === 60) choice.disabled = false;
+                if (frame === 72) choice.disabled = false;
               }
             });
           </script>`),

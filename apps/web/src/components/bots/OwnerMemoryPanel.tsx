@@ -463,7 +463,7 @@ export function OwnerMemoryPanel({ environmentId }: { readonly environmentId: En
                   }`}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2 text-sm text-foreground">
               <Switch
                 checked={current?.recording ?? true}
@@ -476,7 +476,8 @@ export function OwnerMemoryPanel({ environmentId }: { readonly environmentId: En
             <Button
               size="sm"
               variant="outline"
-              disabled={current === null || current.total === 0}
+              // Not off at no items: bots' own notes and suggested routines, which it clears too, aren't counted here.
+              disabled={current === null}
               onClick={() => setDeletingAll({ typed: "" })}
             >
               Delete all memory…
@@ -654,8 +655,9 @@ export function OwnerMemoryPanel({ environmentId }: { readonly environmentId: En
           <AlertDialogHeader>
             <AlertDialogTitle>Delete all memory?</AlertDialogTitle>
             <AlertDialogDescription>
-              Every item goes, and every bot's own notes with them; the bots themselves stay. This
-              can't be undone. Type "{DELETE_ALL_PHRASE}" to confirm.
+              Every item goes, and every bot's own notes and suggested routines with them. The bots
+              themselves stay, and so do the routines you approved. This can't be undone. Type "
+              {DELETE_ALL_PHRASE}" to confirm.
             </AlertDialogDescription>
             <Input
               aria-label={`Type ${DELETE_ALL_PHRASE} to confirm`}

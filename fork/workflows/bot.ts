@@ -33,6 +33,7 @@ import {
   keeperDriverProblem,
   MAX_HOPS,
   MAX_QUESTIONS,
+  maySuggest,
   memoryNotes,
   memoryOf,
   newTerminator,
@@ -58,10 +59,13 @@ import {
   roomReport,
   roomThread,
   rosterOf,
+  routineNote,
+  routinesOf,
   sameProject,
   selectRunsToStop,
   settleRoom,
   stopNotice,
+  suggestRoutine,
   taskCeiling,
   taskSources,
   validateHandoffPayload,
@@ -171,6 +175,10 @@ const Merged = Schema.Struct({
   forgotten: Schema.Number,
   dropped: Schema.Array(Schema.String),
   refused: Schema.Array(Schema.String),
+  /** The routine it suggested, by its title, or why that wasn't kept. */
+  routine: Schema.optionalKey(
+    Schema.Struct({ title: Schema.NullOr(Schema.String), refused: Schema.NullOr(Schema.String) }),
+  ),
 });
 const Question = Schema.Struct({
   text: Schema.String,
@@ -186,6 +194,16 @@ const Work = Schema.Struct({
   forget: Schema.Array(Schema.String),
   question: Schema.NullOr(Question),
   handoff: Schema.NullOr(Handoff),
+  // Absent in a turn recorded before routines.
+  routine: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        title: Schema.String,
+        text: Schema.String,
+        replaces: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
 });
 const Repository = Schema.Struct({ host: Schema.String, repository: Schema.String });
 // The run's subject and the host take only a web address, as the PR loop's delivery has it.
@@ -238,6 +256,7 @@ const roomKey = (project: string) => `rooms/${project}`;
 const roomEntry = (project: string) => store.entry(roomKey(project), Schema.Unknown);
 const botKey = (name: string) => `bots/${name}`;
 const memoryKey = (name: string) => `bots/${name}/memory`;
+const routinesKey = (name: string) => `bots/${name}/routines`;
 // Set by the server when it creates a bot and kept across edits: a recreated bot of the same name is a new generation.
 const generationKey = (name: string) => `bots/${name}/generation`;
 const readGeneration = (raw: Option.Option<unknown>) => {
@@ -698,6 +717,22 @@ const bot = workflow(
         (kept) => memoryOf(Option.getOrNull(kept)).lines,
       ),
     );
+    const routines = yield* step(
+      "routines",
+      {
+        returns: Schema.Struct({
+          approved: Schema.Array(Schema.Struct({ title: Schema.String, text: Schema.String })),
+          canSuggest: Schema.Boolean,
+        }),
+      },
+      Effect.map(store.entry(routinesKey(name), Schema.Unknown).get, (kept) => {
+        const routines = routinesOf(Option.getOrNull(kept));
+        return {
+          approved: routines.approved.map(({ title, text }) => ({ title, text })),
+          canSuggest: maySuggest(routines),
+        };
+      }),
+    );
 
     // The task's thread opens with a short turn, and is listed before its work starts, so its spend reaches the day
     // however the run ends, a cancel included (onEnd). It is tried once: a retry would be a thread nothing lists.
@@ -754,6 +789,8 @@ const bot = workflow(
     }) =>
       botBrief({
         bot: own,
+        routines: routines.approved,
+        canSuggest: routines.canSuggest,
         memory,
         ...owner,
         text: payload.text,
@@ -814,7 +851,7 @@ const bot = workflow(
         );
       }
       const pendingQuestion = normalizeQuestion(turn.value.question);
-      // Precedence: while round < MAX_QUESTIONS, ask and ignore answer/remember/forget/handoff; at MAX_QUESTIONS, finish cleanly.
+      // Precedence: while round < MAX_QUESTIONS, ask and ignore answer/remember/forget/routine/handoff; at MAX_QUESTIONS, finish cleanly.
       if (pendingQuestion === null || round >= MAX_QUESTIONS) {
         if (pendingQuestion !== null && turn.value.answer.trim() === "") {
           return yield* finish(
@@ -896,11 +933,21 @@ const bot = workflow(
               done = applyMemory(Option.getOrNull(current), task);
               return done.next;
             });
+          // A routine it suggests only waits for the owner here (BOTS.md, "Routines").
+          const kept = store.entry(routinesKey(name), Schema.Unknown);
+          const suggested = suggestRoutine(Option.getOrNull(yield* kept.get), {
+            run: run.id,
+            at: new Date().toISOString(),
+            routine: work.routine,
+            about: payload.item?.name ?? (payload.from === undefined ? null : `@${payload.from}`),
+          });
+          if (suggested.title !== null) yield* kept.set(suggested.next);
           return {
             added: done.added.length,
             forgotten: done.forgotten.length,
             dropped: done.dropped,
             refused: done.refused,
+            routine: { title: suggested.title, refused: suggested.refused },
           };
         }),
       ),
@@ -1169,6 +1216,7 @@ const bot = workflow(
           handoffNote(handoffOutcome),
           limitNote,
           noCap,
+          merged.routine === undefined ? null : routineNote(merged.routine, name),
           ...ownerMemoryNotes(recorded),
         ],
         branch: deliveredBranch,

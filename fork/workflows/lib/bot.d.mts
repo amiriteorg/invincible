@@ -234,3 +234,37 @@ export declare function memoryOf(raw: unknown): {
   readonly lines: ReadonlyArray<string>;
   readonly applied: ReadonlyArray<string>;
 };
+
+export interface Routine {
+  readonly id: string;
+  /** When it applies. */
+  readonly title: string;
+  /** Its steps. */
+  readonly text: string;
+  readonly at: string;
+}
+export interface Routines {
+  readonly approved: ReadonlyArray<Routine>;
+  /** What the bot suggests, given to no brief until the owner approves it; `replaces` is an approved one's id. */
+  readonly suggested: ReadonlyArray<
+    Routine & { readonly replaces: string | null; readonly about: string | null }
+  >;
+  readonly declined: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+}
+export const MAX_ROUTINES: 10;
+export const ROUTINE_TITLE_CHARS: 80;
+export const ROUTINE_CHARS: 1500;
+export function routinesOf(raw: unknown): Routines;
+export function saveRoutine(
+  stored: unknown,
+  save: {
+    /** A suggestion, which it approves, or a routine, which it edits; null writes a new one, as `newId`. */
+    readonly id: string | null;
+    readonly newId: string;
+    readonly title: string;
+    readonly text: string;
+    readonly at: string;
+  },
+): { readonly next: Routines; readonly problem: string | null };
+export function removeRoutine(stored: unknown, id: string): Routines;
+export function routineLines(routines: ReadonlyArray<Routine>): ReadonlyArray<string>;

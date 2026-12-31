@@ -9,7 +9,7 @@ import {
   stopBotCommand,
   type BotStarter,
 } from "@t3tools/client-runtime/bots";
-import { botTitle } from "@t3tools/client-runtime/bot-sides";
+import { botTitle, routinesToReview } from "@t3tools/client-runtime/bot-sides";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   isAtomCommandInterrupted,
@@ -121,6 +121,7 @@ function BotCard({
 }) {
   const { name, record, problems, dayReached, activeRuns } = item;
   const paused = item.pausedAt !== undefined;
+  const toReview = routinesToReview(item);
   const taskCap =
     record === null
       ? null
@@ -180,6 +181,15 @@ function BotCard({
             {dayReached !== null ? (
               <Badge size="sm" variant="warning">
                 {dayReached.unknown ? "Unpriced spend today" : "Daily cap reached"}
+              </Badge>
+            ) : null}
+            {toReview !== null ? (
+              <Badge
+                size="sm"
+                variant="info"
+                render={<Link {...page} aria-label={`${toReview}, @${name}`} />}
+              >
+                {toReview}
               </Badge>
             ) : null}
           </div>
@@ -601,7 +611,7 @@ export function ProjectBotsPanel({
     <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className="flex min-w-0 flex-1 basis-56 items-center gap-2.5">
             {envProjects.length > 1 ? (
               <Select
                 value={selectedProject}
@@ -617,7 +627,11 @@ export function ProjectBotsPanel({
                   }
                 }}
               >
-                <SelectTrigger size="sm" className="w-auto max-w-80 shrink-0" aria-label="Project">
+                <SelectTrigger
+                  size="sm"
+                  className="w-auto max-w-[min(20rem,100%)] shrink-0"
+                  aria-label="Project"
+                >
                   <SelectValue>{selectedProjectEntry?.title ?? selectedProject}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -629,7 +643,7 @@ export function ProjectBotsPanel({
                 </SelectPopup>
               </Select>
             ) : (
-              <h2 className="shrink-0 truncate text-base font-semibold text-foreground">
+              <h2 className="max-w-full shrink-0 truncate text-base font-semibold text-foreground">
                 {selectedProjectEntry?.title ?? selectedProject}
               </h2>
             )}
@@ -771,7 +785,7 @@ export function ProjectBotsPanel({
                     </span>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {data.room === null ? (
                       <Button
                         size="sm"

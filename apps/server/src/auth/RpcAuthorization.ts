@@ -163,6 +163,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.workflowsGetDefinition]: AuthFilesystemReadScope,
   [WS_METHODS.botsList]: AuthOrchestrationReadScope,
   [WS_METHODS.botsHistory]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsRoutines]: AuthOrchestrationReadScope,
   [WS_METHODS.botsOverview]: AuthOrchestrationReadScope,
   // Fork: a project's memory reads as its threads do (fork/projectMemory.ts).
   [WS_METHODS.projectMemoryList]: AuthOrchestrationReadScope,

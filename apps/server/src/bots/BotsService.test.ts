@@ -2132,6 +2132,61 @@ describe("BotsService", () => {
       }).pipe(Effect.scoped),
   );
 
+  it.effect("a routine a bot suggests is told to it only once the owner approves it", () =>
+    Effect.gen(function* () {
+      const { fullLayer } = yield* setup();
+      yield* Effect.gen(function* () {
+        const bots = yield* BotsService.BotsService;
+        const brief = yield* BotChat.BotChatBrief;
+        const sql = yield* SqlClient.SqlClient;
+        const here = { project: PROJECT_A, name: "helper" };
+        yield* bots.set(helper(PROJECT_A, "Keep the docs right."));
+        const { threadId } = yield* bots.openChat(here);
+        const waiting = Effect.gen(function* () {
+          const [listed] = (yield* bots.list({ project: PROJECT_A })).bots;
+          const [shown] = (yield* bots.overview).projects[0]!.bots;
+          return [listed?.suggestedRoutines, shown?.suggestedRoutines];
+        });
+        const suggestion = {
+          id: "run-1",
+          title: "Check the links",
+          text: "Run make links.",
+          at: "2026-12-30T08:00:00.000Z",
+          replaces: null,
+          about: "acme/web#12",
+        };
+        yield* sql`
+          INSERT INTO workflow_store (key, value_json, updated_at)
+          VALUES ('bots/helper/routines', ${JSON.stringify({ suggested: [suggestion] })}, '2026')`;
+
+        assert.deepEqual(yield* bots.routines(here), { approved: [], suggested: [suggestion] });
+        assert.deepEqual(yield* waiting, [1, 1]);
+        assert.notInclude(yield* brief.instructions(threadId), "make links");
+
+        const words = { title: "Check the links", text: "Run make links twice." };
+        const refused = yield* Effect.flip(
+          bots.saveRoutine({ ...here, ...words, id: "run-1", project: PROJECT_B }),
+        );
+        assert.include(refused.message, "has no bot @helper");
+        const { approved } = yield* bots.saveRoutine({ ...here, ...words, id: "run-1" });
+        assert.deepInclude(approved[0], { id: "run-1", ...words });
+        assert.deepEqual(yield* waiting, [undefined, undefined]);
+        assert.include(yield* brief.instructions(threadId), "Run make links twice.");
+
+        yield* bots.saveRoutine({ ...here, title: "Say thanks", text: "In one line." });
+        yield* bots.removeRoutine({ ...here, id: "run-1" });
+        const told = yield* brief.instructions(threadId);
+        assert.include(told, "Say thanks");
+        assert.notInclude(told, "make links");
+
+        // One made again under the name is taught nothing.
+        yield* bots.delete(here);
+        yield* bots.set(helper(PROJECT_A, "Keep the docs right."));
+        assert.deepEqual(yield* bots.routines(here), { approved: [], suggested: [] });
+      }).pipe(Effect.provide(fullLayer));
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("bots.delete removes bots/<name>/memory while preserving bots/<name>/spent/*", () =>
     Effect.gen(function* () {
       const { fullLayer } = yield* setup();

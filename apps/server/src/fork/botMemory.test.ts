@@ -175,17 +175,25 @@ it.effect(
         const [edited] = (yield* BotMemory.record([item(`Board meeting moved: ${said}.`)])).keys;
         yield* BotMemory.update(edited!, "Board meeting moved.");
         assert.notInclude(bytes(), said);
+        const routine = { id: "r", title: "T", text: "What it suggests of the board.", at: "2026" };
+        const routines = JSON.stringify({
+          approved: [{ ...routine, text: "Mine." }],
+          suggested: [routine],
+        });
+        yield* sql`INSERT INTO workflow_store (key, value_json, updated_at) VALUES ('bots/docs/routines', ${routines}, '2026')`;
         const cleared = yield* BotMemory.removeAll();
         assert.deepStrictEqual(cleared, { items: 2, botMemories: 1, walCleared: true });
         assert.strictEqual((yield* BotMemory.list({})).total, 0);
         assert.notInclude(bytes(), "a bot's own note");
-        // The bot itself stays.
+        assert.notInclude(bytes(), "What it suggests of the board.");
+        assert.include(bytes(), "Mine.");
+        // The bot itself stays, with the routines the owner approved.
         const kept = yield* sql<{
           readonly key: string;
         }>`SELECT key FROM workflow_store ORDER BY key`;
         assert.deepStrictEqual(
           kept.map((row) => row.key),
-          ["bots/docs"],
+          ["bots/docs", "bots/docs/routines"],
         );
       }),
     ),

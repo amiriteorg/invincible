@@ -1508,6 +1508,15 @@ export function createServerEnvironmentAtoms<R, E>(
     const live = workflowsLive({ environmentId, input: {} });
     return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));
   };
+  // Fork: what moves when a task of the bot starts, moves on or ends.
+  const botRunsSignature = (environmentId: EnvironmentId, name: string) => {
+    const snapshot = liveWorkflowSnapshot(environmentId);
+    return (get: Atom.AtomContext) =>
+      snapshot(get)
+        ?.runs.filter((run) => run.tags?.includes(`bot:${name}`))
+        .map(({ runId, status, updatedAt }) => `${runId}:${status}:${updatedAt}`)
+        .join("|");
+  };
   // Keyed by a JSON array of environment ids, like the compaction notice, to read them as one.
   const workflowsLiveAcross = Atom.family((environmentIdsKey: string) => {
     const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
@@ -1896,13 +1905,16 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:bots:history",
       tag: WS_METHODS.botsHistory,
       refreshTrigger: ({ environmentId, input }) => {
-        const snapshot = liveWorkflowSnapshot(environmentId);
-        return Atom.make((get) =>
-          snapshot(get)
-            ?.runs.filter((run) => run.tags?.includes(`bot:${input.name}`))
-            .map(({ runId, status, updatedAt }) => `${runId}:${status}:${updatedAt}`)
-            .join("|"),
-        );
+        return Atom.make(botRunsSignature(environmentId, input.name));
+      },
+    }),
+    // Fork: one bot's routines, read again as the owner changes one or a task of the bot's, which may suggest one, moves on.
+    botRoutines: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:routines",
+      tag: WS_METHODS.botsRoutines,
+      refreshTrigger: ({ environmentId, input }) => {
+        const runs = botRunsSignature(environmentId, input.name);
+        return Atom.make((get) => `${get(botChangesAtom(environmentId))}:${runs(get)}`);
       },
     }),
     // Fork: every bot on the server, for the Bots side's sidebar and the phone's Bots tab.
@@ -2455,6 +2467,24 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
       },
     }),
+    saveBotRoutine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:routines:save",
+      tag: WS_METHODS.botsRoutineSave,
+      onSuccess: noteBotChange,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
+      },
+    }),
+    removeBotRoutine: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:routines:remove",
+      tag: WS_METHODS.botsRoutineRemove,
+      onSuccess: noteBotChange,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
+      },
+    }),
     giveToBot: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:give",
       tag: WS_METHODS.botsGive,
@@ -2495,6 +2525,8 @@ export function createServerEnvironmentAtoms<R, E>(
     deleteAllBotMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:memory:delete-all",
       tag: WS_METHODS.botsMemoryDeleteAll,
+      // The routines that wait for the owner go with it.
+      onSuccess: noteBotChange,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     // Fork: skills installed once for every agent (apps/server/src/fork/skillInstaller.ts), a guarded read.
