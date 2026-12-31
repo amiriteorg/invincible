@@ -232,6 +232,7 @@ const checkpointServiceOver = (checkpoints: VcsDriver.VcsCheckpointOps, warnings
         Layer.mock(CheckpointStore.CheckpointStore)({
           isGitRepository: () => Effect.succeed(true),
           hasCheckpointRef: checkpoints.hasCheckpointRef,
+          listCheckpointRefs: checkpoints.listCheckpointRefs,
           captureCheckpoint: checkpoints.captureCheckpoint,
           saveIndex: checkpoints.saveIndex,
           prepareRestore: (input) => checkpoints.prepareRestore?.(input) ?? Effect.undefined,
