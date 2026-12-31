@@ -10,6 +10,7 @@ import IconFileDiff from "@tabler/icons-react-native/IconFileDiff";
 import IconRobot from "@tabler/icons-react-native/IconRobot";
 import IconUserExclamation from "@tabler/icons-react-native/IconUserExclamation";
 import { SymbolView as ExpoSymbolView } from "expo-symbols";
+import { IBeamIcon } from "./IBeamIcon";
 import { withUniwind } from "uniwind";
 import type { AppSymbolViewProps } from "./AppSymbol.android";
 
@@ -26,6 +27,7 @@ const CUSTOM_ICONS = {
   "git.pull-request.draft": IconGitPullRequestDraft,
   "git.commit": IconGitCommit,
   "git.issue": IconCircleDot,
+  "i.beam": IBeamIcon,
   robot: IconRobot,
   "user.exclamation": IconUserExclamation,
 };

@@ -131,15 +131,36 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     let pullRequestIcon = UIImage(named: "pull-request", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let symbols = [
-      "threads": "text.bubble", "workflows": "face.smiling",
+      "threads": "text.bubble",
       "usage": "chart.bar.xaxis", "settings": "gearshape",
     ]
     for tab in ["threads", "pullRequests", "issues", "workflows", "usage", "settings"] {
-      let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : UIImage(systemName: symbols[tab] ?? "circle")
+      let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : tab == "workflows" ? iBeam(filled: false) : UIImage(systemName: symbols[tab] ?? "circle")
       let item = UITabBarItem(title: nil, image: tabIcon(icon), tag: 0)
       item.accessibilityIdentifier = "workspace-tab-\(tab)"
       if tab == "threads" { item.selectedImage = tabIcon(UIImage(systemName: "text.bubble.fill")) }
+      if tab == "workflows" { item.selectedImage = tabIcon(iBeam(filled: true)) }
       itemsByTab[tab] = item
+    }
+  }
+
+  // Fork: the Bots tab's icon, as IBeamIcon.tsx draws it.
+  private func iBeam(filled: Bool) -> UIImage {
+    UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
+      let path = UIBezierPath()
+      path.move(to: CGPoint(x: 5, y: 3.5))
+      for (x, y) in [
+        (19, 3.5), (19, 8), (14.25, 8), (14.25, 16), (19, 16), (19, 20.5),
+        (5, 20.5), (5, 16), (9.75, 16), (9.75, 8), (5, 8),
+      ] {
+        path.addLine(to: CGPoint(x: x, y: y))
+      }
+      path.close()
+      path.lineWidth = 2
+      path.lineJoinStyle = .round
+      UIColor.black.set()
+      path.stroke()
+      if filled { path.fill() }
     }
   }
 
