@@ -12,12 +12,16 @@ import { Button, InlineButton } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+/** This fork publishes no release under the running version, so its version is only copied (FORK.md). */
+const FORK_RELEASE_LINK: boolean = false;
+
 export function AboutVersionTitle() {
   const gt = useGT();
   const messages = useMessages();
   const version = useRunningAppVersion();
   // Dev and unversioned builds have no release, and preview releases stay drafts that 404 for users.
   const releaseUrl =
+    !FORK_RELEASE_LINK ||
     RELEASE_CHANNEL === "dev" ||
     RELEASE_CHANNEL === "preview" ||
     releaseChannelOf(version) === "preview" ||
