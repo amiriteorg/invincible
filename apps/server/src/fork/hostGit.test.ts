@@ -10,6 +10,7 @@ import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import {
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   ProjectId,
   ThreadId,
@@ -2676,6 +2677,17 @@ describe("a routed project's checkpoints read nothing in place", () => {
               fromHead: yield* Effect.exit(
                 checkpoints.captureHeadCheckpoint({ cwd: w.project, checkpointRef: ref(3), head }),
               ),
+              // A rewind's snapshot, by the name upstream gives it for one request, and by its older, shared one.
+              rewinds: yield* Effect.forEach(["pre-rewind-0a1b2c", "pre-rewind"], (name) =>
+                Effect.exit(
+                  checkpoints.captureCheckpoint({
+                    cwd: w.project,
+                    checkpointRef: CheckpointRef.make(
+                      `refs/t3/orchestration-v2/checkpoints/t/${name}`,
+                    ),
+                  }),
+                ),
+              ),
               restored: yield* Effect.exit(
                 checkpoints.restoreCheckpoint({
                   cwd: w.project,
@@ -2689,6 +2701,9 @@ describe("a routed project's checkpoints read nothing in place", () => {
         assert.deepStrictEqual([said.cleanHead, said.copied, said.authored], [null, false, null]);
         refusal(said.fromHead, /captured from its files, never from its HEAD alone/);
         refusal(said.restored, /restored in the VM, which isn't possible yet/);
+        for (const rewind of said.rewinds) {
+          refusal(rewind, /restored in the VM, which isn't possible yet/);
+        }
       }),
   );
 });
@@ -2716,6 +2731,7 @@ describe.runIf(LINUX)("a routed project's rewind is refused before it captures a
                     { scope, checkpoint: { ordinalWithinScope: 1, ref: turn, status: "ready" } },
                   ],
                   scopes: [scope],
+                  requestId: CommandId.make("command:routed-rewind"),
                 }),
               ).pipe(Effect.provide(service)),
             );
@@ -3493,6 +3509,9 @@ describe("a routed project's checkpoint read-backs are the driver's own", () => 
               unknown: yield* diff({ fromCheckpointRef: ref("9") }),
               has: yield* outcome(ops.hasCheckpointRef({ cwd, checkpointRef: ref("2") })),
               hasNot: yield* outcome(ops.hasCheckpointRef({ cwd, checkpointRef: ref("9") })),
+              listed: yield* outcome(ops.listCheckpointRefs({ cwd, prefix: ref("") })),
+              listedOne: yield* outcome(ops.listCheckpointRefs({ cwd, prefix: ref("2") })),
+              listedNone: yield* outcome(ops.listCheckpointRefs({ cwd, prefix: ref("9") })),
               copied: yield* copy("2"),
               kept: yield* copy("1"),
               copiedIs2: git(cwd, "rev-parse", ref(mine)) === git(cwd, "rev-parse", ref("2")),
@@ -3536,6 +3555,12 @@ describe("a routed project's checkpoint read-backs are the driver's own", () => 
         // Each case read something: a diff where one was asked, and the refs' answers.
         assert.match(String(said.driver.numstat), /naïve\.txt/);
         assert.match(String(said.driver.cut), /^diff --git /);
+        assert.deepStrictEqual(
+          [said.driver.listed, said.driver.listedOne, said.driver.listedNone].map((refs) =>
+            typeof refs === "string" ? refs : refs.map(({ checkpointRef }) => checkpointRef),
+          ),
+          [[ref("1"), ref("2")], [ref("2")], []],
+        );
         assert.deepStrictEqual(
           [said.driver.overflowed, said.driver.unknown, said.driver.has, said.driver.hasNot],
           ["failed: VcsProcessOutputLimitError", "failed: VcsProcessExitError", true, false],
