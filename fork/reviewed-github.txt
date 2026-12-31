@@ -7,13 +7,14 @@
 # So were the 5 that upstream 439b04954c61 changed: the owner handed it that review on 28 Dec 2026.
 # And the 6 that upstream 11a020f46109 changed: the owner handed it that review on 29 Dec 2026.
 # And the 10 that upstream a596b56570e0 changed: the owner handed it that review on 30 Dec 2026.
+# The 3 that upstream 25e684d64c6d changed were read by an agent too: the owner was shown each change and accepted it on 31 Dec 2026.
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
 5378a7852e83d19b7ba554415548a625731eda25  .github/README.md
 56e3f03525e0135bbcd15806f21de6598c63db30  .github/SECURITY.md
 0151ed5daf7c068cff515284c98aaa4a67b8c0cc  .github/TRIAGE_EXEMPTIONS.td
-9df12a0697dd1b20b64214c66b0ec986a22f9e51  .github/VOUCHED.td
+8285ed417e2de39aca6eeccc0083e8587407b455  .github/VOUCHED.td
 d9773cf60cea01fd46cfabcac6a79bd5170e90d1  .github/actions/build-nitro-android/action.yml
 1a66a9a73f3aae2ea5064bb684b17174c546806e  .github/actions/ci-changes/action.yml
 f9a60340e1fe55b6b3f2df95268c6ad443b7fc33  .github/actions/drop-checkout-credentials/action.yml
@@ -23,13 +24,13 @@ b38d5136e51ca068700ce42ffe62fe11a45b30fd  .github/actions/record-build-tag/actio
 fd674e9b9dcd5325e3e1b5b677c48370def46b18  .github/actions/setup-apt-mirrors/action.yml
 551b1cc46bd733fc532ee8072c95fbb4d2df91c1  .github/actions/setup-ci-deps/action.yml
 cbc685092f5b4623754ad7cd9657e67fc3e681ab  .github/dependabot.yml
-611785a4f535139d6c6259a96d5c44ca46172ca0  .github/pull_request_template.md
+77034fb5162505059c5e8e28b9053a99daa58874  .github/pull_request_template.md
 8cc713bf541d5260ae5017ef4acf3a465205c982  .github/readme/hero.webp
 70aa3ecacae171cb7469f777a23ba2de053253cd  .github/scripts/asc-next-build-number.mjs
 82942a29610a6e012b231bc35eca0eb5cb4d77d9  .github/scripts/asc-next-build-number.test.mjs
 116b7663bd57295e975573d3618a27cd8b0a9f6c  .github/scripts/check-nightly-release.cjs
 885720051e47cd3692e8e359d7ae8aa1f1487e43  .github/scripts/check-nightly-release.test.cjs
-bb7805d0b91951dacebb353b2419f20e28db2c19  .github/scripts/ci-changes.cjs
+99f57117d0320924a681149a45c1a8fa17334542  .github/scripts/ci-changes.cjs
 ff0de10fb7db6d450619f5cbe198a51a2d67ca5c  .github/scripts/ci-changes.d.cts
 046377b337d4aff6e5d94d9e0a2b855ed59314fb  .github/scripts/fork-archives.cjs
 fb87fc4b41aa4c3bfee051d8777427df558cbabe  .github/scripts/ghostty-binaries.sh
