@@ -41,6 +41,7 @@ import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
 const BOTS_ICON = require("../../../../assets/icons/bots.png");
+const BOTS_SELECTED_ICON = require("../../../../assets/icons/bots-filled.png");
 
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
@@ -276,7 +277,13 @@ export function WorkspaceNativeTabs(props: {
                   selectedIcon:
                     !settings && tab === "threads"
                       ? { type: "sfSymbol", name: "text.bubble.fill" }
-                      : undefined,
+                      : !settings && tab === "workflows"
+                        ? {
+                            type: "imageSource",
+                            imageSource: BOTS_SELECTED_ICON,
+                            renderingMode: "template",
+                          }
+                        : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >

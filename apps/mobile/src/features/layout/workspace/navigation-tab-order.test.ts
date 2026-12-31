@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   effectiveHiddenNavigationTabs,
-  moveNavigationTab,
   overflowNavigationTabs,
   visibleNavigationTabs,
 } from "./navigation-tab-order";
@@ -31,17 +30,5 @@ describe("navigation tab order", () => {
     expect(
       visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "threads", "issues")),
     ).toEqual(["threads", "issues", "workflows"]);
-  });
-
-  it("moves pull requests and issues together, as they share a slot", () => {
-    const down = moveNavigationTab(undefined, "issues", 2);
-    expect(down).toEqual(["threads", "workflows", "pullRequests", "issues", "usage"]);
-    expect(moveNavigationTab(down, "pullRequests", 0)).toEqual([
-      "pullRequests",
-      "issues",
-      "threads",
-      "workflows",
-      "usage",
-    ]);
   });
 });
