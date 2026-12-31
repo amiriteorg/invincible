@@ -49,6 +49,13 @@ const SETTINGS_ROW_TARGET: Readonly<
   SettingsVoiceModels: "SettingsVoice",
   SettingsProviderEnvironments: "SettingsProviderAccounts",
   SettingsProvider: "SettingsProviderAccounts",
+  // Fork: the agent, key and secret provider pages, which open from the Providers page.
+  SettingsAgent: "SettingsProviderAccounts",
+  SettingsAgentNew: "SettingsProviderAccounts",
+  SettingsAgentKey: "SettingsProviderAccounts",
+  SettingsAgentKeys: "SettingsProviderAccounts",
+  SettingsKeys: "SettingsProviderAccounts",
+  SettingsSecretProvider: "SettingsProviderAccounts",
   SettingsProviderModels: "SettingsProviderAccounts",
   SettingsProviderSessions: "SettingsProviderAccounts",
   SettingsUsageSource: "SettingsProviderAccounts",
