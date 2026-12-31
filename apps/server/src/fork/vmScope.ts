@@ -197,8 +197,23 @@ function rootsFile(
   }
 }
 
-/** A small file's text, or null where there is none to read. */
-export const small = (path: string) => {
+/**
+ * Why git-remote-invz, beside the route's `client`, can't be the helper a capture fetches the VM's commits through, or
+ * null: as the client must be, root's alone, and every folder above it.
+ */
+export function helperRefusal(client: string, owner: number, top: string): string | null {
+  const helper = NodePath.join(NodePath.dirname(client), "git-remote-invz");
+  const file = rootsFile(helper, owner, "the remote helper", top);
+  if ("missing" in file) return `the remote helper ${helper} isn't there`;
+  return "refused" in file ? file.refused : null;
+}
+
+/**
+ * A small file's text, at most `bytes` of it, or null where there is none to read, or more. With `inside`, a real path,
+ * null too where the file opened isn't in it as the kernel found it (Linux): O_NOFOLLOW guards the last name alone, and
+ * a folder on the way swapped for a link after a check leads out.
+ */
+export const small = (path: string, bytes = 4096, inside?: string) => {
   let fd: number;
   try {
     // Never waits: a FIFO opened so returns at once, and is no file to read.
@@ -211,10 +226,16 @@ export const small = (path: string) => {
   }
   try {
     if (!NodeFS.fstatSync(fd).isFile()) return null;
+    if (
+      inside !== undefined &&
+      !NodeFS.readlinkSync(`/proc/self/fd/${fd}`).startsWith(`${inside}/`)
+    ) {
+      return null;
+    }
     // At most a byte more than may be kept, whatever the file does after the check: more is none to read.
-    const buffer = Buffer.alloc(4097);
+    const buffer = Buffer.alloc(bytes + 1);
     const read = NodeFS.readSync(fd, buffer, 0, buffer.length, 0);
-    return read > 4096 ? null : buffer.toString("utf8", 0, read);
+    return read > bytes ? null : buffer.toString("utf8", 0, read);
   } catch {
     return null;
   } finally {

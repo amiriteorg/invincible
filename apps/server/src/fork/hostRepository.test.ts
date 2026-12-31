@@ -24,6 +24,7 @@ import {
   hostRepositoryPath,
   importEntries,
   makeHostRepository,
+  oneFetchAtATime,
   SliceClock,
   SliceMillis,
 } from "./hostRepository.ts";
@@ -162,7 +163,7 @@ const told = (h: string, name = "told") => {
 
 describe("the host's own repository for a routed project", () => {
   it.effect(
-    "is made bare in the zone's home, its folder the user's alone, every object it takes checked, no hook",
+    "is made bare in the zone's home, its folder the user's alone, every object it takes checked, no hook, no gc",
     () =>
       Effect.gen(function* () {
         const h = home();
@@ -179,6 +180,8 @@ describe("the host's own repository for a routed project", () => {
           ["fetch.fsckobjects", "true"],
           ["receive.fsckobjects", "true"],
           ["core.hookspath", "/dev/null"],
+          ["gc.auto", "0"],
+          ["maintenance.auto", "false"],
         ] as const) {
           assert.equal(git(gitDir, "config", "--get", key).trim(), value, key);
         }
@@ -435,6 +438,39 @@ describe("the host's own repository for a routed project", () => {
       }),
   );
 
+  it.effect(
+    "fetches into one repository take turns: a second starts once the first has ended",
+    () =>
+      Effect.gen(function* () {
+        const gitDir = hostRepositoryPath(home(), "/projects/p");
+        const said: Array<string> = [];
+        const release = yield* Deferred.make<void>();
+        const first = yield* oneFetchAtATime(gitDir)(
+          Effect.gen(function* () {
+            said.push("first runs");
+            yield* Deferred.await(release);
+            said.push("first ends");
+          }),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        const second = yield* oneFetchAtATime(gitDir)(
+          Effect.sync(() => {
+            said.push("second runs");
+          }),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        // Another repository's fetch waits for neither.
+        yield* oneFetchAtATime(hostRepositoryPath(home(), "/projects/q"))(
+          Effect.sync(() => {
+            said.push("another runs");
+          }),
+        );
+        assert.deepStrictEqual(said, ["first runs", "another runs"]);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        assert.deepStrictEqual(said, ["first runs", "another runs", "first ends", "second runs"]);
+      }),
+  );
+
   it("nothing on a held capture's path forks a fiber, which would inherit the turn it holds", () => {
     // The routed capture's own modules, from baselineTurn down to the walk. Lines are read whole, so a comment naming a
     // fork fails it too: a false alarm, never a fork missed.
@@ -627,6 +663,63 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
       );
       git(gitDir, "fsck", "--strict", "--no-dangling");
     }),
+  );
+
+  it.effect(
+    "starts no maintenance or gc, which would detach from it and outlive its deadline",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const project = NodePath.join(h, "project");
+        NodeFS.mkdirSync(project);
+        const work = (...args: ReadonlyArray<string>) =>
+          NodeChildProcess.execFileSync(
+            "git",
+            ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+            { cwd: project, encoding: "utf8", env: OWN_GIT_ENV },
+          ).trim();
+        work("init", "-q", "-b", "main");
+        work("commit", "-q", "--allow-empty", "-m", "base");
+        const helpers = NodePath.join(h, "helpers");
+        NodeFS.mkdirSync(helpers);
+        NodeFS.copyFileSync(
+          NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+          NodePath.join(helpers, "git-remote-invz"),
+        );
+        NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+        NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+        // First on the fetch's PATH, a git that runs the real one tracing every git it starts, its children too.
+        const trace = NodePath.join(h, "trace");
+        const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        NodeFS.writeFileSync(
+          NodePath.join(helpers, "git"),
+          `#!/bin/sh\nGIT_TRACE=${JSON.stringify(trace)} exec ${JSON.stringify(real)} "$@"\n`,
+          { mode: 0o755 },
+        );
+        const gitDir = hostRepositoryPath(h, project);
+        yield* makeHostRepository(gitDir, "sha1");
+        const fetched = yield* fetchFromVm({
+          gitDir,
+          project,
+          routeFile: NodePath.join(h, "vm-route.json"),
+          helpers,
+          ...ROOMY_FETCH,
+        });
+        assert.deepStrictEqual(fetched, { kind: "fetched" });
+        const ran = NodeFS.readFileSync(trace, "utf8")
+          .split("\n")
+          .filter((line) => / trace: (?:run_command|built-in|exec): /.test(line));
+        assert.isTrue(
+          ran.some((line) => / git fetch /.test(line)),
+          "the fetch was traced",
+        );
+        assert.deepStrictEqual(
+          ran.filter((line) => / git (?:maintenance|gc)\b/.test(line)),
+          [],
+        );
+      }),
   );
 
   it.effect("its HEAD unborn, the VM's branches are fetched all the same, and no HEAD", () =>
