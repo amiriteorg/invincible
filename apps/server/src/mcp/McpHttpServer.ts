@@ -77,7 +77,7 @@ import {
   MAX_REPORTED_DEPTH,
   toolOutcome,
 } from "../telemetry/ProviderDimensions.ts";
-import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { advertisedJsonSchema, linkOnlyParameters } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -859,8 +859,9 @@ const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.U
  */
 const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const { properties } = advertisedJsonSchema(tool);
-  const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
-  const acceptedText = [...accepted].join(", ") || "none";
+  const advertised = Predicate.isObject(properties) ? Object.keys(properties) : [];
+  const accepted = new Set([...advertised, ...linkOnlyParameters(tool)]);
+  const acceptedText = advertised.join(", ") || "none";
   const targetSchema =
     tool.name === "delegate_task" && Predicate.isObject(properties) ? properties.target : undefined;
   const acceptedTarget =
@@ -1429,7 +1430,7 @@ const withToolAnalytics =
             isInputTargetHandoff(tool, args) ||
             hasAction(RESULT_TARGET_ACTIONS, tool, args);
           const outcome = toolOutcome(result, failure.code);
-          // Client credentials (no calling thread) report an unknown caller.
+          // Client credentials (no calling thread) report an unknown provider and how they connected.
           const scope = Option.getOrUndefined(
             yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
           );
@@ -1468,6 +1469,7 @@ const withToolAnalytics =
               )
             : [];
           const targets = yield* Effect.forEach(targetIds, shellOf);
+          const mcpClient = yield* Effect.serviceOption(McpSchema.McpServerClient);
           for (const properties of agentToolProperties({
             tool,
             providers,
@@ -1475,6 +1477,16 @@ const withToolAnalytics =
             ...(invocation === undefined
               ? {}
               : { callerProviderInstanceId: invocation.providerInstanceId }),
+            ...(scope?.client === undefined
+              ? {}
+              : {
+                  callerClient: inbound
+                    ? "linked"
+                    : Option.getOrUndefined(mcpClient)?.clientInfo.name ===
+                        McpInvocationContext.CLI_CLIENT_NAME
+                      ? "cli"
+                      : "mcp_client",
+                }),
             ...(caller === undefined || invocation === undefined
               ? {}
               : {

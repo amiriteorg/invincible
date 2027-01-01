@@ -440,6 +440,9 @@ const moveThread = (toolOverrides: ThreadToolOverrides | undefined) =>
             Layer.mock(PeerForwarding.PeerForwarding)({}),
             Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({
               getByCommandId: () => Effect.succeedNone,
+              prepareCommit: () => {
+                throw new Error("These tests commit no command.");
+              },
             }),
             Layer.mock(HandoffGit.HandoffGit)({}),
             Layer.mock(TaskFolders.TaskFolders)({}),
