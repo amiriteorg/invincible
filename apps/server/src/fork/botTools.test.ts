@@ -430,7 +430,7 @@ const moveThread = (toolOverrides: ThreadToolOverrides | undefined) =>
                   runs: [],
                 } as never),
             }),
-            Layer.mock(PeerLinks.PeerLinks)({ list: Effect.succeed([]) }),
+            Layer.mock(PeerLinks.PeerLinks)({ summary: () => Effect.succeedNone }),
             Layer.mock(Environment.ServerEnvironment)({
               getEnvironmentId: Effect.succeed(EnvironmentId.make("env")),
             }),
