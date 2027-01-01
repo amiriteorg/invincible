@@ -8,6 +8,7 @@
 # And the 6 that upstream 11a020f46109 changed: the owner handed it that review on 29 Dec 2026.
 # And the 10 that upstream a596b56570e0 changed: the owner handed it that review on 30 Dec 2026.
 # The 3 that upstream 25e684d64c6d changed were read by an agent too: the owner was shown each change and accepted it on 31 Dec 2026.
+# So were the 2 that upstream a55cf22de6fa changed: the owner was shown both and accepted them on 1 Jan 2027.
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
@@ -32,6 +33,7 @@ cbc685092f5b4623754ad7cd9657e67fc3e681ab  .github/dependabot.yml
 885720051e47cd3692e8e359d7ae8aa1f1487e43  .github/scripts/check-nightly-release.test.cjs
 99f57117d0320924a681149a45c1a8fa17334542  .github/scripts/ci-changes.cjs
 ff0de10fb7db6d450619f5cbe198a51a2d67ca5c  .github/scripts/ci-changes.d.cts
+ec6b3729774e0e1761c1c26735613d27dba4536a  .github/scripts/co-author-credit.mjs
 046377b337d4aff6e5d94d9e0a2b855ed59314fb  .github/scripts/fork-archives.cjs
 fb87fc4b41aa4c3bfee051d8777427df558cbabe  .github/scripts/ghostty-binaries.sh
 d017fc907f124e1ec65aa9264dcd69d51e05dae9  .github/scripts/mirror-play-apk.cjs
@@ -55,7 +57,7 @@ ee3e0e529b9d3582d51d666e22a922e4fc2c03bc  .github/scripts/thread-transfer-report
 b11731e54e8f7e118828cb6b9e37e32a62033e8a  .github/triage/PLAYBOOK.md
 a4fe7cb3e88e089adac0b5a25f476fd4c2cd6edc  .github/workflows/agent-context-budget.yml
 da1209ad3eb3fcfe76f559d6be0e58c4a688bbfa  .github/workflows/alchemi.yml
-4df6995504e341e6b82b7243ed617287b3a95097  .github/workflows/ci.yml
+39ec7898b03b57f50cdfca8519083ae7f1f92d41  .github/workflows/ci.yml
 6acf74a7f97e059beecfc1e2633507aafc1761e1  .github/workflows/deploy-relay.yml
 27ac323a49c2398b01f0431d21c64a001681a96f  .github/workflows/deploy-status.yml
 88f96079b89797a2ae6e3bea321626f3936eeb50  .github/workflows/desktop-macos-preview-publish.yml
