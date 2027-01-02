@@ -505,7 +505,7 @@ const sendBetween = (
           sendToThread: () => Effect.sync(() => void reached.push("send")) as never,
         }),
         Layer.mock(PeerForwarding.PeerForwarding)({
-          call: () => Effect.sync(() => void reached.push("forward")) as never,
+          call: () => Effect.sync(() => (reached.push("forward"), {})) as never,
         }),
         Layer.mock(RemoteDelegation.RemoteDelegation)({
           followUp: (_scope, _environmentId, _input, sent) => Effect.succeed(sent),

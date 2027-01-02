@@ -1423,7 +1423,6 @@ const PROBES: ReadonlyArray<readonly [form: string, text: string]> = [
 
 // The rest, each with why it needn't be routed. A git spawn upstream adds fails here until it's routed, or listed.
 const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
-  ['apps/server/src/checkpointing/CheckpointStore.ts vcsRegistry.get("git"', "a driver's name"],
   [
     'apps/server/src/fork/hostGit.ts NodeChildProcess.execFile("git"',
     "the layer's own probes: git's version, and the host's own config and a repository's hash from an empty folder, with no repository above it read",
@@ -1453,6 +1452,10 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
   [
     'packages/provider-acp/src/server/clientTerminals.ts resolveExecutable("git"',
     "finds Git for Windows' bash for an agent's terminals; runs no git",
+  ],
+  [
+    'packages/provider-cursor/src/server/checkoutInvestigation.ts resolveSpawnCommand("git"',
+    "Cursor's reads for a review guide, hooks off: a routed project gets no guide (vmScope.ts refuses its text generation)",
   ],
   [
     'packages/provider-cursor/src/server/workspaceMcpServers.ts resolveSpawnCommand("git"',

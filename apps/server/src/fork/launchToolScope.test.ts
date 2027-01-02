@@ -109,7 +109,10 @@ const machine = (launched: Array<ThreadLaunch.ThreadLaunchInput>) =>
             Effect.sync(() => {
               launched.push(launch);
               const thread = { ...launch, id: launch.threadId };
-              return { threadId: launch.threadId, projection: { thread, runs: [] } } as never;
+              return {
+                threadId: launch.threadId,
+                projection: { thread, runs: [], messages: [] },
+              } as never;
             }),
         }),
         Layer.mock(Project.ProjectService)({
