@@ -235,6 +235,11 @@ const denies = (hook: ClaudeSdk.HookCallback, server: string) =>
         .hookSpecificOutput?.permissionDecision === "deny",
   );
 
+// What each PreToolUse entry does when its hook fails: the fork's blocks. Upstream's own, which skips the calls a steer
+// stopped and is on every query, says nothing.
+const onFailures = (options: ClaudeAdapter.ClaudeAgentSdkQueryOptions | undefined) =>
+  options?.hooks?.PreToolUse?.map((matcher) => matcher.onFailure);
+
 describe("a Claude thread's MCP wall, through the adapter", () => {
   it.effect("a thread launched walled opens walled to the servers passed", () =>
     Effect.gen(function* () {
@@ -243,12 +248,8 @@ describe("a Claude thread's MCP wall, through the adapter", () => {
         onlyMcpServers({ mcpServers: { github: {}, mail: {} } }, ["github"]),
       );
       assert.strictEqual(options?.strictMcpConfig, true);
-      const matchers = options?.hooks?.PreToolUse ?? [];
-      assert.deepStrictEqual(
-        matchers.map((matcher) => matcher.onFailure),
-        ["block"],
-      );
-      const hook = matchers[0]!.hooks[0]!;
+      assert.deepStrictEqual(onFailures(options), ["block", undefined]);
+      const hook = options!.hooks!.PreToolUse![0]!.hooks[0]!;
       assert.isFalse(yield* Effect.promise(() => denies(hook, "github")));
       assert.isTrue(yield* Effect.promise(() => denies(hook, "mail")));
     }),
@@ -263,7 +264,7 @@ describe("a Claude thread's MCP wall, through the adapter", () => {
         );
         assert.isDefined(options);
         assert.isUndefined(options?.strictMcpConfig);
-        assert.isUndefined(options?.hooks?.PreToolUse);
+        assert.deepStrictEqual(onFailures(options), [undefined]);
       }
     }),
   );
@@ -306,11 +307,10 @@ describe("a Claude thread's MCP wall, through the adapter", () => {
                 .hookSpecificOutput?.permissionDecision,
           ),
         );
-      const plain = (yield* openedQueryOptions("guarded", undefined, guarded))?.hooks?.PreToolUse;
-      assert.deepStrictEqual(
-        plain?.map((matcher) => [matcher.onFailure, matcher.hooks.length]),
-        [["block", 1]],
-      );
+      const options = yield* openedQueryOptions("guarded", undefined, guarded);
+      const plain = options?.hooks?.PreToolUse;
+      assert.deepStrictEqual(onFailures(options), ["block", undefined]);
+      assert.equal(plain?.[0]?.hooks.length, 1);
       assert.equal(yield* decision(plain![0]!.hooks[0]!, "ls && rm -rf build"), "deny");
       assert.isUndefined(yield* decision(plain![0]!.hooks[0]!, "ls"));
 
@@ -349,7 +349,7 @@ describe("a Claude thread's MCP wall, through the adapter", () => {
       const options = yield* openedQueryOptions("plain", undefined);
       assert.isDefined(options);
       assert.isUndefined(options?.strictMcpConfig);
-      assert.isUndefined(options?.hooks?.PreToolUse);
+      assert.deepStrictEqual(onFailures(options), [undefined]);
     }),
   );
 });
