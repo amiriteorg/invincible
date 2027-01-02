@@ -9,6 +9,7 @@
 # And the 10 that upstream a596b56570e0 changed: the owner handed it that review on 30 Dec 2026.
 # The 3 that upstream 25e684d64c6d changed were read by an agent too: the owner was shown each change and accepted it on 31 Dec 2026.
 # So were the 2 that upstream a55cf22de6fa changed: the owner was shown both and accepted them on 1 Jan 2027.
+# And the 5 that upstream dddfe8454955 changed: the owner was shown each change and accepted them on 2 Jan 2027.
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
@@ -33,15 +34,16 @@ cbc685092f5b4623754ad7cd9657e67fc3e681ab  .github/dependabot.yml
 885720051e47cd3692e8e359d7ae8aa1f1487e43  .github/scripts/check-nightly-release.test.cjs
 99f57117d0320924a681149a45c1a8fa17334542  .github/scripts/ci-changes.cjs
 ff0de10fb7db6d450619f5cbe198a51a2d67ca5c  .github/scripts/ci-changes.d.cts
+e915e1f300d5fd2a28e92917f33626e2130d4ec6  .github/scripts/cli-patches.mjs
 ec6b3729774e0e1761c1c26735613d27dba4536a  .github/scripts/co-author-credit.mjs
 046377b337d4aff6e5d94d9e0a2b855ed59314fb  .github/scripts/fork-archives.cjs
-fb87fc4b41aa4c3bfee051d8777427df558cbabe  .github/scripts/ghostty-binaries.sh
+603ba4c15e129ba2279f0f5254892e783d609fce  .github/scripts/ghostty-binaries.sh
 d017fc907f124e1ec65aa9264dcd69d51e05dae9  .github/scripts/mirror-play-apk.cjs
 3f18fe51e4260ee65a145dd7d28277fe9c619aa8  .github/scripts/mobile-ios-preview-record.cjs
 217f12c586ef98c0b01d73b3ef67762374a49c16  .github/scripts/mobile-preview-comment.cjs
 f3eb528a08042777945e99df08a82c1ecf30cc25  .github/scripts/pr-limits.cjs
-6dfca7da34ce92bcbbba36cb3b320eba04e6adf9  .github/scripts/publish-release.cjs
-9776bf59899559c9219f508b04bb0841d8bc0ba4  .github/scripts/publish-release.test.cjs
+5bfa13c7196df6dd5308fc44c1dfc9d37792153f  .github/scripts/publish-release.cjs
+f45ac802f8aa8568ed3c036906415b82b7078afb  .github/scripts/publish-release.test.cjs
 d954bf776f3b9b44bbb9bf6c924ed89b1b72127e  .github/scripts/relay-state-output.test.cjs
 7e8f929e3640b80a699abf9919fba7cf82e6ccb3  .github/scripts/release-version.cjs
 df0e6ea6e8c2a9c3e55a420b1a25830a2c70750b  .github/scripts/release-version.test.cjs
@@ -84,7 +86,7 @@ c8b067e7637dd1323a9ebcd43ec717fc18f749aa  .github/workflows/pr-vouch.yml
 92e53fc996764aeaa450142069d2c3d74268c1fe  .github/workflows/relay-preview.yml
 52bf0cd809ec9d2ad3efd9f29fb1b43f81c45eef  .github/workflows/release-desktop.yml
 c77deb083b8abb3e84dbf9cd3449d3d8e0930737  .github/workflows/release-mac.yml
-e76dc95184694f48d55097b1349e6e155706ebef  .github/workflows/release.yml
+2b1cebf475354cb165643e5661e55ebd0d3f2697  .github/workflows/release.yml
 2aee158f34e0d33662c4fa342ab7514a7ec281d2  .github/workflows/sign-audio-cpp.yml
 d885c244316e96b475f7ec57e1ef67e36b4a1a0e  .github/workflows/stale-needs-more-info.yml
 eac50261db2680787df402928317cfc44b6144cb  .github/workflows/thread-transfer-report.yml
