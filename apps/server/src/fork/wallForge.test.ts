@@ -20,6 +20,7 @@ import { IssuesToolkit } from "../mcp/toolkits/issues/tools.ts";
 import * as PullRequestsHandlers from "../mcp/toolkits/pullRequests/handlers.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import { PullRequestsToolkit } from "../mcp/toolkits/pullRequests/tools.ts";
+import * as AgentPullRequestEnds from "../orchestration-v2/AgentPullRequestEnds.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -77,6 +78,7 @@ const callFrom = (
         Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
         Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
         Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
+        AgentPullRequestEnds.layer,
         Layer.mock(GitManager.GitManager)({}),
         Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
         Layer.mock(ProjectService.ProjectService)({}),
