@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeVM from "node:vm";
 import { assert, describe, it } from "@effect/vitest";
+import { unwrapBracketedIpv6Host } from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
 
 import { makeDevelopmentEnvironmentScript } from "../apps/desktop/scripts/electron-launcher.mjs";
@@ -48,6 +49,7 @@ const launchEnvFor = async (env) => {
       resolveDevProtocolClient: () => null,
       resolveElectronLaunchCommand: (args) => ({ electronPath: "electron", args }),
       waitForResources: async () => undefined,
+      unwrapBracketedIpv6Host,
       URL,
       setTimeout: inertTimer,
       setInterval: inertTimer,
