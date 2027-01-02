@@ -9,6 +9,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import {
   VcsProcessExitError,
   VcsProcessMissingExitCodeError,
@@ -38,6 +39,9 @@ import { routedProjectOf, type Routed } from "./vmScope.ts";
 import type { WorkTreeBounds } from "./vmWorkTree.ts";
 
 const REFUSED = 78;
+
+// The most a listing of a scope's checkpoint refs may say.
+const LISTED_REFS_BYTES = 1024 * 1024;
 
 // What a capture may read of a folder, which it holds whole until it's imported: past any of it, the capture is refused.
 const CAPTURE_BOUNDS: WorkTreeBounds = {
@@ -334,7 +338,11 @@ export const readBacks = (
   gitDir: string,
 ): Pick<
   VcsDriver.VcsCheckpointOps,
-  "hasCheckpointRef" | "copyCheckpointRef" | "diffCheckpoints" | "deleteCheckpointRefs"
+  | "hasCheckpointRef"
+  | "listCheckpointRefs"
+  | "copyCheckpointRef"
+  | "diffCheckpoints"
+  | "deleteCheckpointRefs"
 > => ({
   hasCheckpointRef: (input) =>
     made(gitDir)
@@ -347,6 +355,47 @@ export const readBacks = (
           (commit) => commit !== null,
         )
       : Effect.succeed(false),
+
+  listCheckpointRefs: Effect.fn("HostCheckpoints.listCheckpointRefs")(function* (input) {
+    if (!made(gitDir)) return [];
+    const call = { operation: "HostCheckpoints.listCheckpointRefs", cwd: input.cwd };
+    const command = "git for-each-ref";
+    const listed = yield* ran(
+      call,
+      gitDir,
+      ["for-each-ref", "--format=%(committerdate:unix) %(refname)", `${input.prefix}*`],
+      { stdoutBytes: LISTED_REFS_BYTES },
+    );
+    if (listed.code !== 0) {
+      return yield* new VcsProcessExitError({
+        ...call,
+        command,
+        exitCode: listed.code,
+        detail: listed.stderr.trim() || "The checkpoint refs couldn't be listed.",
+      });
+    }
+    // As the driver's own: a list cut short would pass for one without the ref that's looked for.
+    if (listed.stdoutDropped > 0) {
+      return yield* new VcsProcessOutputLimitError({
+        ...call,
+        command,
+        stream: "stdout",
+        maxBytes: LISTED_REFS_BYTES,
+        observedBytes: listed.stdout.length + listed.stdoutDropped,
+      });
+    }
+    return listed.stdout
+      .toString("utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => {
+        const space = line.indexOf(" ");
+        return {
+          checkpointRef: CheckpointRef.make(line.slice(space + 1)),
+          committedAtSeconds: Number(line.slice(0, space)),
+        };
+      });
+  }),
 
   copyCheckpointRef: Effect.fn("HostCheckpoints.copyCheckpointRef")(function* (input) {
     const call = { operation: "HostCheckpoints.copyCheckpointRef", cwd: input.cwd };
@@ -566,8 +615,9 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
         Effect.gen(function* () {
           const operation = "HostCheckpoints.captureCheckpoint";
           // A rewind's first step (CheckpointService.restore): the snapshot it puts back if the restore fails. A routed
-          // project's restore is refused, so its rewind is too, here, before it has captured anything.
-          if (input.checkpointRef.endsWith("/pre-rewind")) {
+          // project's restore is refused, so its rewind is too, here, before it has captured anything. Its name is
+          // `pre-rewind`, or that and a key of the request's own.
+          if (/\/pre-rewind(?:-[^/]*)?$/.test(input.checkpointRef)) {
             return yield* refusal(operation, input.cwd, UNRESTORABLE);
           }
           // A capture is a whole worktree of the route's repository, as its listing's index (the VM's HEAD) and a diff's
@@ -686,6 +736,13 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
         input.cwd,
         (place) => readBacks(place.gitDir).hasCheckpointRef(input),
         () => checkpoints.hasCheckpointRef(input),
+      ),
+    listCheckpointRefs: (input) =>
+      routed(
+        "HostCheckpoints.listCheckpointRefs",
+        input.cwd,
+        (place) => readBacks(place.gitDir).listCheckpointRefs(input),
+        () => checkpoints.listCheckpointRefs(input),
       ),
     copyCheckpointRef: (input) =>
       routed(

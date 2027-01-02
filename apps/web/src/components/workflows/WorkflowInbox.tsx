@@ -740,7 +740,7 @@ export function WorkflowInbox({
         const choice = ask.view.choices.find((candidate) => candidate.value === armed.choice);
         if (choice !== undefined) {
           event.preventDefault();
-          void submit(selected, choice);
+          if (!event.repeat) void submit(selected, choice);
         }
       }
       return;
@@ -786,7 +786,7 @@ export function WorkflowInbox({
       const choice = ask.view.choices.find((candidate) => candidate.value === armed.choice);
       if (choice === undefined) return;
       event.preventDefault();
-      void submit(selected, choice);
+      if (!event.repeat) void submit(selected, choice);
     };
     const navigate = () => {
       if (key === "j" || key === "k") {
@@ -813,7 +813,7 @@ export function WorkflowInbox({
       case "viewer-control":
         if (escape) {
           event.preventDefault();
-          closeLayerOf(event.target);
+          if (!event.repeat) closeLayerOf(event.target);
         } else navigate();
         return;
       // A field or letter-taking picker of the list's own keeps its keys; Esc goes back to the list.
@@ -821,13 +821,13 @@ export function WorkflowInbox({
       case "widget":
         if (escape) {
           event.preventDefault();
-          backToList();
+          if (!event.repeat) backToList();
         }
         return;
       case "control":
         if (escape) {
           event.preventDefault();
-          backToList();
+          if (!event.repeat) backToList();
         } else if (!arm(true)) navigate();
         return;
       // Reading the run or linked item: arrows and Page keys scroll it; J and K still move on.
@@ -837,7 +837,7 @@ export function WorkflowInbox({
           event.preventDefault();
         } else if (escape) {
           event.preventDefault();
-          closeLayerOf(event.target);
+          if (!event.repeat) closeLayerOf(event.target);
         } else if (event.key === "Enter") confirm();
         else if (!arm(false)) navigate();
         return;
@@ -870,13 +870,13 @@ export function WorkflowInbox({
       case "Escape":
         if (armed !== null) {
           event.preventDefault();
-          setArmed(null);
+          if (!event.repeat) setArmed(null);
         } else if (shownTab !== null) {
           event.preventDefault();
-          closeLinked();
+          if (!event.repeat) closeLinked();
         } else if (runLayer) {
           event.preventDefault();
-          closeRun();
+          if (!event.repeat) closeRun();
         }
         return;
       case "l":

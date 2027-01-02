@@ -10,3 +10,5 @@ packages/source-control-github/src/server/GitHubCredentials.test.ts
 apps/server/src/outboundHttp.test.ts
 # Upstream's patch of the Cursor SDK's minified bundle (~22.8 MB): no guard pattern in it, and gitleaks' two finds are the code `createMemoKey=lMn.MemoPrefix=void 0` (checked in the sync of 2026-12-27; owner: fork maintainers).
 patches/@cursor__sdk@1.7.0.patch
+# Upstream's compiled Mac icon (2,081,096 bytes, sha256 39f2271e…): artwork only by assetutil, no leaks by gitleaks (allowed by the owner in the sync of 2026-12-30; owner: fork maintainers).
+assets/nightly/Assets.car

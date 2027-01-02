@@ -100,6 +100,8 @@ trap 'rm -rf "${build_root}"' EXIT
 log "building ${GHOSTTY_REVISION} for wasm32-freestanding"
 (
   cd "${GHOSTTY_SOURCE_DIR}"
+  # Zig 0.17.0 crashes in a build whose lazy packages aren't cached yet, so they are fetched first.
+  "${GHOSTTY_ZIG}" build --fetch=all
   # The pinned revision rides along as semver build metadata so the artifact
   # identifies its own provenance through ghostty_build_info(); mobile's
   # VERSION file stays the single source of truth for the pin.

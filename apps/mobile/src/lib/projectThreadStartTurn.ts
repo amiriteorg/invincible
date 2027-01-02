@@ -37,6 +37,7 @@ export interface ProjectThreadStartTurnSpec {
   readonly worktreeRepositories?: ReadonlyArray<string>;
   /** Fork: the agent profile the new thread starts with, by id (FORK.md). */
   readonly agentProfileId?: string;
+  readonly captain?: boolean;
   /** The group the new thread starts in. */
   readonly group?: ThreadGroup;
 }
@@ -76,6 +77,7 @@ export function buildProjectThreadStartTurnInput(
         worktreePath: isWorktree ? null : spec.worktreePath,
         createdAt: spec.createdAt,
         ...(spec.agentProfileId === undefined ? {} : { agentProfileId: spec.agentProfileId }),
+        ...(spec.captain ? { captain: true } : {}),
         ...(spec.group ? { group: spec.group } : {}),
       },
       ...(isWorktree

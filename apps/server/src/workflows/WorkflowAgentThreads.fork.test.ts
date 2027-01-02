@@ -57,18 +57,22 @@ it.effect(
                 {
                   driver: ProviderDriverKind.make("claudeAgent"),
                   instanceId: ProviderInstanceId.make("claudeAgent"),
+                  models: [],
                 },
                 {
                   driver: ProviderDriverKind.make("acpRegistry"),
                   instanceId: ProviderInstanceId.make("ia"),
+                  models: [],
                 },
                 {
                   driver: ProviderDriverKind.make("antigravity"),
                   instanceId: ProviderInstanceId.make("antigravity"),
+                  models: [],
                 },
                 {
                   driver: ProviderDriverKind.make("codex"),
                   instanceId: ProviderInstanceId.make("codex"),
+                  models: [],
                 },
               ] as never),
             }),

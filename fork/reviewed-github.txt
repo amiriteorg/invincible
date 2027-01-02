@@ -6,15 +6,20 @@
 # The 20 that upstream 7742143d41dc changed were read by an agent, not a person: the owner handed it that review on 27 Dec 2026.
 # So were the 5 that upstream 439b04954c61 changed: the owner handed it that review on 28 Dec 2026.
 # And the 6 that upstream 11a020f46109 changed: the owner handed it that review on 29 Dec 2026.
+# And the 10 that upstream a596b56570e0 changed: the owner handed it that review on 30 Dec 2026.
+# The 3 that upstream 25e684d64c6d changed were read by an agent too: the owner was shown each change and accepted it on 31 Dec 2026.
+# So were the 2 that upstream a55cf22de6fa changed: the owner was shown both and accepted them on 1 Jan 2027.
+# And the 5 that upstream dddfe8454955 changed: the owner was shown each change and accepted them on 2 Jan 2027.
+# ci.yml's step that allows Cursor's sandbox is the fork's own: the owner was shown it and accepted it on 2 Jan 2027.
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
 5378a7852e83d19b7ba554415548a625731eda25  .github/README.md
 56e3f03525e0135bbcd15806f21de6598c63db30  .github/SECURITY.md
 0151ed5daf7c068cff515284c98aaa4a67b8c0cc  .github/TRIAGE_EXEMPTIONS.td
-9df12a0697dd1b20b64214c66b0ec986a22f9e51  .github/VOUCHED.td
+8285ed417e2de39aca6eeccc0083e8587407b455  .github/VOUCHED.td
 d9773cf60cea01fd46cfabcac6a79bd5170e90d1  .github/actions/build-nitro-android/action.yml
-bbb31ebe9c7f72765c243495b7def04b5694cf9c  .github/actions/ci-changes/action.yml
+1a66a9a73f3aae2ea5064bb684b17174c546806e  .github/actions/ci-changes/action.yml
 f9a60340e1fe55b6b3f2df95268c6ad443b7fc33  .github/actions/drop-checkout-credentials/action.yml
 847c8e01174920a9189cb6a2da5cae0ba3f74a72  .github/actions/eas-local-build/action.yml
 11c5b262a233607e35efed804e4eb7b69f8c17ef  .github/actions/fork-test-results/action.yml
@@ -22,20 +27,24 @@ b38d5136e51ca068700ce42ffe62fe11a45b30fd  .github/actions/record-build-tag/actio
 fd674e9b9dcd5325e3e1b5b677c48370def46b18  .github/actions/setup-apt-mirrors/action.yml
 551b1cc46bd733fc532ee8072c95fbb4d2df91c1  .github/actions/setup-ci-deps/action.yml
 cbc685092f5b4623754ad7cd9657e67fc3e681ab  .github/dependabot.yml
-611785a4f535139d6c6259a96d5c44ca46172ca0  .github/pull_request_template.md
+77034fb5162505059c5e8e28b9053a99daa58874  .github/pull_request_template.md
 8cc713bf541d5260ae5017ef4acf3a465205c982  .github/readme/hero.webp
 70aa3ecacae171cb7469f777a23ba2de053253cd  .github/scripts/asc-next-build-number.mjs
 82942a29610a6e012b231bc35eca0eb5cb4d77d9  .github/scripts/asc-next-build-number.test.mjs
 116b7663bd57295e975573d3618a27cd8b0a9f6c  .github/scripts/check-nightly-release.cjs
 885720051e47cd3692e8e359d7ae8aa1f1487e43  .github/scripts/check-nightly-release.test.cjs
-7696d38dd63344a62355c938b2d98f95539908c5  .github/scripts/ci-changes.cjs
-2ca49750abd6562d7ccad246d2e5261a0ed49090  .github/scripts/ci-changes.d.cts
+99f57117d0320924a681149a45c1a8fa17334542  .github/scripts/ci-changes.cjs
+ff0de10fb7db6d450619f5cbe198a51a2d67ca5c  .github/scripts/ci-changes.d.cts
+e915e1f300d5fd2a28e92917f33626e2130d4ec6  .github/scripts/cli-patches.mjs
+ec6b3729774e0e1761c1c26735613d27dba4536a  .github/scripts/co-author-credit.mjs
+046377b337d4aff6e5d94d9e0a2b855ed59314fb  .github/scripts/fork-archives.cjs
+603ba4c15e129ba2279f0f5254892e783d609fce  .github/scripts/ghostty-binaries.sh
 d017fc907f124e1ec65aa9264dcd69d51e05dae9  .github/scripts/mirror-play-apk.cjs
 3f18fe51e4260ee65a145dd7d28277fe9c619aa8  .github/scripts/mobile-ios-preview-record.cjs
 217f12c586ef98c0b01d73b3ef67762374a49c16  .github/scripts/mobile-preview-comment.cjs
 f3eb528a08042777945e99df08a82c1ecf30cc25  .github/scripts/pr-limits.cjs
-0903258bd74584d14f1a692f29e55532bdd075bd  .github/scripts/publish-release.cjs
-9776bf59899559c9219f508b04bb0841d8bc0ba4  .github/scripts/publish-release.test.cjs
+5bfa13c7196df6dd5308fc44c1dfc9d37792153f  .github/scripts/publish-release.cjs
+f45ac802f8aa8568ed3c036906415b82b7078afb  .github/scripts/publish-release.test.cjs
 d954bf776f3b9b44bbb9bf6c924ed89b1b72127e  .github/scripts/relay-state-output.test.cjs
 7e8f929e3640b80a699abf9919fba7cf82e6ccb3  .github/scripts/release-version.cjs
 df0e6ea6e8c2a9c3e55a420b1a25830a2c70750b  .github/scripts/release-version.test.cjs
@@ -51,7 +60,7 @@ ee3e0e529b9d3582d51d666e22a922e4fc2c03bc  .github/scripts/thread-transfer-report
 b11731e54e8f7e118828cb6b9e37e32a62033e8a  .github/triage/PLAYBOOK.md
 a4fe7cb3e88e089adac0b5a25f476fd4c2cd6edc  .github/workflows/agent-context-budget.yml
 da1209ad3eb3fcfe76f559d6be0e58c4a688bbfa  .github/workflows/alchemi.yml
-1625377d9767894b378be9a7f5fd0b9915f5d947  .github/workflows/ci.yml
+1ecc3e866e0a62302268776c0cc0800880ba944b  .github/workflows/ci.yml
 6acf74a7f97e059beecfc1e2633507aafc1761e1  .github/workflows/deploy-relay.yml
 27ac323a49c2398b01f0431d21c64a001681a96f  .github/workflows/deploy-status.yml
 88f96079b89797a2ae6e3bea321626f3936eeb50  .github/workflows/desktop-macos-preview-publish.yml
@@ -68,7 +77,7 @@ b0e4646f224ff9593ff06a61d1967531a96dd53a  .github/workflows/mobile-eas-preview.y
 e4f25ef187813d085eac10c4a620b40c42d019a1  .github/workflows/mobile-eas-production.yml
 7414851c887e589a3dd7090869e09fddb291c5fd  .github/workflows/mobile-fingerprint-check.yml
 d8aa3738158e29eb3bb2d400c1ef4a50975b223f  .github/workflows/mobile-fingerprint-label.yml
-cc6940b352c0d4849d61677fe02bdc5007d67909  .github/workflows/mobile-nitro-cd.yml
+011d8cf20c425c684cba89b91b69641f6b85aaf0  .github/workflows/mobile-nitro-cd.yml
 568a5c5bc9f9a9c6f9ff31cf2e4a354780ee3dc6  .github/workflows/mobile-showcase-screenshots.yml
 3a0fbe591a93f487719fe18356454d554fbf16bf  .github/workflows/pr-limits.yml
 b0589c4015c82558e27b6e284bd4bbb1bdfc798c  .github/workflows/pr-size.yml
@@ -78,8 +87,8 @@ c8b067e7637dd1323a9ebcd43ec717fc18f749aa  .github/workflows/pr-vouch.yml
 92e53fc996764aeaa450142069d2c3d74268c1fe  .github/workflows/relay-preview.yml
 52bf0cd809ec9d2ad3efd9f29fb1b43f81c45eef  .github/workflows/release-desktop.yml
 c77deb083b8abb3e84dbf9cd3449d3d8e0930737  .github/workflows/release-mac.yml
-c46d5bb8a14d317c2bd1f538d90fa0e9cf8345ac  .github/workflows/release.yml
-7bd0e380c31f5abb1d378f94592685cd55d7e157  .github/workflows/sign-audio-cpp.yml
+2b1cebf475354cb165643e5661e55ebd0d3f2697  .github/workflows/release.yml
+2aee158f34e0d33662c4fa342ab7514a7ec281d2  .github/workflows/sign-audio-cpp.yml
 d885c244316e96b475f7ec57e1ef67e36b4a1a0e  .github/workflows/stale-needs-more-info.yml
 eac50261db2680787df402928317cfc44b6144cb  .github/workflows/thread-transfer-report.yml
 083afc8bf0ebd07693bdfd60ef435780f9232b6a  .github/workflows/ultra.yml

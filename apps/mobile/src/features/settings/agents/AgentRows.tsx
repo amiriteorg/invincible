@@ -1,5 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import { INVINCIBLE_AGENT_ID } from "@t3tools/client-runtime/invincible-agent";
+import { canUpdateProvider, isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
 import { officialAcpRegistryIconUrlForAgentId } from "@t3tools/contracts/acpRegistry";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useGT, useMessages } from "gt-react-native";
@@ -11,8 +12,6 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { SettingsProviderRow } from "../components/SettingsProviderRow";
-import { canUpdateEnvironmentProvider } from "../environment-maintenance";
 import type { SettingsTarget } from "../settings-environment-filter";
 import {
   agentControls,
@@ -26,6 +25,7 @@ import {
   type AgentRow,
 } from "./agent-list";
 import { readSavedAgents, useAgentCommand, useServerProviders } from "./agent-hooks";
+import { SettingsProviderRow } from "./SettingsProviderRow";
 
 // The fork's words, in English until it translates them (FORK.md).
 const INVINCIBLE_AGENT = "Invincible-Agent";
@@ -149,7 +149,10 @@ function AgentListRow(props: {
   const description = [
     status.headline,
     controls.lockedBy ? gt`Managed by ${{ organization: controls.lockedBy }}` : null,
-    row.provider && agentEnabled(row) && canUpdateEnvironmentProvider(row.provider)
+    row.provider &&
+    agentEnabled(row) &&
+    canUpdateProvider(row.provider) &&
+    !isProviderUpdateActive(row.provider)
       ? gt`Update available`
       : null,
   ]
