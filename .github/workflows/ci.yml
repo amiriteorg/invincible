@@ -591,6 +591,12 @@ jobs:
           mode: restore
           suite: packages-${{ matrix.part }}
 
+      # Fork: Cursor's SDK builds its sandbox from unprivileged user namespaces. Ubuntu 24.04 blocks those on GitHub's
+      # runners, not on upstream's, and provider-cursor's tests fail without them.
+      - name: Allow Cursor's sandbox
+        if: matrix.part == 'rest'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       # `changes` lists the affected packages, or nothing when all of them are.
       - name: Test
         if: steps.part.outputs.filters != ''

@@ -10,6 +10,7 @@
 # The 3 that upstream 25e684d64c6d changed were read by an agent too: the owner was shown each change and accepted it on 31 Dec 2026.
 # So were the 2 that upstream a55cf22de6fa changed: the owner was shown both and accepted them on 1 Jan 2027.
 # And the 5 that upstream dddfe8454955 changed: the owner was shown each change and accepted them on 2 Jan 2027.
+# ci.yml's step that allows Cursor's sandbox is the fork's own: the owner was shown it and accepted it on 2 Jan 2027.
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
@@ -59,7 +60,7 @@ ee3e0e529b9d3582d51d666e22a922e4fc2c03bc  .github/scripts/thread-transfer-report
 b11731e54e8f7e118828cb6b9e37e32a62033e8a  .github/triage/PLAYBOOK.md
 a4fe7cb3e88e089adac0b5a25f476fd4c2cd6edc  .github/workflows/agent-context-budget.yml
 da1209ad3eb3fcfe76f559d6be0e58c4a688bbfa  .github/workflows/alchemi.yml
-39ec7898b03b57f50cdfca8519083ae7f1f92d41  .github/workflows/ci.yml
+1ecc3e866e0a62302268776c0cc0800880ba944b  .github/workflows/ci.yml
 6acf74a7f97e059beecfc1e2633507aafc1761e1  .github/workflows/deploy-relay.yml
 27ac323a49c2398b01f0431d21c64a001681a96f  .github/workflows/deploy-status.yml
 88f96079b89797a2ae6e3bea321626f3936eeb50  .github/workflows/desktop-macos-preview-publish.yml
